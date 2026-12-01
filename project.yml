@@ -1,0 +1,55 @@
+name: Graph
+options:
+  bundleIdPrefix: com.trongduong
+  deploymentTarget:
+    macOS: "14.0"
+  createIntermediateGroups: true
+settings:
+  base:
+    SWIFT_VERSION: "5.0"
+    MARKETING_VERSION: "1.0.0"
+    CURRENT_PROJECT_VERSION: "1"
+    DEVELOPMENT_TEAM: ""
+    CODE_SIGN_STYLE: Automatic
+    CODE_SIGN_IDENTITY: "-"
+targets:
+  Graph:
+    type: application
+    platform: macOS
+    sources:
+      - Graph
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.trongduong.graph
+        PRODUCT_NAME: Graph
+        GENERATE_INFOPLIST_FILE: YES
+        INFOPLIST_KEY_CFBundleDisplayName: Graph
+        INFOPLIST_KEY_LSApplicationCategoryType: public.app-category.developer-tools
+        INFOPLIST_KEY_NSHumanReadableCopyright: "© 2026 Trong Duong"
+        ENABLE_APP_SANDBOX: NO
+        ENABLE_HARDENED_RUNTIME: YES
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME: AccentColor
+        COMBINE_HIDPI_IMAGES: YES
+  GraphTests:
+    type: bundle.unit-test
+    platform: macOS
+    sources:
+      - GraphTests
+    dependencies:
+      - target: Graph
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.trongduong.graph.tests
+        GENERATE_INFOPLIST_FILE: YES
+        TEST_HOST: "$(BUILT_PRODUCTS_DIR)/Graph.app/Contents/MacOS/Graph"
+        BUNDLE_LOADER: "$(TEST_HOST)"
+schemes:
+  Graph:
+    build:
+      targets:
+        Graph: all
+        GraphTests: [test]
+    test:
+      targets:
+        - GraphTests

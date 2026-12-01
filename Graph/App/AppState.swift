@@ -1,0 +1,42 @@
+import Foundation
+import AppKit
+import Observation
+
+/// App-wide state: recent repositories.
+@MainActor
+@Observable
+final class AppState {
+    static let shared = AppState()
+
+    private(set) var recentRepositories: [URL] = []
+    private let key = "recentRepositories"
+
+    init() {
+        recentRepositories = (UserDefaults.standard.stringArray(forKey: key) ?? [])
+            .map { URL(fileURLWithPath: $0) }
+            .filter { FileManager.default.fileExists(atPath: $0.path) }
+    }
+
+    func noteOpened(_ url: URL) {
+        recentRepositories.removeAll { $0.standardizedFileURL == url.standardizedFileURL }
+        recentRepositories.insert(url, at: 0)
+        recentRepositories = Array(recentRepositories.prefix(12))
+        UserDefaults.standard.set(recentRepositories.map(\.path), forKey: key)
+    }
+
+    func removeRecent(_ url: URL) {
+        recentRepositories.removeAll { $0 == url }
+        UserDefaults.standard.set(recentRepositories.map(\.path), forKey: key)
+    }
+
+    /// Shows an open panel and returns the chosen folder.
+    func chooseFolder() -> URL? {
+        let panel = NSOpenPanel()
+        panel.canChooseDirectories = true
+        panel.canChooseFiles = false
+        panel.allowsMultipleSelection = false
+        panel.prompt = "Open Repository"
+        panel.message = "Choose a Git repository folder"
+        return panel.runModal() == .OK ? panel.url : nil
+    }
+}

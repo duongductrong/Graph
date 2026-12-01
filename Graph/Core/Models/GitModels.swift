@@ -1,0 +1,123 @@
+import Foundation
+
+struct Commit: Identifiable, Hashable, Sendable {
+    let id: String              // full SHA
+    let parents: [String]
+    let authorName: String
+    let authorEmail: String
+    let date: Date
+    let subject: String
+    let body: String
+    var refs: [GitRef] = []
+
+    var shortID: String { String(id.prefix(8)) }
+    var isMerge: Bool { parents.count > 1 }
+    var fullMessage: String { body.isEmpty ? subject : subject + "\n\n" + body }
+}
+
+enum RefKind: String, Sendable, Hashable {
+    case localBranch, remoteBranch, tag, head, stash
+}
+
+struct GitRef: Identifiable, Hashable, Sendable {
+    var id: String { fullName }
+    let fullName: String        // refs/heads/main, refs/remotes/origin/main, refs/tags/v1
+    let name: String            // main, origin/main, v1
+    let kind: RefKind
+    let target: String          // commit SHA
+    var isCurrent: Bool = false
+    var upstream: String? = nil
+    var ahead: Int = 0
+    var behind: Int = 0
+
+    var remoteName: String? {
+        guard kind == .remoteBranch else { return nil }
+        return name.split(separator: "/").first.map(String.init)
+    }
+}
+
+struct Stash: Identifiable, Hashable, Sendable {
+    var id: String { ref }
+    let ref: String             // stash@{0}
+    let sha: String
+    let message: String
+    let date: Date
+}
+
+enum FileStatusCode: Character, Sendable {
+    case modified = "M", added = "A", deleted = "D", renamed = "R", copied = "C"
+    case untracked = "?", unmerged = "U", typeChanged = "T", ignored = "!", unmodified = "."
+
+    var label: String {
+        switch self {
+        case .modified: "Modified"
+        case .added: "Added"
+        case .deleted: "Deleted"
+        case .renamed: "Renamed"
+        case .copied: "Copied"
+        case .untracked: "Untracked"
+        case .unmerged: "Conflict"
+        case .typeChanged: "Type Changed"
+        case .ignored: "Ignored"
+        case .unmodified: "Unmodified"
+        }
+    }
+    var letter: String { self == .untracked ? "U" : (self == .unmerged ? "!" : String(rawValue)) }
+}
+
+struct FileChange: Identifiable, Hashable, Sendable {
+    var id: String { (staged ? "S:" : "W:") + path }
+    let path: String
+    let oldPath: String?
+    let status: FileStatusCode
+    let staged: Bool
+    var additions: Int = 0
+    var deletions: Int = 0
+
+    var fileName: String { (path as NSString).lastPathComponent }
+    var directory: String { (path as NSString).deletingLastPathComponent }
+}
+
+struct WorkingTreeStatus: Sendable, Equatable {
+    var branch: String? = nil
+    var upstream: String? = nil
+    var ahead = 0
+    var behind = 0
+    var staged: [FileChange] = []
+    var unstaged: [FileChange] = []
+    var conflicted: [FileChange] = []
+    var mergeInProgress = false
+    var rebaseInProgress = false
+
+    var isClean: Bool { staged.isEmpty && unstaged.isEmpty && conflicted.isEmpty }
+}
+
+/// Changed file inside a commit.
+struct CommitFile: Identifiable, Hashable, Sendable {
+    var id: String { path }
+    let path: String
+    let oldPath: String?
+    let status: FileStatusCode
+    let additions: Int
+    let deletions: Int
+}
+
+/// What a diff is comparing. `nil` revisions mean the working tree.
+enum DiffSource: Hashable, Sendable, Codable {
+    case workingTree(path: String)          // index → worktree
+    case staged(path: String)               // HEAD → index
+    case commit(sha: String, path: String)  // sha^ → sha
+    case compare(a: String, b: String, path: String)
+
+    var path: String {
+        switch self {
+        case .workingTree(let p), .staged(let p), .commit(_, let p), .compare(_, _, let p): p
+        }
+    }
+}
+
+/// Payload for opening a standalone diff window.
+struct DiffWindowRequest: Hashable, Codable, Sendable {
+    let repoPath: String
+    let source: DiffSource
+}
