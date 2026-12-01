@@ -13,13 +13,13 @@ struct GraphApp: App {
         .windowResizability(.contentSize)
         .defaultPosition(.center)
 
-        WindowGroup("Repository", id: "repo", for: URL.self) { $url in
-            if let url {
-                RepositoryWindow(url: url)
+        WindowGroup("Repository", id: "repo", for: String.self) { $path in
+            if let path {
+                RepositoryWindow(url: URL(fileURLWithPath: path))
                     .environment(appState)
             }
         }
-        .defaultSize(width: 1280, height: 820)
+        .defaultSize(width: 1440, height: 900)
         .windowToolbarStyle(.unified)
         .commands { GraphCommands() }
 
@@ -40,7 +40,7 @@ struct GraphCommands: Commands {
         CommandGroup(after: .newItem) {
             Button("Open Repository…") {
                 if let url = AppState.shared.chooseFolder() {
-                    openWindow(id: "repo", value: url)
+                    openWindow(id: "repo", value: url.path)
                 }
             }
             .keyboardShortcut("o")

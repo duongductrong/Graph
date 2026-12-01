@@ -62,6 +62,19 @@ struct WelcomeView: View {
         }
         .frame(height: 440)
         .background(.background.opacity(0.4))
+        .onAppear(perform: openLaunchArgument)
+    }
+
+    /// Supports `open -a Graph --env GRAPH_OPEN_REPO=/path/to/repo`.
+    private func openLaunchArgument() {
+        var isDir: ObjCBool = false
+        guard let path = ProcessInfo.processInfo.environment["GRAPH_OPEN_REPO"],
+              FileManager.default.fileExists(atPath: path, isDirectory: &isDir), isDir.boolValue else { return }
+        let url = URL(fileURLWithPath: path)
+        Task { @MainActor in
+            try? await Task.sleep(for: .milliseconds(300))
+            open(url)
+        }
     }
 
     private func recentRow(_ url: URL) -> some View {
@@ -94,7 +107,7 @@ struct WelcomeView: View {
     }
 
     private func open(_ url: URL) {
-        openWindow(id: "repo", value: url)
+        openWindow(id: "repo", value: url.path)
         dismissWindow(id: "welcome")
     }
 }

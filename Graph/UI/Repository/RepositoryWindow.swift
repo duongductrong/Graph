@@ -61,6 +61,16 @@ struct RepositoryContentView: View {
             }
         }
         .animation(.spring(duration: 0.35), value: store.toast)
+        .background {
+            // Keyboard navigation between workspace sections (⌘1 / ⌘2 / ⌘3).
+            Group {
+                Button("Changes") { store.sidebarSelection = .changes }.keyboardShortcut("1")
+                Button("History") { store.sidebarSelection = .history }.keyboardShortcut("2")
+                Button("Conflicts") { store.sidebarSelection = .conflicts }.keyboardShortcut("3")
+                    .disabled(store.status.conflicted.isEmpty)
+            }
+            .opacity(0).frame(width: 0, height: 0).accessibilityHidden(true)
+        }
         .onChange(of: store.diffRequest) { _, source in
             guard let source else { return }
             openWindow(id: "diff", value: DiffWindowRequest(repoPath: store.repo.url.path, source: source))
