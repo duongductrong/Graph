@@ -1,0 +1,174 @@
+import SwiftUI
+
+enum DiffViewMode: String, CaseIterable, Identifiable, Sendable {
+    case sideBySide, blocks, unified
+    var id: String { rawValue }
+    var title: String {
+        switch self { case .sideBySide: "Side by Side"; case .blocks: "Blocks"; case .unified: "Unified" }
+    }
+    var symbol: String {
+        switch self {
+        case .sideBySide: "rectangle.split.2x1"
+        case .blocks: "rectangle.split.1x2"
+        case .unified: "rectangle"
+        }
+    }
+}
+
+/// State of one diff (shared by the standalone window and the embeddable view).
+@Observable @MainActor
+final class DiffViewModel {
+    private(set) var repo: GitRepository
+    private(set) var source: DiffSource
+    private(set) var sideA: DiffSide
+    private(set) var sideB: DiffSide
+    private(set) var result: DiffLoadResult?
+    private(set) var isLoading = false
+    private var sidesResolved = false
+
+    var mode: DiffViewMode = .sideBySide
+    var ignoreWhitespace = false { didSet { if oldValue != ignoreWhitespace { reload() } } }
+    var wrapLines = false
+    var currentChange = 0
+    /// Bumped to ask the content view to scroll to `currentChange`.
+    var scrollRequest = 0
+    var expandedSideBySide: Set<Int> = []
+    var expandedUnified: Set<Int> = []
+    var horizontalOffset: CGFloat = 0
+
+    private var loadTask: Task<Void, Never>?
+    private var generation = 0
+
+    init(repo: GitRepository, source: DiffSource) {
+        self.repo = repo
+        self.source = source
+        let p = source.path
+        // Provisional sides until `resolve` runs (commit parents / HEAD need git).
+        switch source {
+        case .workingTree: sideA = DiffSide(revision: .index, path: p); sideB = DiffSide(revision: .workingTree, path: p)
+        case .staged: sideA = DiffSide(revision: .empty, path: p); sideB = DiffSide(revision: .index, path: p)
+        case .commit(let sha, _): sideA = DiffSide(revision: .empty, path: p); sideB = DiffSide(revision: .commit(sha), path: p)
+        case .compare(let a, let b, _): sideA = DiffSide(revision: .commit(a), path: p); sideB = DiffSide(revision: .commit(b), path: p)
+        }
+    }
+
+    var document: DiffDocument? {
+        if case .document(let d, _, _) = result { return d }
+        return nil
+    }
+    var infoA: DiffSideInfo? { if case .document(_, let a, _) = result { return a } else { return nil } }
+    var infoB: DiffSideInfo? { if case .document(_, _, let b) = result { return b } else { return nil } }
+
+    var layout: DiffLayout? {
+        guard let d = document else { return nil }
+        return mode == .sideBySide ? d.sideBySide : d.unified
+    }
+
+    var expanded: Set<Int> {
+        get { mode == .sideBySide ? expandedSideBySide : expandedUnified }
+        set { if mode == .sideBySide { expandedSideBySide = newValue } else { expandedUnified = newValue } }
+    }
+
+    var title: String { "\(sideA.fileName) (\(sideA.revision.label)) | \(sideB.fileName) (\(sideB.revision.label))" }
+
+    var subtitle: String {
+        switch result {
+        case .document(let d, _, _):
+            if d.isIdentical { return "No Changes" }
+            return "\(d.additions) Additions, \(d.deletions) Deletions, \(d.changes) Changes"
+        case .binary: return "Binary File"
+        case .notFound: return "File Not Found"
+        case .failed: return "Error"
+        case nil: return "Loading…"
+        }
+    }
+
+    // MARK: Loading
+
+    /// Starts (or restarts) loading. Call from `.task`.
+    func start() {
+        if result == nil && loadTask == nil { reload() }
+    }
+
+    func setSource(_ source: DiffSource, repo: GitRepository? = nil) {
+        var changed = source != self.source
+        if let repo, repo.url != self.repo.url { self.repo = repo; changed = true }
+        guard changed else { return }
+        self.source = source
+        sidesResolved = false
+        resetViewState()
+        reload()
+    }
+
+    func setSides(a: DiffSide? = nil, b: DiffSide? = nil) {
+        if let a { sideA = a }
+        if let b { sideB = b }
+        sidesResolved = true
+        resetViewState()
+        reload()
+    }
+
+    /// Shows commit `sha` in B and its parent in A.
+    func compareWithPrevious(sha: String, path: String) {
+        generation += 1
+        let gen = generation
+        let repo = repo
+        Task {
+            let (a, b) = await DiffLoader.previousSides(of: sha, path: path, repo: repo)
+            guard gen == generation else { return }
+            setSides(a: a, b: b)
+        }
+    }
+
+    private func resetViewState() {
+        currentChange = 0
+        expandedSideBySide = []
+        expandedUnified = []
+        horizontalOffset = 0
+    }
+
+    func reload() {
+        loadTask?.cancel()
+        generation += 1
+        let gen = generation
+        let repo = repo, source = source, ws = ignoreWhitespace
+        let needsResolve = !sidesResolved
+        var a = sideA, b = sideB
+        isLoading = true
+        loadTask = Task {
+            if needsResolve {
+                (a, b) = await DiffLoader.sides(for: source, repo: repo)
+                guard gen == generation else { return }
+                sideA = a; sideB = b; sidesResolved = true
+            }
+            let r = await DiffLoader.load(repo: repo, a: a, b: b, ignoreWhitespace: ws)
+            guard gen == generation, !Task.isCancelled else { return }
+            result = r
+            isLoading = false
+            loadTask = nil
+            if let d = document, !d.blocks.isEmpty {
+                currentChange = min(currentChange, d.blocks.count - 1)
+                scrollRequest += 1
+            }
+        }
+    }
+
+    // MARK: Navigation
+
+    var changeCount: Int { document?.blocks.count ?? 0 }
+
+    func nextChange() { go(to: currentChange + 1) }
+    func previousChange() { go(to: currentChange - 1) }
+
+    func go(to index: Int) {
+        guard changeCount > 0 else { return }
+        currentChange = max(0, min(changeCount - 1, index))
+        scrollRequest += 1
+    }
+
+    func expandAll() {
+        guard let l = layout else { return }
+        expanded = Set(l.collapsible.indices)
+    }
+    func collapseAll() { expanded = [] }
+}

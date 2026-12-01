@@ -1,6 +1,114 @@
 import SwiftUI
-// STUB — replaced by the diff module.
+
+/// Root of the standalone diff window (`openWindow(id: "diff", value: DiffWindowRequest)`).
 struct DiffWindow: View {
     let request: DiffWindowRequest
-    var body: some View { Text(request.source.path) }
+    @State private var model: DiffViewModel
+    @State private var showHistory = true
+    @State private var showInfo = false
+
+    init(request: DiffWindowRequest) {
+        self.request = request
+        let repo = GitRepository(url: URL(fileURLWithPath: request.repoPath))
+        _model = State(initialValue: DiffViewModel(repo: repo, source: request.source))
+    }
+
+    var body: some View {
+        @Bindable var model = model
+        DiffBody(model: model, embedded: false)
+            .frame(minWidth: 640, minHeight: 420)
+            .navigationTitle(model.title)
+            .navigationSubtitle(model.subtitle)
+            .toolbar {
+                ToolbarItem(placement: .principal) {
+                    Picker("Layout", selection: $model.mode) {
+                        ForEach(DiffViewMode.allCases) { m in
+                            Label(m.title, systemImage: m.symbol).tag(m)
+                        }
+                    }
+                    .pickerStyle(.segmented)
+                    .labelStyle(.iconOnly)
+                    .help("Layout: Side by Side, Blocks or Unified")
+                }
+                ToolbarItemGroup(placement: .primaryAction) {
+                    Button { showInfo.toggle() } label: {
+                        Label("Info", systemImage: "info.circle")
+                    }
+                    .help("Comparison Info")
+                    .popover(isPresented: $showInfo, arrowEdge: .bottom) {
+                        DiffInfoPopover(model: model)
+                    }
+                    Toggle(isOn: $showHistory) {
+                        Label("History", systemImage: "sidebar.right")
+                    }
+                    .help("Show File History")
+                }
+            }
+            .inspector(isPresented: $showHistory) {
+                FileHistoryPanel(model: model)
+                    .inspectorColumnWidth(min: 260, ideal: 300, max: 440)
+            }
+            .onChange(of: request) { _, r in
+                model.setSource(r.source, repo: GitRepository(url: URL(fileURLWithPath: r.repoPath)))
+            }
+    }
+}
+
+/// Summary of both sides.
+struct DiffInfoPopover: View {
+    let model: DiffViewModel
+    @State private var commitA: Commit?
+    @State private var commitB: Commit?
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            sideInfo("A", side: model.sideA, info: model.infoA, commit: commitA, active: false)
+            Divider()
+            sideInfo("B", side: model.sideB, info: model.infoB, commit: commitB, active: true)
+            if let d = model.document {
+                Divider()
+                HStack(spacing: 14) {
+                    stat("\(d.additions)", "Additions", GraphPalette.addition)
+                    stat("\(d.deletions)", "Deletions", GraphPalette.deletion)
+                    stat("\(d.changes)", "Changes", GraphPalette.modification)
+                    stat("\(d.blocks.count)", "Blocks", .secondary)
+                }
+            }
+        }
+        .padding(16)
+        .frame(width: 340)
+        .task(id: model.sideA.revision) {
+            commitA = nil
+            if let sha = model.sideA.revision.commitID { commitA = try? await model.repo.commit(sha) }
+        }
+        .task(id: model.sideB.revision) {
+            commitB = nil
+            if let sha = model.sideB.revision.commitID { commitB = try? await model.repo.commit(sha) }
+        }
+    }
+
+    private func sideInfo(_ label: String, side: DiffSide, info: DiffSideInfo?, commit: Commit?, active: Bool) -> some View {
+        HStack(alignment: .top, spacing: 8) {
+            SideMarker(label: label, active: true, color: active ? GraphPalette.accent : .secondary)
+            VStack(alignment: .leading, spacing: 3) {
+                Text(side.path).font(.system(size: 12, weight: .semibold)).lineLimit(2).truncationMode(.middle)
+                Text(side.revision.label).font(.system(size: 11, design: .monospaced)).foregroundStyle(.secondary)
+                if let commit {
+                    Text(commit.subject).font(.caption).lineLimit(2)
+                    Text("\(commit.authorName) · \(commit.date.graphDateTime)").font(.caption).foregroundStyle(.secondary)
+                }
+                if let info {
+                    Text(info.exists ? "\(info.lineCount) lines" : "Not present at this revision")
+                        .font(.caption).foregroundStyle(.tertiary)
+                }
+            }
+        }
+    }
+
+    private func stat(_ value: String, _ title: String, _ color: Color) -> some View {
+        VStack(spacing: 1) {
+            Text(value).font(.system(size: 15, weight: .semibold).monospacedDigit()).foregroundStyle(color)
+            Text(title).font(.system(size: 10)).foregroundStyle(.secondary)
+        }
+    }
 }

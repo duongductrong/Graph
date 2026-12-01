@@ -1,0 +1,158 @@
+import Foundation
+
+/// A concrete version of a file that can be shown in pane A or B.
+enum DiffRevision: Hashable, Sendable, Codable {
+    case workingTree
+    case index
+    case commit(String)
+    case empty
+
+    var label: String {
+        switch self {
+        case .workingTree: "Working Copy"
+        case .index: "Index"
+        case .commit(let sha): String(sha.prefix(8))
+        case .empty: "Empty"
+        }
+    }
+    var commitID: String? { if case .commit(let s) = self { return s } else { return nil } }
+}
+
+struct DiffSide: Hashable, Sendable {
+    var revision: DiffRevision
+    var path: String
+    var fileName: String { (path as NSString).lastPathComponent }
+}
+
+/// Info about one side after loading.
+struct DiffSideInfo: Sendable, Equatable {
+    var exists: Bool
+    var lineCount: Int
+}
+
+enum DiffLoadResult: Sendable {
+    case document(DiffDocument, a: DiffSideInfo, b: DiffSideInfo)
+    case binary
+    case notFound
+    case failed(String)
+}
+
+enum DiffLoader {
+    /// Lines above which the in-process diff is skipped in favour of git's own diff.
+    static let largeFileLineLimit = 40_000
+
+    /// Resolves the A/B sides for a diff source (commit parents, HEAD, renames).
+    static func sides(for source: DiffSource, repo: GitRepository) async -> (DiffSide, DiffSide) {
+        switch source {
+        case .workingTree(let p):
+            return (DiffSide(revision: .index, path: p), DiffSide(revision: .workingTree, path: p))
+        case .staged(let p):
+            let head = try? await repo.headSHA()
+            return (DiffSide(revision: head.map { .commit($0) } ?? .empty, path: p), DiffSide(revision: .index, path: p))
+        case .commit(let sha, let p):
+            return await previousSides(of: sha, path: p, repo: repo)
+        case .compare(let a, let b, let p):
+            return (DiffSide(revision: revision(a), path: p), DiffSide(revision: revision(b), path: p))
+        }
+    }
+
+    /// Sides for "commit vs its first parent" (follows a rename inside that commit).
+    static func previousSides(of sha: String, path p: String, repo: GitRepository) async -> (DiffSide, DiffSide) {
+        let commit = try? await repo.commit(sha)
+        let full = commit?.id ?? sha
+        var oldPath = p
+        if let files = try? await repo.commitFiles(full), let f = files.first(where: { $0.path == p }), let op = f.oldPath {
+            oldPath = op
+        }
+        let a: DiffRevision = commit?.parents.first.map { .commit($0) } ?? .empty
+        return (DiffSide(revision: a, path: oldPath), DiffSide(revision: .commit(full), path: p))
+    }
+
+    private static func revision(_ s: String) -> DiffRevision {
+        switch s {
+        case "": .workingTree
+        case ":": .index
+        default: .commit(s)
+        }
+    }
+
+    /// Returns `nil` contents when the file does not exist at that revision.
+    static func contents(_ side: DiffSide, repo: GitRepository) async throws -> String? {
+        switch side.revision {
+        case .empty:
+            return nil
+        case .workingTree:
+            let url = repo.url.appendingPathComponent(side.path)
+            var isDir: ObjCBool = false
+            guard FileManager.default.fileExists(atPath: url.path, isDirectory: &isDir), !isDir.boolValue else { return nil }
+            return try await repo.fileContents(path: side.path, revision: nil)
+        case .index, .commit:
+            let rev = side.revision == .index ? ":" : side.revision.commitID!
+            let spec = rev == ":" ? ":\(side.path)" : "\(rev):\(side.path)"
+            let type = try await repo.raw(["cat-file", "-t", spec], allowedExitCodes: [0, 1, 128])
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            guard type == "blob" else { return nil }
+            return try await repo.fileContents(path: side.path, revision: rev)
+        }
+    }
+
+    static func isBinary(_ s: String) -> Bool {
+        var n = 0
+        for u in s.utf8 {
+            if u == 0 { return true }
+            n += 1
+            if n > 8000 { break }
+        }
+        return false
+    }
+
+    static func load(repo: GitRepository, a: DiffSide, b: DiffSide, ignoreWhitespace: Bool) async -> DiffLoadResult {
+        do {
+            async let ca = contents(a, repo: repo)
+            async let cb = contents(b, repo: repo)
+            let (oldText, newText) = try await (ca, cb)
+            if oldText == nil && newText == nil { return .notFound }
+            if isBinary(oldText ?? "") || isBinary(newText ?? "") { return .binary }
+            let old = DiffDocument.splitLines(oldText ?? "")
+            let new = DiffDocument.splitLines(newText ?? "")
+            try Task.checkCancellation()
+
+            var oldLines = old, newLines = new
+            var ops: [DiffOp]
+            if old.count + new.count > largeFileLineLimit,
+               let source = gitSource(a: a, b: b),
+               let text = try? await repo.diff(source, context: 100_000_000, ignoreWhitespace: ignoreWhitespace),
+               let file = DiffParser.parse(text).first, !file.isBinary, !file.hunks.isEmpty {
+                let script = DiffParser.editScript(from: file)
+                oldLines = script.old.map(expandTabs); newLines = script.new.map(expandTabs); ops = script.ops
+            } else {
+                ops = LineDiff.diffLines(old, new, ignoreWhitespace: ignoreWhitespace)
+            }
+            try Task.checkCancellation()
+            let doc = DiffDocument.build(old: oldLines, new: newLines, ops: ops,
+                                         wordDiff: oldLines.count + newLines.count <= largeFileLineLimit * 2)
+            return .document(doc, a: DiffSideInfo(exists: oldText != nil, lineCount: oldLines.count),
+                             b: DiffSideInfo(exists: newText != nil, lineCount: newLines.count))
+        } catch is CancellationError {
+            return .failed("Cancelled")
+        } catch {
+            return .failed(error.localizedDescription)
+        }
+    }
+
+    private static func expandTabs(_ s: String) -> String {
+        s.contains("\t") ? s.replacingOccurrences(of: "\t", with: "    ") : s
+    }
+
+    /// Expresses a pair of sides as a git `DiffSource` when possible (for the large-file fallback).
+    static func gitSource(a: DiffSide, b: DiffSide) -> DiffSource? {
+        guard a.path == b.path else { return nil }
+        switch (a.revision, b.revision) {
+        case (.index, .workingTree): return .workingTree(path: b.path)
+        case (.commit, .index): return .staged(path: b.path)
+        case (.commit(let x), .commit(let y)): return .compare(a: x, b: y, path: b.path)
+        case (.empty, .commit(let y)): return .commit(sha: y, path: b.path)
+        default: return nil
+        }
+    }
+}

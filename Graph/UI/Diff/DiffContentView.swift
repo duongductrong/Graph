@@ -1,0 +1,657 @@
+import SwiftUI
+import AppKit
+
+// MARK: - Public embeddable view
+
+/// Embeddable diff (no history panel). Used by the Changes screen.
+struct DiffContentView: View {
+    let repo: GitRepository
+    let source: DiffSource
+    @State private var model: DiffViewModel
+
+    init(repo: GitRepository, source: DiffSource) {
+        self.repo = repo
+        self.source = source
+        _model = State(initialValue: DiffViewModel(repo: repo, source: source))
+    }
+
+    var body: some View {
+        DiffBody(model: model, embedded: true)
+            .onChange(of: source) { _, s in model.setSource(s, repo: repo) }
+            .onChange(of: repo.url) { _, _ in model.setSource(source, repo: repo) }
+    }
+}
+
+// MARK: - Metrics
+
+struct DiffMetrics {
+    static let fontSize: CGFloat = 12.5
+    static let codeFont = Font.system(size: fontSize, design: .monospaced)
+    static let gutterFont = Font.system(size: 11, design: .monospaced)
+    static let charWidth: CGFloat = {
+        let f = NSFont.monospacedSystemFont(ofSize: fontSize, weight: .regular)
+        return ("M" as NSString).size(withAttributes: [.font: f]).width
+    }()
+
+    let rowHeight: CGFloat = 18
+    let connectorWidth: CGFloat = 44
+    let markerWidth: CGFloat = 14
+    let bracketWidth: CGFloat = 16
+    let gutterWidth: CGFloat
+
+    init(document: DiffDocument) {
+        let digits = max(3, String(document.maxLineNumber).count)
+        gutterWidth = CGFloat(digits) * 7 + 12
+    }
+
+    static func color(_ kind: DiffChangeKind) -> Color {
+        switch kind {
+        case .added: GraphPalette.addition
+        case .deleted: GraphPalette.deletion
+        case .modified: GraphPalette.modification
+        }
+    }
+}
+
+// MARK: - Body (breadcrumbs + content + bottom bar)
+
+struct DiffBody: View {
+    @Bindable var model: DiffViewModel
+    var embedded: Bool
+
+    var body: some View {
+        VStack(spacing: 0) {
+            DiffBreadcrumbBar(model: model)
+            Divider()
+            content
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            Divider()
+            DiffBottomBar(model: model, showsModePicker: embedded)
+        }
+        .background(Color(nsColor: .textBackgroundColor))
+        .task { model.start() }
+    }
+
+    @ViewBuilder
+    private var content: some View {
+        switch model.result {
+        case nil:
+            ProgressView().controlSize(.small)
+        case .binary:
+            ContentUnavailableView("Binary File", systemImage: "doc.zipper",
+                                   description: Text("\(model.sideB.fileName) is a binary file and can't be compared as text."))
+        case .notFound:
+            ContentUnavailableView("File Not Found", systemImage: "questionmark.folder",
+                                   description: Text("\(model.sideB.path) doesn't exist in either revision."))
+        case .failed(let msg):
+            ContentUnavailableView("Couldn't Load Diff", systemImage: "exclamationmark.triangle", description: Text(msg))
+        case .document(let doc, let a, let b):
+            if doc.sideBySide.rows.isEmpty {
+                ContentUnavailableView(a.exists || b.exists ? "Empty File" : "No Content", systemImage: "doc",
+                                       description: Text(emptyDescription(a: a, b: b)))
+            } else {
+                DiffRowsView(model: model, document: doc)
+                    .overlay(alignment: .top) {
+                        if doc.isIdentical {
+                            Label("No differences between A and B", systemImage: "equal.circle")
+                                .font(.callout)
+                                .padding(.horizontal, 12).padding(.vertical, 6)
+                                .glassCapsule()
+                                .padding(.top, 10)
+                        }
+                    }
+                    .overlay(alignment: .topTrailing) {
+                        if model.isLoading { ProgressView().controlSize(.small).padding(10) }
+                    }
+            }
+        }
+    }
+
+    private func emptyDescription(a: DiffSideInfo, b: DiffSideInfo) -> String {
+        if !a.exists { return "New empty file." }
+        if !b.exists { return "Deleted empty file." }
+        return "Both revisions of this file are empty."
+    }
+}
+
+// MARK: - Rows
+
+struct DiffRowsView: View {
+    let model: DiffViewModel
+    let document: DiffDocument
+
+    var body: some View {
+        let mode = model.mode
+        let layout = mode == .sideBySide ? document.sideBySide : document.unified
+        let items = layout.displayItems(expanded: model.expanded)
+        let metrics = DiffMetrics(document: document)
+        GeometryReader { geo in
+            ScrollViewReader { proxy in
+                ScrollView(.vertical) {
+                    LazyVStack(spacing: 0) {
+                        ForEach(items) { item in
+                            itemView(item, layout: layout, mode: mode, metrics: metrics)
+                        }
+                    }
+                    .padding(.bottom, 24)
+                }
+                .id(mode)
+                .background(HorizontalWheelReader { dx in
+                    guard !model.wrapLines else { return }
+                    let codeWidth: CGFloat
+                    if mode == .sideBySide {
+                        codeWidth = (geo.size.width - metrics.connectorWidth) / 2 - metrics.gutterWidth - metrics.markerWidth
+                    } else {
+                        codeWidth = geo.size.width - 2 * metrics.gutterWidth - metrics.markerWidth - metrics.bracketWidth
+                    }
+                    let maxOffset = max(0, CGFloat(document.maxLineLength) * DiffMetrics.charWidth + 40 - codeWidth)
+                    model.horizontalOffset = min(maxOffset, max(0, model.horizontalOffset - dx))
+                })
+                .onChange(of: model.scrollRequest) { _, _ in scroll(proxy, layout: layout) }
+                .onAppear { scroll(proxy, layout: layout, animated: false) }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func itemView(_ item: DiffDisplayItem, layout: DiffLayout, mode: DiffViewMode, metrics: DiffMetrics) -> some View {
+        switch item {
+        case .row(let i):
+            let row = layout.rows[i]
+            let block = row.block.map { document.blocks[$0] }
+            if mode == .sideBySide {
+                SideBySideRowView(row: row, block: block, model: model, metrics: metrics)
+            } else {
+                UnifiedRowView(row: row, block: block, model: model, metrics: metrics, blocksStyle: mode == .blocks)
+            }
+        case .collapsed(let c):
+            CollapsedLinesRow(count: layout.collapsible[c].count) {
+                withAnimation(.snappy(duration: 0.2)) { _ = model.expanded.insert(c) }
+            }
+        }
+    }
+
+    private func scroll(_ proxy: ScrollViewProxy, layout: DiffLayout, animated: Bool = true) {
+        guard document.blocks.indices.contains(model.currentChange) else { return }
+        let b = document.blocks[model.currentChange]
+        let start = model.mode == .sideBySide ? b.rows.lowerBound : b.unifiedRows.lowerBound
+        let anchor = UnitPoint(x: 0, y: 0.3)
+        if animated {
+            withAnimation(.snappy(duration: 0.25)) { proxy.scrollTo(DiffDisplayItem.row(start), anchor: anchor) }
+        } else {
+            proxy.scrollTo(DiffDisplayItem.row(start), anchor: anchor)
+        }
+    }
+}
+
+/// "⋯ 12 Unchanged Lines" pill.
+struct CollapsedLinesRow: View {
+    let count: Int
+    let expand: () -> Void
+    @State private var hover = false
+
+    var body: some View {
+        HStack(spacing: 10) {
+            line
+            Button(action: expand) {
+                HStack(spacing: 5) {
+                    Image(systemName: "ellipsis")
+                    Text("\(count) Unchanged Lines")
+                }
+                .font(.system(size: 11, weight: .medium))
+                .foregroundStyle(hover ? .primary : .secondary)
+                .padding(.horizontal, 10).padding(.vertical, 3)
+                .glassCapsule(interactive: true)
+            }
+            .buttonStyle(.plain)
+            .onHover { hover = $0 }
+            .help("Show unchanged lines")
+            line
+        }
+        .padding(.horizontal, 12)
+        .frame(height: 28)
+        .frame(maxWidth: .infinity)
+        .background(Color.secondary.opacity(0.045))
+    }
+
+    private var line: some View {
+        Rectangle().fill(Color.secondary.opacity(0.18)).frame(height: 1)
+    }
+}
+
+enum DiffPaneSide { case a, b }
+
+/// Attributed code text with word-level emphasis.
+private func codeText(_ cell: DiffCell, emphasisColor: Color) -> Text {
+    guard let segs = cell.emphasis, segs.contains(where: \.emphasized) else { return Text(verbatim: cell.text) }
+    var s = AttributedString()
+    for seg in segs {
+        var part = AttributedString(seg.text)
+        if seg.emphasized { part.backgroundColor = emphasisColor }
+        s += part
+    }
+    return Text(s)
+}
+
+/// Code text that is clipped and horizontally offset (no wrap) or wrapping.
+private struct CodeLine: View {
+    let text: Text
+    let offset: CGFloat
+    let wrap: Bool
+
+    var body: some View {
+        if wrap {
+            text.font(DiffMetrics.codeFont)
+                .fixedSize(horizontal: false, vertical: true)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.vertical, 1)
+                .padding(.trailing, 6)
+        } else {
+            text.font(DiffMetrics.codeFont)
+                .lineLimit(1)
+                .fixedSize(horizontal: true, vertical: false)
+                .offset(x: -offset)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .clipped()
+        }
+    }
+}
+
+struct SideBySideRowView: View {
+    let row: DiffRow
+    let block: DiffBlock?
+    let model: DiffViewModel
+    let metrics: DiffMetrics
+
+    var body: some View {
+        let isCurrent = row.block != nil && row.block == model.currentChange
+        let wrap = model.wrapLines
+        let offset = wrap ? 0 : model.horizontalOffset
+        HStack(spacing: 0) {
+            pane(.a, cell: row.left, isCurrent: isCurrent, offset: offset, wrap: wrap)
+            DiffConnectorCell(row: row, block: block, isCurrent: isCurrent, wrap: wrap, metrics: metrics)
+                .frame(width: metrics.connectorWidth)
+                .frame(maxHeight: .infinity)
+            pane(.b, cell: row.right, isCurrent: isCurrent, offset: offset, wrap: wrap)
+        }
+        .frame(minHeight: metrics.rowHeight)
+        .frame(height: wrap ? nil : metrics.rowHeight)
+        .fixedSize(horizontal: false, vertical: wrap)
+    }
+
+    private func pane(_ side: DiffPaneSide, cell: DiffCell?, isCurrent: Bool, offset: CGFloat, wrap: Bool) -> some View {
+        let color = block.map { DiffMetrics.color($0.kind) }
+        let sideCount = block.map { side == .a ? $0.leftCount : $0.rightCount } ?? 0
+        let marker: String = {
+            guard row.block != nil, cell != nil else { return "" }
+            switch row.kind {
+            case .modified: return "~"
+            case .added: return "+"
+            case .deleted: return "−"
+            case .unchanged: return ""
+            }
+        }()
+        return HStack(spacing: 0) {
+            Text(cell.map { String($0.number) } ?? "")
+                .font(DiffMetrics.gutterFont)
+                .foregroundStyle(color.map { AnyShapeStyle($0) } ?? AnyShapeStyle(.tertiary))
+                .frame(width: metrics.gutterWidth, alignment: .trailing)
+            Text(marker)
+                .font(.system(size: 11, weight: .bold, design: .monospaced))
+                .foregroundStyle(color ?? .secondary)
+                .frame(width: metrics.markerWidth)
+            if let cell {
+                CodeLine(text: codeText(cell, emphasisColor: (color ?? .clear).opacity(0.30)), offset: offset, wrap: wrap)
+            } else {
+                Spacer(minLength: 0)
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .background {
+            if let color, cell != nil {
+                color.opacity(isCurrent ? 0.24 : 0.12)
+            } else if row.block != nil {
+                Color.secondary.opacity(0.03)
+            }
+        }
+        .overlay(alignment: .top) {
+            if let color, row.indexInBlock == 0 {
+                color.opacity(isCurrent ? 0.9 : 0.5).frame(height: sideCount == 0 ? 1.5 : 1)
+            }
+        }
+        .overlay(alignment: .bottom) {
+            if let color, sideCount > 0, row.indexInBlock == sideCount - 1 {
+                color.opacity(isCurrent ? 0.9 : 0.5).frame(height: 1)
+            }
+        }
+    }
+}
+
+/// The ribbon between panes: each row draws its slice of the block's curved shape.
+struct DiffConnectorCell: View {
+    let row: DiffRow
+    let block: DiffBlock?
+    let isCurrent: Bool
+    let wrap: Bool
+    let metrics: DiffMetrics
+
+    var body: some View {
+        Canvas { ctx, size in
+            guard let block else { return }
+            let color = DiffMetrics.color(block.kind)
+            if wrap {
+                ctx.fill(Path(CGRect(origin: .zero, size: size)), with: .color(color.opacity(isCurrent ? 0.3 : 0.18)))
+                return
+            }
+            let h = metrics.rowHeight
+            let w = size.width
+            let top = -CGFloat(row.indexInBlock) * h
+            let lh = CGFloat(block.leftCount) * h
+            let rh = CGFloat(block.rightCount) * h
+            var shape = Path()
+            shape.move(to: CGPoint(x: 0, y: top))
+            shape.addLine(to: CGPoint(x: w, y: top))
+            shape.addLine(to: CGPoint(x: w, y: top + rh))
+            shape.addCurve(to: CGPoint(x: 0, y: top + lh),
+                           control1: CGPoint(x: w * 0.5, y: top + rh),
+                           control2: CGPoint(x: w * 0.5, y: top + lh))
+            shape.closeSubpath()
+            ctx.fill(shape, with: .color(color.opacity(isCurrent ? 0.34 : 0.2)))
+            var edges = Path()
+            edges.move(to: CGPoint(x: 0, y: top + 0.5))
+            edges.addLine(to: CGPoint(x: w, y: top + 0.5))
+            edges.move(to: CGPoint(x: w, y: top + rh))
+            edges.addCurve(to: CGPoint(x: 0, y: top + lh),
+                           control1: CGPoint(x: w * 0.5, y: top + rh),
+                           control2: CGPoint(x: w * 0.5, y: top + lh))
+            ctx.stroke(edges, with: .color(color.opacity(isCurrent ? 0.95 : 0.6)), lineWidth: 1)
+        }
+        .background(Color.secondary.opacity(0.05))
+        .overlay(alignment: .leading) { Color.secondary.opacity(0.15).frame(width: 1) }
+        .overlay(alignment: .trailing) { Color.secondary.opacity(0.15).frame(width: 1) }
+        .clipped()
+    }
+}
+
+/// Single-column row (unified and blocks modes).
+struct UnifiedRowView: View {
+    let row: DiffRow
+    let block: DiffBlock?
+    let model: DiffViewModel
+    let metrics: DiffMetrics
+    let blocksStyle: Bool
+
+    var body: some View {
+        let isCurrent = row.block != nil && row.block == model.currentChange
+        let wrap = model.wrapLines
+        let offset = wrap ? 0 : model.horizontalOffset
+        let lineColor: Color? = row.kind == .deleted ? GraphPalette.deletion : (row.kind == .added ? GraphPalette.addition : nil)
+        let tint: Color? = blocksStyle ? block.map { DiffMetrics.color($0.kind) } : lineColor
+        let cell = row.right ?? row.left
+        HStack(spacing: 0) {
+            if blocksStyle {
+                BlockBracket(row: row, block: block, isCurrent: isCurrent)
+                    .frame(width: metrics.bracketWidth)
+                    .frame(maxHeight: .infinity)
+            }
+            Text(row.left.map { String($0.number) } ?? "")
+                .font(DiffMetrics.gutterFont)
+                .foregroundStyle(row.kind == .deleted ? AnyShapeStyle(GraphPalette.deletion) : AnyShapeStyle(.tertiary))
+                .frame(width: metrics.gutterWidth, alignment: .trailing)
+            Text(row.right.map { String($0.number) } ?? "")
+                .font(DiffMetrics.gutterFont)
+                .foregroundStyle(row.kind == .added ? AnyShapeStyle(GraphPalette.addition) : AnyShapeStyle(.tertiary))
+                .frame(width: metrics.gutterWidth, alignment: .trailing)
+            Text(row.kind == .added ? "+" : (row.kind == .deleted ? "−" : ""))
+                .font(.system(size: 11, weight: .bold, design: .monospaced))
+                .foregroundStyle(lineColor ?? .secondary)
+                .frame(width: metrics.markerWidth)
+            if let cell {
+                CodeLine(text: codeText(cell, emphasisColor: (lineColor ?? .clear).opacity(0.32)), offset: offset, wrap: wrap)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .frame(minHeight: metrics.rowHeight)
+        .frame(height: wrap ? nil : metrics.rowHeight)
+        .fixedSize(horizontal: false, vertical: wrap)
+        .background {
+            if let tint { tint.opacity(isCurrent ? 0.24 : 0.12) }
+        }
+        .overlay(alignment: .top) {
+            if blocksStyle, let tint, row.indexInBlock == 0 { tint.opacity(0.5).frame(height: 1) }
+        }
+        .overlay(alignment: .bottom) {
+            if blocksStyle, let tint, let block, row.indexInBlock == block.leftCount + block.rightCount - 1 {
+                tint.opacity(0.5).frame(height: 1)
+            }
+        }
+    }
+}
+
+/// Bracket in blocks mode linking a block's A part (top) to its B part (bottom).
+struct BlockBracket: View {
+    let row: DiffRow
+    let block: DiffBlock?
+    let isCurrent: Bool
+
+    var body: some View {
+        Canvas { ctx, size in
+            guard let block else { return }
+            let total = block.leftCount + block.rightCount
+            let i = row.indexInBlock
+            let x = size.width * 0.55
+            let isA = i < block.leftCount
+            let color = isA ? GraphPalette.deletion : GraphPalette.addition
+            let opacity = isCurrent ? 1.0 : 0.75
+            var p = Path()
+            let y0: CGFloat = i == 0 ? size.height * 0.5 : 0
+            let y1: CGFloat = i == total - 1 ? size.height * 0.5 : size.height
+            if i == 0 {
+                p.move(to: CGPoint(x: size.width, y: y0))
+                p.addQuadCurve(to: CGPoint(x: x, y: y0 + 5), control: CGPoint(x: x, y: y0))
+            } else {
+                p.move(to: CGPoint(x: x, y: y0))
+            }
+            if i == total - 1 {
+                p.addLine(to: CGPoint(x: x, y: y1 - 5))
+                p.addQuadCurve(to: CGPoint(x: size.width, y: y1), control: CGPoint(x: x, y: y1))
+            } else {
+                p.addLine(to: CGPoint(x: x, y: y1))
+            }
+            ctx.stroke(p, with: .color(color.opacity(opacity)), style: StrokeStyle(lineWidth: 2, lineCap: .round))
+            // Junction between the A and B halves of a modified block.
+            if block.kind == .modified, i == block.leftCount {
+                let r: CGFloat = 3
+                ctx.fill(Path(ellipseIn: CGRect(x: x - r, y: -r, width: 2 * r, height: 2 * r)),
+                         with: .color(GraphPalette.modification))
+            }
+        }
+    }
+}
+
+// MARK: - Breadcrumbs
+
+struct DiffBreadcrumbBar: View {
+    let model: DiffViewModel
+
+    var body: some View {
+        HStack(spacing: 0) {
+            crumb(label: "A", side: model.sideA, info: model.infoA, active: false)
+            Divider()
+            crumb(label: "B", side: model.sideB, info: model.infoB, active: true)
+        }
+        .frame(height: 30)
+        .background(.bar)
+    }
+
+    private func crumb(label: String, side: DiffSide, info: DiffSideInfo?, active: Bool) -> some View {
+        HStack(spacing: 7) {
+            SideMarker(label: label, active: true, color: active ? GraphPalette.accent : Color.secondary)
+            Text(pathText(side))
+                .lineLimit(1)
+                .truncationMode(.head)
+                .help("\(side.path) — \(side.revision.label)")
+            if let info, !info.exists {
+                Text(label == "A" ? "Not present (new file)" : "Not present (deleted)")
+                    .font(.system(size: 10, weight: .medium))
+                    .foregroundStyle(.secondary)
+                    .padding(.horizontal, 6).padding(.vertical, 1)
+                    .background(Color.secondary.opacity(0.12), in: Capsule())
+            }
+            Spacer(minLength: 0)
+        }
+        .padding(.horizontal, 10)
+        .frame(maxWidth: .infinity)
+    }
+
+    private func pathText(_ side: DiffSide) -> AttributedString {
+        var s = AttributedString()
+        let comps = side.path.split(separator: "/").map(String.init)
+        for (i, c) in comps.enumerated() {
+            var part = AttributedString(c)
+            if i == comps.count - 1 {
+                part.font = .system(size: 12, weight: .semibold)
+            } else {
+                part.font = .system(size: 12)
+                part.foregroundColor = .secondary
+            }
+            s += part
+            if i < comps.count - 1 {
+                var sep = AttributedString("  ›  ")
+                sep.font = .system(size: 10)
+                sep.foregroundColor = Color.secondary.opacity(0.6)
+                s += sep
+            }
+        }
+        var rev = AttributedString("  (\(side.revision.label))")
+        rev.font = .system(size: 11, design: .monospaced)
+        rev.foregroundColor = .secondary
+        s += rev
+        return s
+    }
+}
+
+// MARK: - Bottom bar
+
+struct DiffBottomBar: View {
+    @Bindable var model: DiffViewModel
+    var showsModePicker: Bool
+
+    var body: some View {
+        HStack(spacing: 8) {
+            Toggle(isOn: $model.ignoreWhitespace) {
+                Image(systemName: "text.word.spacing")
+            }
+            .toggleStyle(.button)
+            .help("Ignore Whitespace")
+            Toggle(isOn: $model.wrapLines) {
+                Image(systemName: "text.alignleft")
+            }
+            .toggleStyle(.button)
+            .help("Wrap Lines")
+            Button { model.expandAll() } label: { Image(systemName: "rectangle.expand.vertical") }
+                .help("Show All Unchanged Lines")
+            Button { model.collapseAll() } label: { Image(systemName: "rectangle.compress.vertical") }
+                .help("Collapse Unchanged Lines")
+            if showsModePicker {
+                Picker("Layout", selection: $model.mode) {
+                    ForEach(DiffViewMode.allCases) { m in
+                        Image(systemName: m.symbol).help(m.title).tag(m)
+                    }
+                }
+                .pickerStyle(.segmented)
+                .labelsHidden()
+                .fixedSize()
+            }
+            Spacer()
+            if showsModePicker, model.document != nil {
+                Text(model.subtitle)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                Divider().frame(height: 14)
+            }
+            Text(model.changeCount == 0 ? "No Changes" : "Change \(model.currentChange + 1) of \(model.changeCount)")
+                .font(.system(size: 11.5).monospacedDigit())
+                .foregroundStyle(.secondary)
+            ControlGroup {
+                Button { model.previousChange() } label: { Image(systemName: "chevron.up") }
+                    .keyboardShortcut(.upArrow, modifiers: .option)
+                    .help("Previous Change (⌥↑ / ⌘↑)")
+                    .disabled(model.currentChange <= 0)
+                Button { model.nextChange() } label: { Image(systemName: "chevron.down") }
+                    .keyboardShortcut(.downArrow, modifiers: .option)
+                    .help("Next Change (⌥↓ / ⌘↓)")
+                    .disabled(model.currentChange >= model.changeCount - 1)
+            }
+            .fixedSize()
+        }
+        .controlSize(.small)
+        .buttonStyle(.borderless)
+        .padding(.horizontal, 10)
+        .frame(height: 32)
+        .background(.bar)
+        .background {
+            // Alternate ⌘↑ / ⌘↓ shortcuts.
+            Group {
+                Button("") { model.previousChange() }.keyboardShortcut(.upArrow, modifiers: .command)
+                Button("") { model.nextChange() }.keyboardShortcut(.downArrow, modifiers: .command)
+            }
+            .opacity(0)
+            .frame(width: 0, height: 0)
+            .accessibilityHidden(true)
+        }
+    }
+}
+
+// MARK: - Horizontal scrolling
+
+/// Captures horizontal scroll-wheel/trackpad deltas over its frame (both panes scroll together).
+struct HorizontalWheelReader: NSViewRepresentable {
+    var onDelta: (CGFloat) -> Void
+
+    func makeNSView(context: Context) -> WheelView {
+        let v = WheelView()
+        v.onDelta = onDelta
+        return v
+    }
+
+    func updateNSView(_ nsView: WheelView, context: Context) {
+        nsView.onDelta = onDelta
+    }
+
+    static func dismantleNSView(_ nsView: WheelView, coordinator: ()) {
+        nsView.removeMonitor()
+    }
+
+    final class WheelView: NSView {
+        var onDelta: ((CGFloat) -> Void)?
+        private var monitor: Any?
+
+        override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            removeMonitor()
+            guard window != nil else { return }
+            monitor = NSEvent.addLocalMonitorForEvents(matching: .scrollWheel) { [weak self] event in
+                guard let self, let window = self.window, event.window === window else { return event }
+                let p = self.convert(event.locationInWindow, from: nil)
+                guard self.bounds.contains(p) else { return event }
+                let dx = event.scrollingDeltaX, dy = event.scrollingDeltaY
+                if abs(dx) > abs(dy), dx != 0 {
+                    self.onDelta?(event.hasPreciseScrollingDeltas ? dx : dx * 8)
+                    return nil
+                }
+                return event
+            }
+        }
+
+        func removeMonitor() {
+            if let monitor { NSEvent.removeMonitor(monitor) }
+            monitor = nil
+        }
+
+        deinit { if let monitor { NSEvent.removeMonitor(monitor) } }
+    }
+}
