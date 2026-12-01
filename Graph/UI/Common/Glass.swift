@@ -75,10 +75,26 @@ enum GraphPalette {
     static let conflict = Color(red: 0.95, green: 0.75, blue: 0.15)
     static let accent = Color(red: 0.54, green: 0.35, blue: 0.90)    // purple "B" accent
 
-    static let additionBG = addition.opacity(0.14)
-    static let deletionBG = deletion.opacity(0.14)
-    static let modificationBG = modification.opacity(0.12)
-    static let conflictBG = conflict.opacity(0.22)
+    /// Content surface: transparent, so panes, headers and the graph sit directly on the
+    /// window's own (wallpaper-tinted on macOS 26) background — one continuous sheet,
+    /// no separate opaque "editor" layer.
+    static let surface = Color.clear
+
+    // Change tints are adaptive: stronger in light mode, restrained in dark mode so a warm
+    // color like yellow never turns into a muddy brown block over the dark window.
+    static let additionBG = adaptive(addition, light: 0.16, dark: 0.13)
+    static let deletionBG = adaptive(deletion, light: 0.14, dark: 0.12)
+    static let modificationBG = adaptive(modification, light: 0.12, dark: 0.12)
+    static let conflictBG = adaptive(conflict, light: 0.10, dark: 0.0)
+    static let conflictBGStrong = adaptive(conflict, light: 0.38, dark: 0.22)
+
+    static func adaptive(_ color: Color, light: CGFloat, dark: CGFloat) -> Color {
+        let base = NSColor(color)
+        return Color(nsColor: NSColor(name: nil) { appearance in
+            let isDark = appearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
+            return base.withAlphaComponent(isDark ? dark : light)
+        })
+    }
 
     static func color(for status: FileStatusCode) -> Color {
         switch status {

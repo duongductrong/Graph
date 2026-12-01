@@ -127,7 +127,7 @@ struct MergeConflictView: View {
                 }
             }
         }
-        .background(Color(nsColor: .textBackgroundColor))
+        .background(GraphPalette.surface)
     }
 
     // MARK: Bottom bar
@@ -193,7 +193,7 @@ struct MergeConflictView: View {
             }
         }
         .padding(.horizontal, 14).padding(.vertical, 10)
-        .background(.bar)
+        .background(GraphPalette.surface)
     }
 
     @ViewBuilder

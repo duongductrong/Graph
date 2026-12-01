@@ -85,6 +85,7 @@ struct ChangesView: View {
                 }
             }
             .listStyle(.inset)
+            .scrollContentBackground(.hidden)
             .frame(maxHeight: .infinity)
             .alternatingRowBackgrounds(.disabled)
             .contextMenu(forSelectionType: String.self) { ids in
@@ -410,6 +411,7 @@ struct StashDetailView: View {
                             .tag(f.id)
                         }
                         .listStyle(.inset)
+                        .scrollContentBackground(.hidden)
                     }
                 }
                 .frame(minWidth: 240, idealWidth: 300, maxWidth: 440)

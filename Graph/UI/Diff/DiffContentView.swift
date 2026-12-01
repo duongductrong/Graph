@@ -68,7 +68,7 @@ struct DiffBody: View {
             Divider()
             DiffBottomBar(model: model, showsModePicker: embedded)
         }
-        .background(Color(nsColor: .textBackgroundColor))
+        .background(GraphPalette.surface)
         .task { model.start() }
     }
 
@@ -211,7 +211,6 @@ struct CollapsedLinesRow: View {
         .padding(.horizontal, 12)
         .frame(height: 28)
         .frame(maxWidth: .infinity)
-        .background(Color.secondary.opacity(0.045))
     }
 
     private var line: some View {
@@ -366,7 +365,6 @@ struct DiffConnectorCell: View {
                            control2: CGPoint(x: w * 0.5, y: top + lh))
             ctx.stroke(edges, with: .color(color.opacity(isCurrent ? 0.95 : 0.6)), lineWidth: 1)
         }
-        .background(Color.secondary.opacity(0.05))
         .overlay(alignment: .leading) { Color.secondary.opacity(0.15).frame(width: 1) }
         .overlay(alignment: .trailing) { Color.secondary.opacity(0.15).frame(width: 1) }
         .clipped()
@@ -481,7 +479,7 @@ struct DiffBreadcrumbBar: View {
             crumb(label: "B", side: model.sideB, info: model.infoB, active: true)
         }
         .frame(height: 30)
-        .background(.bar)
+        .background(GraphPalette.surface)
     }
 
     private func crumb(label: String, side: DiffSide, info: DiffSideInfo?, active: Bool) -> some View {
@@ -590,7 +588,7 @@ struct DiffBottomBar: View {
         .buttonStyle(.borderless)
         .padding(.horizontal, 10)
         .frame(height: 32)
-        .background(.bar)
+        .background(GraphPalette.surface)
         .background {
             // Alternate ⌘↑ / ⌘↓ shortcuts.
             Group {

@@ -41,7 +41,7 @@ struct FileHistoryPanel: View {
                                 .foregroundStyle(.secondary)
                                 .padding(.horizontal, 8).padding(.vertical, 4)
                                 .frame(maxWidth: .infinity, alignment: .leading)
-                                .background(.bar)
+                                .background(.ultraThinMaterial) // pinned: must hide rows scrolling beneath
                         }
                     }
                     if let error {

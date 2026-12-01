@@ -13,7 +13,7 @@ private func cellBackground(for kind: MergeCellKind) -> Color {
     case .deletion: GraphPalette.deletionBG
     case .modification: GraphPalette.modificationBG
     case .resolved: GraphPalette.addition.opacity(0.10)
-    case .marker: GraphPalette.conflict.opacity(0.38)
+    case .marker: GraphPalette.conflictBG
     case .placeholder: Color.secondary.opacity(0.08)
     }
 }
@@ -45,7 +45,7 @@ struct MergeBreadcrumbs: View {
                 .frame(width: colW)
         }
         .frame(height: 26)
-        .background(.bar)
+        .background(GraphPalette.surface)
     }
 
     private func bar(marker: String, path: String, note: String) -> some View {
@@ -129,7 +129,8 @@ struct MergeRowView: View {
             Text(display(c?.text ?? ""))
                 .font(codeFont)
                 .italic(c?.kind == .placeholder)
-                .foregroundStyle(c?.kind == .placeholder ? .secondary : .primary)
+                .foregroundStyle(c?.kind == .placeholder ? AnyShapeStyle(.secondary)
+                                 : c?.kind == .marker ? AnyShapeStyle(GraphPalette.conflict) : AnyShapeStyle(.primary))
                 .lineLimit(1)
                 .padding(.leading, 12)
             Spacer(minLength: 0)
@@ -142,7 +143,7 @@ struct MergeRowView: View {
     private func connector(showMarker: Bool) -> some View {
         ZStack {
             if inHunk {
-                Rectangle().fill((resolved ? GraphPalette.addition : GraphPalette.conflict).opacity(isCurrent ? 0.28 : 0.14))
+                Rectangle().fill(resolved ? GraphPalette.additionBG : GraphPalette.conflictBG)
                 if row.firstOfHunk && showMarker, let h = row.hunk { marker(h) }
             }
         }
@@ -294,7 +295,7 @@ struct HunkComparePopover: View {
                 .padding(6)
             }
             .frame(height: 170)
-            .background(Color(nsColor: .textBackgroundColor), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+            .background(GraphPalette.surface, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
             .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(.quaternary))
         }
         .frame(maxWidth: .infinity)

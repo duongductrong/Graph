@@ -107,7 +107,7 @@ struct CommitGraphView: View {
                 }
             }
         }
-        .background(Color(nsColor: .textBackgroundColor))
+        .background(GraphPalette.surface)
         .inspector(isPresented: inspectorBinding) {
             if let commit = store.selectedCommit {
                 CommitDetailView(store: store, commit: commit, accent: accent(for: commit.id))
@@ -237,7 +237,7 @@ struct CommitGraphView: View {
         }
         .padding(.trailing, 14)
         .frame(height: 24)
-        .background(.bar)
+        .background(GraphPalette.surface)
     }
 
     private func headerCell(_ title: String) -> some View {
@@ -530,7 +530,7 @@ private struct UncommittedRowView: View {
                                style: StrokeStyle(lineWidth: 2, lineCap: .butt, dash: [3, 3]))
                 }
                 let node = Path(ellipseIn: CGRect(x: x - 4.5, y: mid - 4.5, width: 9, height: 9))
-                ctx.fill(node, with: .color(Color(nsColor: .textBackgroundColor)))
+                ctx.erase(node)
                 ctx.stroke(node, with: .color(color), style: StrokeStyle(lineWidth: 1.75, dash: [2.2, 2]))
             }
             .frame(width: cols.graphWidth, height: GraphMetrics.rowHeight)
@@ -616,15 +616,24 @@ struct GraphCanvas: View {
         let c = CGPoint(x: GraphMetrics.x(row.nodeLane), y: mid)
         if isHead {
             let ring = Path(ellipseIn: CGRect(x: c.x - 5.5, y: c.y - 5.5, width: 11, height: 11))
-            ctx.fill(ring, with: .color(Color(nsColor: .textBackgroundColor)))
+            ctx.erase(ring)
             ctx.stroke(ring, with: .color(color), style: StrokeStyle(lineWidth: 2.5))
         } else {
             let dot = Path(ellipseIn: CGRect(x: c.x - 3.5, y: c.y - 3.5, width: 7, height: 7))
             ctx.fill(dot, with: .color(color))
             if row.isMerge {
                 let hole = Path(ellipseIn: CGRect(x: c.x - 1.5, y: c.y - 1.5, width: 3, height: 3))
-                ctx.fill(hole, with: .color(Color(nsColor: .textBackgroundColor)))
+                ctx.erase(hole)
             }
         }
+    }
+}
+
+private extension GraphicsContext {
+    /// Punches a transparent hole so nodes stay hollow on the translucent window background.
+    func erase(_ path: Path) {
+        var c = self
+        c.blendMode = .destinationOut
+        c.fill(path, with: .color(.black))
     }
 }

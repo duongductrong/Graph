@@ -27,7 +27,7 @@ struct CommitDetailView: View {
             }
             .padding(12)
         }
-        .background(.background)
+        .background(GraphPalette.surface)
         .task(id: commit.id) { await loadFiles() }
     }
 
