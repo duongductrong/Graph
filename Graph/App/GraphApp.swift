@@ -17,7 +17,7 @@ struct GraphApp: App {
         .defaultSize(width: 1440, height: 900)
         .windowToolbarStyle(.unified(showsTitle: false))
         .commands {
-            GraphCommands()
+            GraphCommands(sharedWorkspace: workspace)
             RepositoryCommands()
             ViewCommands()
             #if DEBUG
@@ -43,6 +43,7 @@ struct GraphApp: App {
 }
 
 struct GraphCommands: Commands {
+    let sharedWorkspace: WorkspaceStore
     @Environment(\.openWindow) private var openWindow
     @Environment(\.dismissWindow) private var dismissWindow
     @FocusedValue(\.workspaceStore) private var workspace
@@ -54,6 +55,15 @@ struct GraphCommands: Commands {
                 openWindow(id: "workspace")
             }
             .keyboardShortcut("t")
+
+            Button("Reopen Closed Tab") {
+                let target = workspace ?? sharedWorkspace
+                if target.reopenClosedTab() {
+                    openWindow(id: "workspace")
+                }
+            }
+            .keyboardShortcut("t", modifiers: [.command, .shift])
+            .disabled(!(workspace ?? sharedWorkspace).canReopenClosedTab)
 
             Button("Open Repository…") {
                 if let url = AppState.shared.chooseFolder() {

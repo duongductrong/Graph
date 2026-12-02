@@ -278,4 +278,149 @@ final class WorkspaceStoreTests: XCTestCase {
         XCTAssertEqual(workspace.columnVisibility, .all)
         XCTAssertEqual(store.focusSidebarFilterToken, 1)
     }
+
+    // MARK: - Reopen closed tabs
+
+    func testReopenClosedTabRestoresAtOriginalIndexAndLIFOOrder() throws {
+        let store = makeStore()
+        let repoA = try makeRepoDir("repoA")
+        let repoB = try makeRepoDir("repoB")
+        let repoC = try makeRepoDir("repoC")
+
+        store.openRepository(repoA)
+        store.openRepository(repoB)
+        store.openRepository(repoC)
+
+        let idB = store.tabs[1].id
+        let idC = store.tabs[2].id
+
+        store.closeTab(idB)
+        store.closeTab(idC)
+        XCTAssertTrue(store.canReopenClosedTab)
+
+        XCTAssertTrue(store.reopenClosedTab())
+        XCTAssertEqual(store.tabs.map(\.url), [repoA, repoC])
+        XCTAssertEqual(store.activeTab?.url, repoC)
+
+        XCTAssertTrue(store.reopenClosedTab())
+        XCTAssertEqual(store.tabs.map(\.url), [repoA, repoB, repoC])
+        XCTAssertEqual(store.activeTab?.url, repoB)
+
+        XCTAssertFalse(store.canReopenClosedTab)
+        XCTAssertFalse(store.reopenClosedTab())
+    }
+
+    func testReopenClosedTabPreservesPinnedStateAndOrdering() throws {
+        let store = makeStore()
+        let repoA = try makeRepoDir("repoA")
+        let repoB = try makeRepoDir("repoB")
+        let repoC = try makeRepoDir("repoC")
+
+        store.openRepository(repoA)
+        store.openRepository(repoB)
+        store.openRepository(repoC)
+
+        store.togglePin(store.tabs[0].id) // repoA is pinned at index 0
+        let pinnedID = store.tabs[0].id
+        store.closeTab(pinnedID)
+
+        XCTAssertTrue(store.reopenClosedTab())
+        XCTAssertEqual(store.tabs.map(\.url), [repoA, repoB, repoC])
+        XCTAssertTrue(store.tabs[0].isPinned)
+
+        // Close unpinned repoB at index 1, then pin repoC (moves to index 1, pinnedCount becomes 2).
+        // Reopening repoB must place it after the pinned group, not inside it.
+        store.closeTab(store.tabs[1].id)
+        store.togglePin(store.tabs[1].id) // repoC is now pinned at index 1
+        XCTAssertEqual(store.tabs.map(\.url), [repoA, repoC])
+
+        XCTAssertTrue(store.reopenClosedTab())
+        XCTAssertEqual(store.tabs.map(\.url), [repoA, repoC, repoB])
+        XCTAssertFalse(store.tabs[2].isPinned)
+    }
+
+    func testReopenClosedTabIgnoresNewTabAndSkipsDeletedOrManuallyReopened() throws {
+        let store = makeStore()
+        let repoA = try makeRepoDir("repoA")
+        let repoB = try makeRepoDir("repoB")
+
+        store.openNewTab()
+        let newTabID = try XCTUnwrap(store.activeTabID)
+        store.closeTab(newTabID)
+        XCTAssertFalse(store.canReopenClosedTab)
+
+        store.openRepository(repoA)
+        store.openRepository(repoB)
+        store.closeTab(store.tabs[0].id) // repoA
+        store.closeTab(store.tabs[0].id) // repoB
+
+        // Manually reopening repoA removes it from the closed stack.
+        store.openRepository(repoA)
+        XCTAssertEqual(store.closedTabs.map(\.url), [repoB])
+
+        // Closing repoA again puts it on top, then deleting repoA on disk causes reopen to skip it and restore repoB.
+        store.closeTab(store.tabs[0].id)
+        try FileManager.default.removeItem(at: repoA)
+
+        XCTAssertTrue(store.reopenClosedTab())
+        XCTAssertEqual(store.tabs.map(\.url), [repoB])
+        XCTAssertFalse(store.canReopenClosedTab)
+    }
+
+    func testReopenClosedTabAfterCloseOtherAndCloseToRight() throws {
+        let store = makeStore()
+        let repoA = try makeRepoDir("repoA")
+        let repoB = try makeRepoDir("repoB")
+        let repoC = try makeRepoDir("repoC")
+
+        store.openRepository(repoA)
+        store.openRepository(repoB)
+        store.openRepository(repoC)
+
+        store.closeTabsToTheRight(of: store.tabs[0].id)
+        XCTAssertEqual(store.tabs.map(\.url), [repoA])
+
+        XCTAssertTrue(store.reopenClosedTab())
+        XCTAssertTrue(store.reopenClosedTab())
+        XCTAssertEqual(store.tabs.map(\.url), [repoA, repoB, repoC])
+
+        store.closeOtherTabs(keeping: store.tabs[1].id)
+        XCTAssertEqual(store.tabs.map(\.url), [repoB])
+
+        XCTAssertTrue(store.reopenClosedTab())
+        XCTAssertTrue(store.reopenClosedTab())
+        XCTAssertEqual(store.tabs.map(\.url), [repoA, repoB, repoC])
+    }
+
+    func testReopenClosedTabAfterClosingLastTab() throws {
+        let store = makeStore()
+        let repoA = try makeRepoDir("repoA")
+
+        store.openRepository(repoA)
+        XCTAssertFalse(store.closeTab(store.tabs[0].id))
+        XCTAssertTrue(store.tabs.isEmpty)
+        XCTAssertNil(store.activeTabID)
+        XCTAssertTrue(store.canReopenClosedTab)
+
+        XCTAssertTrue(store.reopenClosedTab())
+        XCTAssertEqual(store.tabs.map(\.url), [repoA])
+        XCTAssertEqual(store.activeTab?.url, repoA)
+    }
+
+    func testReopenClosedTabPreservesRepositoryStoreInstance() throws {
+        let workspace = makeStore()
+        let storeA = try makeRepoStore("repoA")
+        let storeB = try makeRepoStore("repoB")
+        storeA.markLoaded()
+        storeB.markLoaded()
+        let tabA = RepositoryTab(content: .repository(url: storeA.repo.url, store: storeA, error: nil))
+        let tabB = RepositoryTab(content: .repository(url: storeB.repo.url, store: storeB, error: nil))
+        workspace.adoptTabsForTesting([tabA, tabB], active: tabB.id)
+
+        XCTAssertTrue(workspace.closeTab(tabB.id))
+        XCTAssertTrue(workspace.reopenClosedTab())
+
+        XCTAssertEqual(workspace.tabs.count, 2)
+        XCTAssertTrue(workspace.activeTab?.store === storeB)
+    }
 }

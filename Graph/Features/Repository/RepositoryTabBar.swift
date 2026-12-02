@@ -215,6 +215,12 @@ struct RepositoryTabBar: View {
             }
         }
 
+        if workspace.canReopenClosedTab {
+            Button("Reopen Closed Tab") {
+                workspace.reopenClosedTab()
+            }
+        }
+
         if let url = tab.url {
             Divider()
 

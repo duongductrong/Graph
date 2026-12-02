@@ -74,11 +74,30 @@ final class WorkspaceStore {
     /// Only the app's own workspace writes to the user's Recents; test instances must not.
     private let recordsRecents: Bool
 
+    struct ClosedTab: Equatable {
+        let url: URL
+        let index: Int
+        let isPinned: Bool
+        let store: RepositoryStore?
+
+        static func == (lhs: ClosedTab, rhs: ClosedTab) -> Bool {
+            lhs.url == rhs.url
+                && lhs.index == rhs.index
+                && lhs.isPinned == rhs.isPinned
+                && lhs.store === rhs.store
+        }
+    }
+
+    private static let maxClosedTabs = 20
+
     private(set) var tabs: [RepositoryTab] = []
+    private(set) var closedTabs: [ClosedTab] = []
     var activeTabID: UUID?
     var columnVisibility: NavigationSplitViewVisibility = .all
     var showRepoSwitcherPopover = false
     var activeSheet: RepoActionSheet? = nil
+
+    var canReopenClosedTab: Bool { !closedTabs.isEmpty }
 
     private var loadingTabIDs: Set<UUID> = []
 
@@ -121,6 +140,7 @@ final class WorkspaceStore {
     /// Opens `url` in a tab, focusing an existing tab if already open, or replacing `replacingTabID` if provided.
     func openRepository(_ url: URL, replacingTabID: UUID? = nil) {
         let standardized = url.standardizedFileURL
+        closedTabs.removeAll { $0.url == standardized }
 
         if let existing = tabs.first(where: { $0.url?.standardizedFileURL == standardized }) {
             if let replacingTabID,
@@ -206,7 +226,8 @@ final class WorkspaceStore {
     func closeTab(_ id: UUID) -> Bool {
         guard let idx = tabs.firstIndex(where: { $0.id == id }) else { return !tabs.isEmpty }
         let wasActive = activeTabID == id
-        tabs.remove(at: idx)
+        let removed = tabs.remove(at: idx)
+        recordClosedTab(removed, at: idx)
         loadingTabIDs.remove(id)
 
         if tabs.isEmpty {
@@ -227,6 +248,9 @@ final class WorkspaceStore {
 
     func closeOtherTabs(keeping id: UUID) {
         guard let kept = tabs.first(where: { $0.id == id }) else { return }
+        for (idx, tab) in tabs.enumerated().reversed() where tab.id != id {
+            recordClosedTab(tab, at: idx)
+        }
         tabs = [kept]
         activeTabID = kept.id
         loadingTabIDs = loadingTabIDs.intersection([kept.id])
@@ -236,6 +260,9 @@ final class WorkspaceStore {
 
     func closeTabsToTheRight(of id: UUID) {
         guard let idx = tabs.firstIndex(where: { $0.id == id }) else { return }
+        for i in stride(from: tabs.count - 1, through: idx + 1, by: -1) {
+            recordClosedTab(tabs[i], at: i)
+        }
         let removedIDs = Set(tabs.dropFirst(idx + 1).map(\.id))
         tabs.removeSubrange((idx + 1)...)
         loadingTabIDs.subtract(removedIDs)
@@ -246,6 +273,44 @@ final class WorkspaceStore {
             }
         }
         persist()
+    }
+
+    /// Reopens the most recently closed repository tab at its original position and pinned state.
+    @discardableResult
+    func reopenClosedTab() -> Bool {
+        while let entry = closedTabs.popLast() {
+            guard !tabs.contains(where: { $0.url?.standardizedFileURL == entry.url }),
+                  FileManager.default.fileExists(atPath: entry.url.path) else { continue }
+
+            let pinnedCount = tabs.prefix(while: \.isPinned).count
+            let insertIndex: Int
+            if entry.isPinned {
+                insertIndex = min(max(entry.index, 0), pinnedCount)
+            } else {
+                insertIndex = min(max(entry.index, pinnedCount), tabs.count)
+            }
+
+            let tab = RepositoryTab(
+                content: .repository(url: entry.url, store: entry.store, error: nil),
+                isPinned: entry.isPinned
+            )
+            tabs.insert(tab, at: insertIndex)
+            activeTabID = tab.id
+            if recordsRecents { AppState.shared.noteOpened(entry.url) }
+            persist()
+            ensureLoaded(for: tab, refreshIfLoaded: true)
+            return true
+        }
+        return false
+    }
+
+    private func recordClosedTab(_ tab: RepositoryTab, at index: Int) {
+        guard let url = tab.url?.standardizedFileURL else { return }
+        closedTabs.removeAll { $0.url == url }
+        closedTabs.append(ClosedTab(url: url, index: index, isPinned: tab.isPinned, store: tab.store))
+        if closedTabs.count > Self.maxClosedTabs {
+            closedTabs.removeFirst(closedTabs.count - Self.maxClosedTabs)
+        }
     }
 
     /// Toggles pin state and keeps pinned tabs grouped at the leading edge.
