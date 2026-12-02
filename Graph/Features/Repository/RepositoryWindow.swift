@@ -44,9 +44,13 @@ struct RepositoryContentView: View {
                 .navigationSplitViewColumnWidth(min: Sizing.sidebarWidth.min, ideal: Sizing.sidebarWidth.ideal, max: Sizing.sidebarWidth.max)
         } detail: {
             detail
-                .frame(minWidth: Sizing.repositoryMin.width, minHeight: Sizing.repositoryMin.height)
+                .frame(minWidth: Sizing.repositoryMin.width,
+                       minHeight: Sizing.repositoryMin.height)
         }
-        .onGeometryChange(for: WindowTier.self) { WindowTier(width: $0.size.width) } action: { store.windowTier = $0 }
+        .onGeometryChange(for: Bool.self) { $0.size.width < Sizing.compactToolbarBelow } action: { compact in
+            // Hop out of the layout pass before touching observable state.
+            Task { @MainActor in store.isCompactWindow = compact }
+        }
         .navigationTitle(store.name)
         .navigationSubtitle(subtitle)
         .toolbar { RepositoryToolbar(store: store) }

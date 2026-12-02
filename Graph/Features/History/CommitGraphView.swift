@@ -43,6 +43,11 @@ private enum ListTier {
     init(width: CGFloat) { self = width > 700 ? .wide : width > 520 ? .medium : .narrow }
 }
 
+private struct WidthTiers: Equatable {
+    let list: ListTier
+    let header: Int
+}
+
 private struct ColumnLayout: Equatable {
     var showGraph: Bool
     var graphWidth: CGFloat
@@ -123,13 +128,22 @@ struct CommitGraphView: View {
                 Divider()
                 content(cols)
             }
-            .onGeometryChange(for: ListTier.self) { ListTier(width: $0.size.width) } action: { listTier = $0 }
+        }
+        .frame(minWidth: 0, maxWidth: .infinity, maxHeight: .infinity)
+        .onGeometryChange(for: WidthTiers.self) {
+            WidthTiers(list: ListTier(width: $0.size.width), header: Self.headerTier(for: $0.size.width))
+        } action: { tiers in
+            // Hop out of the layout pass before touching observable state.
+            Task { @MainActor in
+                listTier = tiers.list
+                headerTier = tiers.header
+            }
         }
         .background(Palette.surface)
         .inspector(isPresented: inspectorBinding) {
             if let commit = store.selectedCommit {
                 CommitDetailView(store: store, commit: commit, accent: accent(for: commit.id))
-                    .inspectorColumnWidth(min: 300, ideal: 340, max: 520)
+                    .inspectorColumnWidth(min: 270, ideal: 340, max: 520)
             }
         }
         .task {
@@ -189,9 +203,9 @@ struct CommitGraphView: View {
                       searchWidth: [250, 200, 160, nil][min(headerTier, 3)], compactToggle: headerTier >= 3)
                 .padding(.horizontal, 10).padding(.vertical, 8)
         }
-        // Tier changes only when a threshold is crossed, so resizing does not re-run this per frame.
-        .onGeometryChange(for: Int.self) { Self.headerTier(for: $0.size.width) } action: { headerTier = $0 }
         .fixedSize(horizontal: false, vertical: true)
+        .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
+        .clipped()
     }
 
     private static func headerTier(for width: CGFloat) -> Int {
@@ -292,6 +306,8 @@ struct CommitGraphView: View {
         }
         .padding(.trailing, 14)
         .frame(height: 24)
+        .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
+        .clipped()
         .background(Palette.surface)
     }
 

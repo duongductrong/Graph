@@ -42,7 +42,10 @@ enum Radius {
 
 enum Sizing {
     // Windows
-    static let repositoryMin = CGSize(width: 700, height: 480)
+    /// Detail column minimum (the inspector lives inside it). Window minimum = sidebar + this.
+    /// Below ~1000pt with the inspector open AppKit's split view leaves a dead strip beside the inspector, and
+    /// forcing it narrower crashed intermittently (SIGSEGV in `_layoutSubtreeWithOldSize`), so do not lower it.
+    static let repositoryMin = CGSize(width: 780, height: 480)
     static let repositoryLoading = CGSize(width: 600, height: 400)
     static let diffWindowMin = CGSize(width: 640, height: 420)
 
@@ -55,8 +58,6 @@ enum Sizing {
 
     // Responsive thresholds (window width)
     static let compactToolbarBelow: CGFloat = 1100
-    static let collapseInspectorBelow: CGFloat = 1000
-    static let collapseSidebarBelow: CGFloat = 900
 
     // Floating
     static let toastMaxWidth: CGFloat = 520
