@@ -2,28 +2,22 @@ import SwiftUI
 
 struct RepositoryToolbar: ToolbarContent {
     @Bindable var store: RepositoryStore
+    let onSwitchRepository: (URL) -> Void
     @AppStorage("graph.pullMode") private var pullModeRaw = GitRepository.PullMode.merge.rawValue
     @State private var newBranchName = ""
     @FocusState private var branchNameFocused: Bool
 
     var body: some ToolbarContent {
-        ToolbarItem(placement: .navigation) {
-            branchMenu
+        ToolbarItem(placement: .principal) {
+            RepositorySwitcherPill(store: store, onSwitchRepository: onSwitchRepository)
         }
 
         ToolbarItemGroup(placement: .primaryAction) {
-            if let op = store.busyOperation {
-                HStack(spacing: 6) {
-                    ProgressView().controlSize(.small)
-                    Text(op).appFont(.control).foregroundStyle(.secondary)
-                }
-                .padding(.horizontal, 8)
-            }
-
             Button {
                 Task { await store.fetch() }
             } label: { Label("Fetch", systemImage: "arrow.triangle.2.circlepath") }
             .help("Fetch all remotes (⇧⌘F)")
+            .pointingHandCursor()
 
             Menu {
                 ForEach(GitRepository.PullMode.allCases) { mode in
@@ -39,6 +33,7 @@ struct RepositoryToolbar: ToolbarContent {
                 Task { await store.pull() }
             }
             .help(pullHelp)
+            .pointingHandCursor()
 
             Menu {
                 Button("Push") { Task { await store.push() } }
@@ -50,6 +45,7 @@ struct RepositoryToolbar: ToolbarContent {
                 Task { await store.push() }
             }
             .help(pushHelp)
+            .pointingHandCursor()
         }
 
         ToolbarItemGroup(placement: .primaryAction) {
@@ -63,19 +59,23 @@ struct RepositoryToolbar: ToolbarContent {
                     Label("More", systemImage: "ellipsis.circle")
                 }
                 .help("Stash, new branch, refresh")
+                .pointingHandCursor()
                 .popover(isPresented: $store.showNewBranchPopover, arrowEdge: .bottom) { newBranchPopover }
             } else {
                 Menu { stashItems } label: { Label("Stash", systemImage: "tray.and.arrow.down") }
                     .help("Stash (⇧⌘S / ⌥⇧⌘S)")
+                    .pointingHandCursor()
 
                 Button { store.showNewBranchPopover = true } label: { Label("New Branch", systemImage: "arrow.branch") }
                     .help("Create a branch from HEAD (⌘N)")
+                    .pointingHandCursor()
                     .popover(isPresented: $store.showNewBranchPopover, arrowEdge: .bottom) { newBranchPopover }
 
                 Button {
                     Task { await store.reload() }
                 } label: { Label("Refresh", systemImage: "arrow.clockwise") }
                 .help("Reload repository (⌘R)")
+                .pointingHandCursor()
             }
         }
     }
@@ -112,24 +112,6 @@ struct RepositoryToolbar: ToolbarContent {
         return (n > 0 ? "Push \(n) outgoing commit\(n == 1 ? "" : "s")" : "Push") + " (⇧⌘P). Click and hold for force push."
     }
 
-    private var branchMenu: some View {
-        Menu {
-            Section("Local Branches") {
-                ForEach(store.localBranches) { ref in
-                    Button {
-                        Task { await store.checkout(.local(ref.name)) }
-                    } label: {
-                        if ref.isCurrent { Label(ref.name, systemImage: "checkmark") } else { Text(ref.name) }
-                    }
-                }
-            }
-        } label: {
-            Label(store.status.branch ?? "Detached HEAD", systemImage: "arrow.triangle.branch")
-                .labelStyle(.titleAndIcon)
-        }
-        .help("Switch branch")
-    }
-
     private var newBranchPopover: some View {
         VStack(alignment: .leading, spacing: 10) {
             Text("New Branch").appFont(.body, .bold)
@@ -146,10 +128,12 @@ struct RepositoryToolbar: ToolbarContent {
                         Button("Cancel") { store.showNewBranchPopover = false }
                             .glassButtonStyle()
                             .keyboardShortcut(.cancelAction)
+                            .pointingHandCursor()
                         Button("Create", action: createBranch)
                             .glassButtonStyle(prominent: true)
                             .keyboardShortcut(.defaultAction)
                             .disabled(newBranchName.trimmingCharacters(in: .whitespaces).isEmpty)
+                            .pointingHandCursor(!newBranchName.trimmingCharacters(in: .whitespaces).isEmpty)
                     }
                 }
             }

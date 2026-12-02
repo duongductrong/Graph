@@ -3,6 +3,7 @@ import SwiftUI
 /// Root of a repository window: resolves the repo, then shows the split view.
 struct RepositoryWindow: View {
     let url: URL
+    var onSwitchRepository: (URL) -> Void = { _ in }
     @Environment(AppState.self) private var appState
     @State private var store: RepositoryStore?
     @State private var error: String?
@@ -10,7 +11,7 @@ struct RepositoryWindow: View {
     var body: some View {
         Group {
             if let store {
-                RepositoryContentView(store: store)
+                RepositoryContentView(store: store, onSwitchRepository: onSwitchRepository)
             } else if let error {
                 ContentUnavailableView("Not a Git Repository", systemImage: "exclamationmark.triangle", description: Text(error))
                     .frame(minWidth: Sizing.repositoryLoading.width, minHeight: Sizing.repositoryLoading.height)
@@ -20,6 +21,7 @@ struct RepositoryWindow: View {
         }
         .openDesignSystemOnLaunch()
         .task(id: url) {
+            error = nil
             do {
                 let repo = try await GitRepository.open(url)
                 appState.noteOpened(repo.url)
@@ -27,6 +29,7 @@ struct RepositoryWindow: View {
                 store = s
                 await s.reload()
             } catch {
+                store = nil
                 self.error = error.localizedDescription
             }
         }
@@ -35,6 +38,8 @@ struct RepositoryWindow: View {
 
 struct RepositoryContentView: View {
     @Bindable var store: RepositoryStore
+    var onSwitchRepository: (URL) -> Void = { _ in }
+    @Environment(AppState.self) private var appState
     @Environment(\.openWindow) private var openWindow
     @Environment(\.controlActiveState) private var activeState
 
@@ -53,7 +58,22 @@ struct RepositoryContentView: View {
         }
         .navigationTitle(store.name)
         .navigationSubtitle(subtitle)
-        .toolbar { RepositoryToolbar(store: store) }
+        .toolbar { RepositoryToolbar(store: store, onSwitchRepository: onSwitchRepository) }
+        .sheet(item: $store.activeRepoSheet) { sheet in
+            let defaultParent = store.repo.url.deletingLastPathComponent()
+            switch sheet {
+            case .clone:
+                CloneRepositorySheet(defaultParentDirectory: defaultParent) { newURL in
+                    appState.noteOpened(newURL)
+                    onSwitchRepository(newURL)
+                }
+            case .create:
+                CreateRepositorySheet(defaultParentDirectory: defaultParent) { newURL in
+                    appState.noteOpened(newURL)
+                    onSwitchRepository(newURL)
+                }
+            }
+        }
         .overlay(alignment: .bottom) {
             if let toast = store.toast {
                 ToastView(toast: toast)

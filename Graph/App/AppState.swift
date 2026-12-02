@@ -39,4 +39,19 @@ final class AppState {
         panel.message = "Choose a Git repository folder"
         return panel.runModal() == .OK ? panel.url : nil
     }
+
+    /// Shows an open panel for picking a destination parent directory (allowing folder creation).
+    func chooseParentFolder(prompt: String = "Choose",
+                            message: String = "Choose a destination folder",
+                            initialDirectory: URL? = nil) -> URL? {
+        let panel = NSOpenPanel()
+        panel.canChooseDirectories = true
+        panel.canChooseFiles = false
+        panel.canCreateDirectories = true
+        panel.allowsMultipleSelection = false
+        panel.prompt = prompt
+        panel.message = message
+        panel.directoryURL = initialDirectory
+        return panel.runModal() == .OK ? panel.url : nil
+    }
 }

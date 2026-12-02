@@ -36,6 +36,10 @@ struct RepositoryCommands: Commands {
 
     var body: some Commands {
         CommandMenu("Repository") {
+            Button("Switch Repository…") { store?.showRepoSwitcher = true }
+                .keyboardShortcut("o", modifiers: [.command, .shift])
+                .disabled(store == nil)
+            Divider()
             Button("Fetch All") { run { await $0.fetch() } }
                 .keyboardShortcut("f", modifiers: [.command, .shift])
                 .disabled(store == nil)

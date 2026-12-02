@@ -18,6 +18,50 @@ struct GitRepository: Sendable {
         return GitRepository(url: URL(fileURLWithPath: top.trimmingCharacters(in: .whitespacesAndNewlines)))
     }
 
+    /// Infers a local folder name from an HTTPS or SSH remote URL (e.g. `https://github.com/org/repo.git` → `repo`).
+    static func inferredRepositoryName(from remoteURL: String) -> String {
+        var trimmed = remoteURL.trimmingCharacters(in: .whitespacesAndNewlines)
+        while trimmed.hasSuffix("/") { trimmed.removeLast() }
+        guard !trimmed.isEmpty else { return "" }
+        let lastSegment = trimmed.split(whereSeparator: { $0 == "/" || $0 == ":" }).last.map(String.init) ?? ""
+        if lastSegment.lowercased().hasSuffix(".git") {
+            return String(lastSegment.dropLast(4))
+        }
+        return lastSegment
+    }
+
+    /// Clones `remoteURL` into `destination` and returns the opened repository.
+    static func clone(remoteURL: String, to destination: URL) async throws -> GitRepository {
+        let trimmedURL = remoteURL.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmedURL.isEmpty else {
+            throw GitError(command: "clone", status: 1, stderr: "Remote URL cannot be empty.")
+        }
+        if FileManager.default.fileExists(atPath: destination.path) {
+            throw GitError(command: "clone", status: 1, stderr: "Destination already exists: \(destination.path)")
+        }
+        let parent = destination.deletingLastPathComponent()
+        try FileManager.default.createDirectory(at: parent, withIntermediateDirectories: true)
+        try await GitRunner(workingDirectory: parent).run(["clone", "--", trimmedURL, destination.path])
+        return GitRepository(url: destination)
+    }
+
+    /// Initializes a new Git repository at `destination`, optionally committing an initial `README.md`.
+    static func create(at destination: URL, initialBranch: String = "main", createReadme: Bool = false) async throws -> GitRepository {
+        try FileManager.default.createDirectory(at: destination, withIntermediateDirectories: true)
+        let branch = initialBranch.trimmingCharacters(in: .whitespacesAndNewlines)
+        let targetBranch = branch.isEmpty ? "main" : branch
+        let runner = GitRunner(workingDirectory: destination)
+        try await runner.run(["init", "-b", targetBranch])
+        if createReadme {
+            let readmeURL = destination.appendingPathComponent("README.md")
+            let content = "# \(destination.lastPathComponent)\n"
+            try content.write(to: readmeURL, atomically: true, encoding: .utf8)
+            try await runner.run(["add", "README.md"])
+            try await runner.run(["commit", "-m", "Initial commit"])
+        }
+        return GitRepository(url: destination)
+    }
+
     func raw(_ args: [String], allowedExitCodes: Set<Int32> = [0]) async throws -> String {
         try await git.run(args, allowedExitCodes: allowedExitCodes)
     }

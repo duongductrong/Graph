@@ -15,12 +15,14 @@ struct GraphApp: App {
 
         WindowGroup("Repository", id: "repo", for: String.self) { $path in
             if let path {
-                RepositoryWindow(url: URL(fileURLWithPath: path))
-                    .environment(appState)
+                RepositoryWindow(url: URL(fileURLWithPath: path)) { newURL in
+                    $path.wrappedValue = newURL.path
+                }
+                .environment(appState)
             }
         }
         .defaultSize(width: 1440, height: 900)
-        .windowToolbarStyle(.unified)
+        .windowToolbarStyle(.unified(showsTitle: false))
         .commands {
             GraphCommands()
             RepositoryCommands()

@@ -37,6 +37,12 @@ extension CheckoutTarget {
     var isDetached: Bool { if case .detached = self { true } else { false } }
 }
 
+enum RepoActionSheet: String, Identifiable {
+    case clone
+    case create
+    var id: String { rawValue }
+}
+
 /// Main state for one open repository window.
 @MainActor
 @Observable
@@ -54,6 +60,9 @@ final class RepositoryStore {
     var columnVisibility: NavigationSplitViewVisibility = .all
     var showCommitInspector = false
     var showNewBranchPopover = false
+    var showRepoSwitcher = false
+    var showBranchSwitcher = false
+    var activeRepoSheet: RepoActionSheet? = nil
     var focusSearchToken = 0
     var focusSidebarFilterToken = 0
     var focusCommitSummaryToken = 0

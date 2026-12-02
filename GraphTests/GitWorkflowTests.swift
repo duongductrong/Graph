@@ -1007,4 +1007,48 @@ final class RepositoryStoreShortcutTests: XCTestCase {
         XCTAssertEqual(store.sidebarSelection, .history)
         XCTAssertEqual(store.jumpToHeadToken, 1)
     }
+
+    func testInferredRepositoryNameFromRemoteURL() {
+        XCTAssertEqual(GitRepository.inferredRepositoryName(from: "https://github.com/swiftlang/swift.git"), "swift")
+        XCTAssertEqual(GitRepository.inferredRepositoryName(from: "https://github.com/swiftlang/swift/"), "swift")
+        XCTAssertEqual(GitRepository.inferredRepositoryName(from: "git@github.com:facebook/react.git"), "react")
+        XCTAssertEqual(GitRepository.inferredRepositoryName(from: "git@github.com:facebook/react"), "react")
+        XCTAssertEqual(GitRepository.inferredRepositoryName(from: "   "), "")
+    }
+
+    func testCreateRepositoryWithAndWithoutReadme() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("graph-create-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let emptyDir = root.appendingPathComponent("empty-repo")
+        let emptyRepo = try await GitRepository.create(at: emptyDir, initialBranch: "trunk", createReadme: false)
+        let openedEmpty = try await GitRepository.open(emptyRepo.url)
+        XCTAssertEqual(openedEmpty.name, "empty-repo")
+        let emptyHead = try await openedEmpty.raw(["symbolic-ref", "--short", "HEAD"]).trimmingCharacters(in: .whitespacesAndNewlines)
+        XCTAssertEqual(emptyHead, "trunk")
+        let emptyCommits = try await openedEmpty.log(limit: 10)
+        XCTAssertTrue(emptyCommits.isEmpty)
+
+        let readmeDir = root.appendingPathComponent("readme-repo")
+        let readmeRepo = try await GitRepository.create(at: readmeDir, initialBranch: "main", createReadme: true)
+        let openedReadme = try await GitRepository.open(readmeRepo.url)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: readmeDir.appendingPathComponent("README.md").path))
+        let readmeCommits = try await openedReadme.log(limit: 10)
+        XCTAssertEqual(readmeCommits.count, 1)
+        XCTAssertEqual(readmeCommits.first?.subject, "Initial commit")
+    }
+
+    func testCloneLocalBareRepository() async throws {
+        let t = try await TempRepo(initialFiles: ["hello.txt": "world\n"])
+        _ = try await t.addRemote(push: true)
+        let bareURL = t.root.appendingPathComponent("remote.git")
+        let cloneDest = t.root.appendingPathComponent("cloned-work")
+
+        let cloned = try await GitRepository.clone(remoteURL: bareURL.path, to: cloneDest)
+        let opened = try await GitRepository.open(cloned.url)
+        let commits = try await opened.log(limit: 10)
+        XCTAssertEqual(commits.count, 1)
+        XCTAssertEqual(commits.first?.subject, "initial")
+        XCTAssertTrue(FileManager.default.fileExists(atPath: cloneDest.appendingPathComponent("hello.txt").path))
+    }
 }
