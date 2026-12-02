@@ -1,3 +1,4 @@
+import AppKit
 import Foundation
 import Observation
 import SwiftUI
@@ -96,6 +97,8 @@ final class WorkspaceStore {
     var columnVisibility: NavigationSplitViewVisibility = .all
     var showRepoSwitcherPopover = false
     var activeSheet: RepoActionSheet? = nil
+    @ObservationIgnored weak var window: NSWindow?
+    var isWindowKey = false
 
     var canReopenClosedTab: Bool { !closedTabs.isEmpty }
 

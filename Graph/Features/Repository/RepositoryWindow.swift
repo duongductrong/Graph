@@ -1,3 +1,4 @@
+import AppKit
 import SwiftUI
 
 /// Root of the multi-tab workspace window: renders the Liquid Glass tab bar and the active tab's content.
@@ -12,6 +13,7 @@ struct WorkspaceWindow: View {
         activeTabContent
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .openDesignSystemOnLaunch()
+        .background(WorkspaceWindowAccessor(workspace: workspace))
         .focusedSceneValue(\.repositoryStore, workspace.activeStore)
         .focusedSceneValue(\.workspaceStore, workspace)
         .onAppear {
@@ -22,6 +24,12 @@ struct WorkspaceWindow: View {
                 workspace.hydrateStores()
             }
             openLaunchArgument()
+        }
+        .onDisappear {
+            workspace.isWindowKey = false
+        }
+        .onChange(of: activeState, initial: true) { _, state in
+            workspace.isWindowKey = (state == .key)
         }
         .onChange(of: activeState) { _, state in
             // Pick up changes made outside the app when the window becomes key again: reload the visible tab
@@ -98,6 +106,51 @@ struct WorkspaceWindow: View {
         } else {
             EmptyWorkspaceView(workspace: workspace)
                 .frame(minWidth: Sizing.repositoryLoading.width, minHeight: Sizing.repositoryLoading.height)
+        }
+    }
+}
+
+/// Reports the hosting `NSWindow` to the workspace and claims ⌘W for it while this view is installed.
+private struct WorkspaceWindowAccessor: NSViewRepresentable {
+    let workspace: WorkspaceStore
+
+    func makeNSView(context: Context) -> WindowObserverView {
+        WindowObserverView(workspace: workspace)
+    }
+
+    func updateNSView(_ nsView: WindowObserverView, context: Context) {}
+
+    static func dismantleNSView(_ nsView: WindowObserverView, coordinator: ()) {
+        nsView.removeKeyMonitor()
+    }
+
+    final class WindowObserverView: NSView {
+        private let workspace: WorkspaceStore
+        private var keyMonitor: Any?
+
+        init(workspace: WorkspaceStore) {
+            self.workspace = workspace
+            super.init(frame: .zero)
+        }
+
+        @available(*, unavailable)
+        required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            removeKeyMonitor()
+            guard let window else { return }
+            workspace.window = window
+            keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [workspace] event in
+                MainActor.assumeIsolated {
+                    GraphCommands.handleCloseShortcut(event, workspace: workspace) ? nil : event
+                }
+            }
+        }
+
+        func removeKeyMonitor() {
+            if let keyMonitor { NSEvent.removeMonitor(keyMonitor) }
+            keyMonitor = nil
         }
     }
 }

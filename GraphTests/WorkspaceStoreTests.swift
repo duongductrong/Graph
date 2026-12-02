@@ -423,4 +423,167 @@ final class WorkspaceStoreTests: XCTestCase {
         XCTAssertEqual(workspace.tabs.count, 2)
         XCTAssertTrue(workspace.activeTab?.store === storeB)
     }
+
+    // MARK: - Cmd+W close routing
+
+    private func keyDown(_ key: String, _ modifiers: NSEvent.ModifierFlags, in window: NSWindow) throws -> NSEvent {
+        try XCTUnwrap(NSEvent.keyEvent(
+            with: .keyDown, location: .zero, modifierFlags: modifiers, timestamp: 0,
+            windowNumber: window.windowNumber, context: nil, characters: key,
+            charactersIgnoringModifiers: key, isARepeat: false, keyCode: 13
+        ))
+    }
+
+    private func makeWindow() -> NSWindow {
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 200, height: 100),
+                              styleMask: [.titled, .closable], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        return window
+    }
+
+    func testCloseShortcutClosesWorkspaceTab() throws {
+        let workspace = makeStore()
+        let repoA = try makeRepoDir("repoA")
+        let repoB = try makeRepoDir("repoB")
+        workspace.openRepository(repoA)
+        workspace.openRepository(repoB)
+        let window = makeWindow()
+        window.orderBack(nil)
+        defer { window.close() }
+        workspace.window = window
+
+        XCTAssertTrue(GraphCommands.handleCloseShortcut(try keyDown("w", .command, in: window), workspace: workspace))
+        XCTAssertEqual(workspace.tabs.map(\.url), [repoA])
+    }
+
+    func testCloseShortcutLeavesOtherKeysAndWindowsAlone() throws {
+        let workspace = makeStore()
+        workspace.openRepository(try makeRepoDir("repoA"))
+        let window = makeWindow()
+        let other = makeWindow()
+        // Window numbers are only assigned once a window has a backing device.
+        window.orderBack(nil)
+        other.orderBack(nil)
+        defer { window.close(); other.close() }
+        workspace.window = window
+
+        let passedThrough = [
+            try keyDown("w", .command, in: other),
+            try keyDown("w", [.command, .shift], in: window),
+            try keyDown("w", [.command, .option], in: window),
+            try keyDown("t", .command, in: window),
+        ]
+        for event in passedThrough {
+            XCTAssertFalse(GraphCommands.handleCloseShortcut(event, workspace: workspace))
+        }
+        XCTAssertEqual(workspace.tabs.count, 1)
+    }
+
+    /// Rebuilding the File menu used to deadlock the main thread when menu items were edited from a notification.
+    func testRebuildingFileMenuReturns() throws {
+        let menu = try XCTUnwrap(NSApp.mainMenu?.items.compactMap(\.submenu).first { $0.title == "File" })
+        menu.delegate?.menuNeedsUpdate?(menu)
+        menu.update()
+        XCTAssertFalse(menu.items.isEmpty)
+    }
+
+    func testHandleCloseCommandClosesActiveTabBeforeWindowEvenWithoutFocusedValue() throws {
+        let workspace = makeStore()
+        let repoA = try makeRepoDir("repoA")
+        let repoB = try makeRepoDir("repoB")
+        workspace.openRepository(repoA)
+        workspace.openRepository(repoB)
+
+        let workspaceWindow = NSWindow()
+        workspace.window = workspaceWindow
+
+        var dismissedWorkspace = false
+        var closedOther: NSWindow?
+
+        let outcome = GraphCommands.handleCloseCommand(
+            workspace: workspace,
+            focusedWorkspace: nil,
+            keyWindow: workspaceWindow,
+            dismissWorkspaceWindow: { dismissedWorkspace = true },
+            closeOtherWindow: { closedOther = $0 }
+        )
+
+        XCTAssertEqual(outcome, .closedTab)
+        XCTAssertFalse(dismissedWorkspace)
+        XCTAssertNil(closedOther)
+        XCTAssertEqual(workspace.tabs.map(\.url), [repoA])
+    }
+
+    func testHandleCloseCommandClosesWorkspaceWindowOnLastTab() throws {
+        let workspace = makeStore()
+        let repoA = try makeRepoDir("repoA")
+        workspace.openRepository(repoA)
+
+        let workspaceWindow = NSWindow()
+        workspace.window = workspaceWindow
+
+        var dismissedWorkspace = false
+        var closedOther: NSWindow?
+
+        let outcome = GraphCommands.handleCloseCommand(
+            workspace: workspace,
+            focusedWorkspace: nil,
+            keyWindow: workspaceWindow,
+            dismissWorkspaceWindow: { dismissedWorkspace = true },
+            closeOtherWindow: { closedOther = $0 }
+        )
+
+        XCTAssertEqual(outcome, .closedWorkspaceWindow)
+        XCTAssertTrue(dismissedWorkspace)
+        XCTAssertNil(closedOther)
+        XCTAssertTrue(workspace.tabs.isEmpty)
+        XCTAssertTrue(workspace.canReopenClosedTab)
+    }
+
+    func testHandleCloseCommandClosesWorkspaceWindowWhenEmpty() throws {
+        let workspace = makeStore()
+        let workspaceWindow = NSWindow()
+        workspace.window = workspaceWindow
+
+        var dismissedWorkspace = false
+        var closedOther: NSWindow?
+
+        let outcome = GraphCommands.handleCloseCommand(
+            workspace: workspace,
+            focusedWorkspace: nil,
+            keyWindow: workspaceWindow,
+            dismissWorkspaceWindow: { dismissedWorkspace = true },
+            closeOtherWindow: { closedOther = $0 }
+        )
+
+        XCTAssertEqual(outcome, .closedWorkspaceWindow)
+        XCTAssertTrue(dismissedWorkspace)
+        XCTAssertNil(closedOther)
+    }
+
+    func testHandleCloseCommandClosesOtherWindowWithoutTouchingTabs() throws {
+        let workspace = makeStore()
+        let repoA = try makeRepoDir("repoA")
+        workspace.openRepository(repoA)
+
+        let workspaceWindow = NSWindow()
+        let diffWindow = NSWindow()
+        workspace.window = workspaceWindow
+
+        var dismissedWorkspace = false
+        var closedOther: NSWindow?
+
+        let outcome = GraphCommands.handleCloseCommand(
+            workspace: workspace,
+            focusedWorkspace: nil,
+            keyWindow: diffWindow,
+            dismissWorkspaceWindow: { dismissedWorkspace = true },
+            closeOtherWindow: { closedOther = $0 }
+        )
+
+        XCTAssertEqual(outcome, .closedOtherWindow)
+        XCTAssertFalse(dismissedWorkspace)
+        XCTAssertTrue(closedOther === diffWindow)
+        XCTAssertEqual(workspace.tabs.map(\.url), [repoA])
+    }
 }

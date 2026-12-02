@@ -84,21 +84,109 @@ struct GraphCommands: Commands {
                 openWindow(id: "workspace")
             }
             .keyboardShortcut("n", modifiers: [.command, .option])
-
+        }
+        CommandGroup(after: .newItem) {
             Divider()
 
-            Button(workspace != nil ? "Close Tab" : "Close Window") {
-                if let workspace, let activeID = workspace.activeTab?.id {
-                    if !workspace.closeTab(activeID) {
-                        dismissWindow(id: "workspace")
-                    }
-                } else {
-                    NSApp.keyWindow?.performClose(nil)
-                }
+            // SwiftUI hands ⌘W back to the system Close item whenever it rebuilds this menu, so inside the workspace
+            // window the shortcut is claimed by `WorkspaceWindowAccessor`'s key monitor. Don't edit `NSMenu` items
+            // to fight it: doing that from a menu notification deadlocks AppKit.
+            Button(showsCloseTab ? "Close Tab" : "Close Window") {
+                Self.handleCloseCommand(
+                    workspace: workspace ?? sharedWorkspace,
+                    focusedWorkspace: workspace,
+                    keyWindow: NSApp.keyWindow,
+                    dismissWorkspaceWindow: { dismissWindow(id: "workspace") },
+                    closeOtherWindow: { $0.performClose(nil) }
+                )
             }
             .keyboardShortcut("w")
+
+            Button("Close Window") {
+                dismissWindow(id: "workspace")
+            }
+            .keyboardShortcut("w", modifiers: [.command, .shift])
+            .disabled(!showsCloseTab)
         }
         // No printing; frees ⇧⌘P (Page Setup) for Push.
         CommandGroup(replacing: .printItem) {}
+    }
+
+    private var showsCloseTab: Bool {
+        let target = workspace ?? sharedWorkspace
+        let isWorkspaceFocused = workspace != nil || target.isWindowKey
+        return isWorkspaceFocused && target.activeTab != nil && target.activeSheet == nil
+    }
+
+    /// Routes a ⌘W key press aimed at the workspace window (or its sheet): active tab first, then the window.
+    /// Returns `false` for any other event so it continues to the menu, which closes other windows as usual.
+    @MainActor
+    static func handleCloseShortcut(_ event: NSEvent, workspace: WorkspaceStore) -> Bool {
+        guard event.type == .keyDown,
+              event.modifierFlags.intersection([.command, .shift, .option, .control]) == .command,
+              event.charactersIgnoringModifiers?.lowercased() == "w",
+              let window = workspace.window,
+              let target = event.window,
+              target === window || (target.sheetParent === window && workspace.activeSheet != nil)
+        else { return false }
+
+        handleCloseCommand(
+            workspace: workspace,
+            focusedWorkspace: workspace,
+            keyWindow: target,
+            dismissWorkspaceWindow: { window.performClose(nil) },
+            closeOtherWindow: { $0.performClose(nil) }
+        )
+        return true
+    }
+
+    enum CloseCommandOutcome: Equatable {
+        case dismissedSheet
+        case closedTab
+        case closedWorkspaceWindow
+        case closedOtherWindow
+        case none
+    }
+
+    @MainActor
+    @discardableResult
+    static func handleCloseCommand(
+        workspace: WorkspaceStore,
+        focusedWorkspace: WorkspaceStore?,
+        keyWindow: NSWindow?,
+        dismissWorkspaceWindow: () -> Void,
+        closeOtherWindow: (NSWindow) -> Void
+    ) -> CloseCommandOutcome {
+        if let keyWindow,
+           keyWindow.sheetParent != nil,
+           keyWindow.sheetParent === workspace.window,
+           workspace.activeSheet != nil {
+            workspace.activeSheet = nil
+            return .dismissedSheet
+        }
+
+        let isWorkspaceKey: Bool
+        if let window = workspace.window {
+            isWorkspaceKey = (keyWindow === window)
+        } else {
+            isWorkspaceKey = (keyWindow?.sheetParent == nil && focusedWorkspace != nil)
+        }
+
+        if isWorkspaceKey {
+            if let activeID = workspace.activeTab?.id {
+                if workspace.closeTab(activeID) {
+                    return .closedTab
+                }
+            }
+            dismissWorkspaceWindow()
+            return .closedWorkspaceWindow
+        }
+
+        if let keyWindow {
+            closeOtherWindow(keyWindow)
+            return .closedOtherWindow
+        }
+
+        return .none
     }
 }
