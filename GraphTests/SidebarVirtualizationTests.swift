@@ -1,0 +1,161 @@
+import XCTest
+@testable import Graph
+
+@MainActor
+final class SidebarVirtualizationTests: XCTestCase {
+    private func makeRef(_ kind: RefKind, _ name: String, current: Bool = false, sha: String = "a") -> GitRef {
+        let prefix: String
+        switch kind {
+        case .localBranch: prefix = "refs/heads/"
+        case .remoteBranch: prefix = "refs/remotes/"
+        case .tag: prefix = "refs/tags/"
+        case .head, .stash: prefix = ""
+        }
+        return GitRef(fullName: prefix + name, name: name, kind: kind, target: sha, isCurrent: current)
+    }
+
+    private func makeStash(_ i: Int, message: String) -> Stash {
+        Stash(ref: "stash@{\(i)}", sha: "s\(i)", message: message, date: Date(timeIntervalSince1970: Double(1000 - i)))
+    }
+
+    func testRefIndexSortsLocalsGroupsRemotesAndSortsTags() {
+        let refs = [
+            makeRef(.localBranch, "zeta"),
+            makeRef(.localBranch, "Alpha"),
+            makeRef(.localBranch, "main", current: true),
+            makeRef(.remoteBranch, "origin/HEAD"),
+            makeRef(.remoteBranch, "origin/z-branch"),
+            makeRef(.remoteBranch, "origin/a-branch"),
+            makeRef(.remoteBranch, "fork/feat/ui"),
+            makeRef(.tag, "v1.2.0"),
+            makeRef(.tag, "v1.10.0"),
+            makeRef(.tag, "v1.1.0"),
+        ]
+
+        let index = SidebarRefIndex.build(refs: refs)
+
+        XCTAssertEqual(index.locals.map(\.ref.name), ["main", "Alpha", "zeta"])
+        XCTAssertEqual(index.remoteGroups.map(\.name), ["fork", "origin"])
+        XCTAssertEqual(index.remoteGroups[0].entries.map(\.shortName), ["feat/ui"])
+        XCTAssertEqual(index.remoteGroups[1].entries.map(\.shortName), ["a-branch", "z-branch"])
+        XCTAssertEqual(index.tags.map(\.ref.name), ["v1.10.0", "v1.2.0", "v1.1.0"])
+    }
+
+    func testCollapsedSectionsAndRemotesEmitNoChildRows() {
+        let refs = [
+            makeRef(.localBranch, "main", current: true),
+            makeRef(.localBranch, "dev"),
+            makeRef(.remoteBranch, "origin/main"),
+            makeRef(.remoteBranch, "origin/dev"),
+            makeRef(.tag, "v1.0.0"),
+        ]
+        let stashes = [makeStash(0, message: "WIP on main")]
+        let index = SidebarRefIndex.build(refs: refs)
+
+        var expansion = SidebarExpansionState()
+        expansion.branches = false
+        expansion.remotes = false
+        expansion.tags = false
+        expansion.stashes = false
+
+        let collapsed = SidebarRowsBuilder.build(index: index, stashes: stashes, filter: "", expansion: expansion)
+        XCTAssertEqual(collapsed.count, 4)
+        XCTAssertEqual(collapsed.map(\.id), ["section:branches", "section:remotes", "section:tags", "section:stashes"])
+
+        // Expand remotes section, but keep `origin` collapsed: only remote header row should appear.
+        expansion.remotes = true
+        let remoteCollapsed = SidebarRowsBuilder.build(index: index, stashes: stashes, filter: "", expansion: expansion)
+        XCTAssertEqual(remoteCollapsed.map(\.id), [
+            "section:branches",
+            "section:remotes",
+            "remote-group:origin",
+            "section:tags",
+            "section:stashes",
+        ])
+
+        // Expand `origin`: its remote branch rows appear directly beneath it.
+        expansion.toggleRemote("origin")
+        let remoteExpanded = SidebarRowsBuilder.build(index: index, stashes: stashes, filter: "", expansion: expansion)
+        XCTAssertEqual(remoteExpanded.map(\.id), [
+            "section:branches",
+            "section:remotes",
+            "remote-group:origin",
+            "remote:refs/remotes/origin/dev",
+            "remote:refs/remotes/origin/main",
+            "section:tags",
+            "section:stashes",
+        ])
+    }
+
+    func testFilteringMatchesBranchesAutoExpandsRemotesAndShowsEmptyHints() {
+        let refs = [
+            makeRef(.localBranch, "main", current: true),
+            makeRef(.localBranch, "feat/sidebar"),
+            makeRef(.remoteBranch, "origin/feat/sidebar"),
+            makeRef(.remoteBranch, "fork/unrelated"),
+            makeRef(.tag, "v2.0-sidebar"),
+            makeRef(.tag, "v1.0"),
+        ]
+        let stashes = [makeStash(0, message: "WIP stash")]
+        let index = SidebarRefIndex.build(refs: refs)
+
+        var expansion = SidebarExpansionState()
+        expansion.tags = true
+
+        let filtered = SidebarRowsBuilder.build(index: index, stashes: stashes, filter: "  SIDEBAR ", expansion: expansion)
+        XCTAssertEqual(filtered.map(\.id), [
+            "section:branches",
+            "local:refs/heads/feat/sidebar",
+            "section:remotes",
+            "remote-group:origin",
+            "remote:refs/remotes/origin/feat/sidebar",
+            "section:tags",
+            "tag:refs/tags/v2.0-sidebar",
+            "section:stashes",
+            "stash:stash@{0}",
+        ])
+
+        let noMatches = SidebarRowsBuilder.build(index: index, stashes: [], filter: "does-not-exist", expansion: expansion)
+        XCTAssertEqual(noMatches.map(\.id), [
+            "section:branches",
+            "empty:branches",
+            "section:remotes",
+            "empty:remotes",
+            "section:tags",
+            "empty:tags",
+            "section:stashes",
+            "empty:stashes",
+        ])
+    }
+
+    func testLargeDatasetFlatteningProducesUniqueIDsAndStoreKeepsIndexInSync() {
+        let store = RepositoryStore(repo: GitRepository(url: URL(fileURLWithPath: "/tmp/sidebar-test")))
+        XCTAssertEqual(store.sidebarRefsVersion, 0)
+        XCTAssertEqual(store.stashesVersion, 0)
+
+        var refs: [GitRef] = []
+        for i in 0..<300 { refs.append(makeRef(.localBranch, "branch-\(i)", current: i == 0)) }
+        for r in ["fork", "origin", "pr"] {
+            for i in 0..<500 { refs.append(makeRef(.remoteBranch, "\(r)/rb-\(i)")) }
+        }
+        for i in 0..<600 { refs.append(makeRef(.tag, "v\(i)")) }
+
+        store.refs = refs
+        store.stashes = (0..<50).map { makeStash($0, message: "WIP \($0)") }
+
+        XCTAssertEqual(store.sidebarRefsVersion, 1)
+        XCTAssertEqual(store.stashesVersion, 1)
+        XCTAssertEqual(store.sidebarRefs.locals.count, 300)
+        XCTAssertEqual(store.sidebarRefs.remoteGroups.count, 3)
+        XCTAssertEqual(store.sidebarRefs.tags.count, 600)
+
+        var expansion = SidebarExpansionState()
+        expansion.tags = true
+        expansion.expandedRemotes = ["fork", "origin", "pr"]
+
+        let rows = SidebarRowsBuilder.build(index: store.sidebarRefs, stashes: store.stashes, filter: "", expansion: expansion)
+        // 4 section headers + 300 locals + 3 remote groups + 1500 remote branches + 600 tags + 50 stashes = 2457
+        XCTAssertEqual(rows.count, 2457)
+        XCTAssertEqual(Set(rows.map(\.id)).count, rows.count)
+    }
+}

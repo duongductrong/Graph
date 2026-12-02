@@ -475,6 +475,130 @@ final class UIPerfTests: XCTestCase {
 
     func testDiffMedium() async throws { try await runDiff(label: "medium", lines: 2000, changes: 40) }
     func testDiffLarge() async throws { try await runDiff(label: "large", lines: 15000, changes: 150) }
+
+    /// Large sidebar: 500 local branches, 3,000 remote branches across 3 remotes, 2,000 tags, 200 stashes.
+    /// Measures initial mount, selection changes, status updates, and ref reloads.
+    func testSidebarLargeRefs() async throws {
+        try requirePerfRun()
+        let store = RepositoryStore(repo: GitRepository(url: URL(fileURLWithPath: "/tmp/perf-sidebar")))
+        var refs: [GitRef] = []
+        refs.reserveCapacity(5500)
+        for i in 0..<500 {
+            let name = i == 0 ? "main" : "feature/branch-\(String(format: "%04d", i))"
+            refs.append(GitRef(
+                fullName: "refs/heads/\(name)",
+                name: name,
+                kind: .localBranch,
+                target: String(format: "%040x", i + 1),
+                isCurrent: i == 0,
+                ahead: i % 5 == 0 ? 2 : 0,
+                behind: i % 7 == 0 ? 1 : 0
+            ))
+        }
+        for remote in ["fork", "origin", "pr"] {
+            for i in 0..<1000 {
+                let name = "\(remote)/branch-\(String(format: "%04d", i))"
+                refs.append(GitRef(
+                    fullName: "refs/remotes/\(name)",
+                    name: name,
+                    kind: .remoteBranch,
+                    target: String(format: "%040x", i + 1000)
+                ))
+            }
+        }
+        for i in 0..<2000 {
+            let name = "v\(i / 100).\((i / 10) % 10).\(i % 10)"
+            refs.append(GitRef(
+                fullName: "refs/tags/\(name)",
+                name: name,
+                kind: .tag,
+                target: String(format: "%040x", i + 5000)
+            ))
+        }
+        var stashes: [Stash] = []
+        stashes.reserveCapacity(200)
+        for i in 0..<200 {
+            stashes.append(Stash(
+                ref: "stash@{\(i)}",
+                sha: String(format: "%040x", i + 9000),
+                message: "WIP on feat/work-\(i): checkpoint \(i)",
+                date: Date(timeIntervalSince1970: 1_700_000_000 - Double(i * 60))
+            ))
+        }
+        store.refs = refs
+        store.stashes = stashes
+        store.sidebarSelection = .history
+
+        let tMount = CFAbsoluteTimeGetCurrent()
+        let view = NavigationSplitView {
+            SidebarView(store: store)
+                .navigationSplitViewColumnWidth(min: 220, ideal: 250, max: 340)
+        } detail: {
+            Color.clear
+        }
+        let (w, hv) = host(view, size: CGSize(width: 900, height: 720))
+        defer { w.close() }
+        w.appearance = NSAppearance(named: .darkAqua)
+        settle(hv, passes: 4)
+        let mountMS = ms(tMount)
+
+        if let dir = ProcessInfo.processInfo.environment["GRAPH_UI_SNAPSHOT"] {
+            let snapStore = RepositoryStore(repo: GitRepository(url: URL(fileURLWithPath: "/tmp/perf-sidebar")))
+            snapStore.refs = [
+                GitRef(fullName: "refs/heads/main", name: "main", kind: .localBranch, target: "1", isCurrent: true, ahead: 2, behind: 0),
+                GitRef(fullName: "refs/heads/feat/sidebar-virt", name: "feat/sidebar-virt", kind: .localBranch, target: "2"),
+                GitRef(fullName: "refs/remotes/fork/main", name: "fork/main", kind: .remoteBranch, target: "1"),
+                GitRef(fullName: "refs/remotes/origin/main", name: "origin/main", kind: .remoteBranch, target: "1"),
+                GitRef(fullName: "refs/remotes/pr/101", name: "pr/101", kind: .remoteBranch, target: "2"),
+                GitRef(fullName: "refs/tags/v1.0.0", name: "v1.0.0", kind: .tag, target: "1"),
+            ]
+            snapStore.stashes = [
+                Stash(ref: "stash@{0}", sha: "3", message: "WIP on feat/apply-liquid-glass", date: .now),
+            ]
+            snapStore.status.unstaged = [FileChange(path: "a.swift", oldPath: nil, status: .modified, staged: false)]
+            snapStore.sidebarSelection = .history
+            let snapView = SidebarView(store: snapStore)
+                .frame(width: 250, height: 640)
+                .background(Color(red: 0.08, green: 0.10, blue: 0.16))
+            let (sw, shv) = host(snapView, size: CGSize(width: 250, height: 640))
+            sw.appearance = NSAppearance(named: .darkAqua)
+            settle(shv, passes: 5)
+            if let rep = shv.bitmapImageRepForCachingDisplay(in: shv.bounds) {
+                shv.cacheDisplay(in: shv.bounds, to: rep)
+                try? rep.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: "\(dir)/sidebar-snapshot.png"))
+            }
+            sw.close()
+        }
+
+        var selTimes: [Double] = []
+        let targets: [SidebarItem] = [.changes, .history, .branch(refs[0]), .branch(refs[10]), .stash(stashes[0])]
+        for i in 0..<20 {
+            let t = CFAbsoluteTimeGetCurrent()
+            store.sidebarSelection = targets[i % targets.count]
+            settle(hv, passes: 2)
+            selTimes.append(ms(t))
+        }
+
+        var statusTimes: [Double] = []
+        for i in 0..<10 {
+            let t = CFAbsoluteTimeGetCurrent()
+            var st = store.status
+            st.unstaged = (0..<(i % 3 + 1)).map {
+                FileChange(path: "file\($0).swift", oldPath: nil, status: .modified, staged: false)
+            }
+            store.status = st
+            settle(hv, passes: 2)
+            statusTimes.append(ms(t))
+        }
+
+        func stat(_ a: [Double]) -> String {
+            let s = a.sorted()
+            return String(format: "avg %.1f median %.1f max %.1f", a.reduce(0, +) / Double(a.count), s[s.count / 2], s.last ?? 0)
+        }
+        print("PERF sidebar[large] refs=\(refs.count) stashes=\(stashes.count) mount \(String(format: "%.1f", mountMS))ms")
+        print("PERF sidebar[large] select+render \(stat(selTimes))")
+        print("PERF sidebar[large] status+render \(stat(statusTimes))")
+    }
 }
 
 

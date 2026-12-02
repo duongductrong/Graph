@@ -56,8 +56,24 @@ final class RepositoryStore {
     /// Bumped whenever `history` is replaced; views key `onChange` on it instead of comparing the model.
     private(set) var historyVersion = 0
     private var commitsReloadGeneration = 0
-    var refs: [GitRef] = []
-    var stashes: [Stash] = []
+    /// Pre-sorted & grouped refs for the sidebar, derived off the main thread by `reload()`.
+    private(set) var sidebarRefs = SidebarRefIndex.empty
+    /// Bumped whenever `sidebarRefs` changes; the sidebar keys updates on it instead of diffing `[GitRef]`.
+    private(set) var sidebarRefsVersion = 0
+    /// Bumped whenever `stashes` changes.
+    private(set) var stashesVersion = 0
+    @ObservationIgnored private var skipNextSidebarIndexBuild = false
+    var refs: [GitRef] = [] {
+        didSet {
+            if !skipNextSidebarIndexBuild {
+                sidebarRefs = SidebarRefIndex.build(refs: refs)
+            }
+            sidebarRefsVersion &+= 1
+        }
+    }
+    var stashes: [Stash] = [] {
+        didSet { stashesVersion &+= 1 }
+    }
     var status = WorkingTreeStatus()
     var headSHA: String?
 
@@ -226,7 +242,15 @@ final class RepositoryStore {
             let (refs, status, stashes, head) = try await (r, s, st, h)
             // `@Observable` notifies on every assignment, equal or not: skip no-ops so views that read these
             // don't re-render (and the commit graph isn't rebuilt) when nothing changed.
-            if self.refs != refs { self.refs = refs }
+            if self.refs != refs {
+                let index = await Task.detached(priority: .userInitiated) {
+                    SidebarRefIndex.build(refs: refs)
+                }.value
+                sidebarRefs = index
+                skipNextSidebarIndexBuild = true
+                self.refs = refs
+                skipNextSidebarIndexBuild = false
+            }
             if self.status != status { self.status = status }
             if self.stashes != stashes { self.stashes = stashes }
             if self.headSHA != head { self.headSHA = head }

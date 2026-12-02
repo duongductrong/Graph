@@ -1,16 +1,247 @@
 import SwiftUI
 import AppKit
 
-/// Native source-list sidebar: workspace, branches, remotes, tags and stashes.
+// MARK: - Virtualized sidebar model
+
+enum SidebarSection: String, Hashable, Sendable {
+    case branches, remotes, tags, stashes
+}
+
+/// Pre-sorted & grouped snapshot of `RepositoryStore.refs`, built once per ref reload (off the main thread in
+/// `RepositoryStore.reload()`) so filtering, expanding, selection and status changes never re-sort refs.
+struct SidebarRefIndex: Equatable, Sendable {
+    struct BranchEntry: Equatable, Sendable {
+        let ref: GitRef
+        let searchKey: String
+    }
+
+    struct RemoteBranchEntry: Equatable, Sendable {
+        let ref: GitRef
+        let shortName: String
+        let searchKey: String
+    }
+
+    struct RemoteGroupEntry: Equatable, Sendable {
+        let name: String
+        let entries: [RemoteBranchEntry]
+    }
+
+    struct TagEntry: Equatable, Sendable {
+        let ref: GitRef
+        let searchKey: String
+    }
+
+    let locals: [BranchEntry]
+    let remoteGroups: [RemoteGroupEntry]
+    let tags: [TagEntry]
+
+    static let empty = SidebarRefIndex(locals: [], remoteGroups: [], tags: [])
+
+    static func build(refs: [GitRef]) -> SidebarRefIndex {
+        var locals: [BranchEntry] = []
+        var remotesByName: [String: [GitRef]] = [:]
+        var rawTags: [GitRef] = []
+
+        for ref in refs {
+            switch ref.kind {
+            case .localBranch:
+                locals.append(BranchEntry(ref: ref, searchKey: ref.name.lowercased()))
+            case .remoteBranch where !ref.name.hasSuffix("/HEAD"):
+                remotesByName[ref.remoteName ?? "origin", default: []].append(ref)
+            case .tag:
+                rawTags.append(ref)
+            default:
+                break
+            }
+        }
+
+        locals.sort { ($0.ref.isCurrent ? 0 : 1, $0.searchKey) < ($1.ref.isCurrent ? 0 : 1, $1.searchKey) }
+
+        let remoteGroups: [RemoteGroupEntry] = remotesByName.keys.sorted().map { remote in
+            let prefix = remote + "/"
+            let sorted = remotesByName[remote]!.sorted { $0.name < $1.name }
+            let entries = sorted.map { ref in
+                let short = ref.name.hasPrefix(prefix) ? String(ref.name.dropFirst(prefix.count)) : ref.name
+                return RemoteBranchEntry(ref: ref, shortName: short, searchKey: ref.name.lowercased())
+            }
+            return RemoteGroupEntry(name: remote, entries: entries)
+        }
+
+        rawTags.sort { $0.name.localizedStandardCompare($1.name) == .orderedDescending }
+        let tags = rawTags.map { TagEntry(ref: $0, searchKey: $0.name.lowercased()) }
+
+        return SidebarRefIndex(locals: locals, remoteGroups: remoteGroups, tags: tags)
+    }
+}
+
+struct SidebarExpansionState: Equatable, Sendable {
+    var branches = true
+    var remotes = true
+    var tags = false
+    var stashes = true
+    var expandedRemotes: Set<String> = []
+
+    func isExpanded(_ section: SidebarSection) -> Bool {
+        switch section {
+        case .branches: branches
+        case .remotes: remotes
+        case .tags: tags
+        case .stashes: stashes
+        }
+    }
+
+    mutating func toggle(_ section: SidebarSection) {
+        switch section {
+        case .branches: branches.toggle()
+        case .remotes: remotes.toggle()
+        case .tags: tags.toggle()
+        case .stashes: stashes.toggle()
+        }
+    }
+
+    mutating func toggleRemote(_ name: String) {
+        if expandedRemotes.contains(name) { expandedRemotes.remove(name) }
+        else { expandedRemotes.insert(name) }
+    }
+}
+
+/// Flattened row rendered inside the sidebar's virtualized `LazyVStack`.
+enum SidebarRow: Identifiable, Equatable, Sendable {
+    case sectionHeader(SidebarSection, title: String, isExpanded: Bool)
+    case localBranch(GitRef)
+    case remoteGroup(name: String, isExpanded: Bool)
+    case remoteBranch(ref: GitRef, shortName: String)
+    case tag(GitRef)
+    case stash(Stash)
+    case emptyHint(SidebarSection, String)
+
+    var id: String {
+        switch self {
+        case .sectionHeader(let section, _, _): "section:\(section.rawValue)"
+        case .localBranch(let ref): "local:\(ref.id)"
+        case .remoteGroup(let name, _): "remote-group:\(name)"
+        case .remoteBranch(let ref, _): "remote:\(ref.id)"
+        case .tag(let ref): "tag:\(ref.id)"
+        case .stash(let stash): "stash:\(stash.id)"
+        case .emptyHint(let section, _): "empty:\(section.rawValue)"
+        }
+    }
+
+    var selectionItem: SidebarItem? {
+        switch self {
+        case .localBranch(let ref), .remoteBranch(let ref, _): .branch(ref)
+        case .tag(let ref): .tag(ref)
+        case .stash(let stash): .stash(stash)
+        case .sectionHeader, .remoteGroup, .emptyHint: nil
+        }
+    }
+}
+
+enum SidebarRowsBuilder {
+    static func build(
+        index: SidebarRefIndex,
+        stashes: [Stash],
+        filter: String,
+        expansion: SidebarExpansionState
+    ) -> [SidebarRow] {
+        let query = filter.trimmingCharacters(in: .whitespaces).lowercased()
+        let isFiltering = !query.isEmpty
+
+        var rows: [SidebarRow] = []
+        rows.reserveCapacity(
+            4
+            + (expansion.branches ? index.locals.count : 0)
+            + (expansion.remotes ? index.remoteGroups.count : 0)
+            + (expansion.stashes ? stashes.count : 0)
+        )
+
+        // Branches
+        rows.append(.sectionHeader(.branches, title: "Branches", isExpanded: expansion.branches))
+        if expansion.branches {
+            var count = 0
+            for entry in index.locals where !isFiltering || entry.searchKey.contains(query) {
+                rows.append(.localBranch(entry.ref))
+                count += 1
+            }
+            if count == 0 { rows.append(.emptyHint(.branches, "No branches")) }
+        }
+
+        // Remotes
+        rows.append(.sectionHeader(.remotes, title: "Remotes", isExpanded: expansion.remotes))
+        if expansion.remotes {
+            var emittedGroup = false
+            for group in index.remoteGroups {
+                if isFiltering {
+                    let matches = group.entries.filter { $0.searchKey.contains(query) }
+                    guard !matches.isEmpty else { continue }
+                    emittedGroup = true
+                    rows.append(.remoteGroup(name: group.name, isExpanded: true))
+                    for entry in matches {
+                        rows.append(.remoteBranch(ref: entry.ref, shortName: entry.shortName))
+                    }
+                } else {
+                    emittedGroup = true
+                    let isOpen = expansion.expandedRemotes.contains(group.name)
+                    rows.append(.remoteGroup(name: group.name, isExpanded: isOpen))
+                    if isOpen {
+                        for entry in group.entries {
+                            rows.append(.remoteBranch(ref: entry.ref, shortName: entry.shortName))
+                        }
+                    }
+                }
+            }
+            if !emittedGroup { rows.append(.emptyHint(.remotes, "No remotes")) }
+        }
+
+        // Tags
+        rows.append(.sectionHeader(.tags, title: "Tags", isExpanded: expansion.tags))
+        if expansion.tags {
+            var count = 0
+            for entry in index.tags where !isFiltering || entry.searchKey.contains(query) {
+                rows.append(.tag(entry.ref))
+                count += 1
+            }
+            if count == 0 { rows.append(.emptyHint(.tags, "No tags")) }
+        }
+
+        // Stashes
+        rows.append(.sectionHeader(.stashes, title: "Stashes", isExpanded: expansion.stashes))
+        if expansion.stashes {
+            if stashes.isEmpty {
+                rows.append(.emptyHint(.stashes, "No stashes"))
+            } else {
+                for stash in stashes {
+                    rows.append(.stash(stash))
+                }
+            }
+        }
+
+        return rows
+    }
+}
+
+// MARK: - Metrics
+
+private enum SidebarMetrics {
+    static let rowSpacing: CGFloat = 1
+    static let workspaceRowHeight: CGFloat = 30
+    static let itemRowHeight: CGFloat = 28
+    static let sectionHeaderHeight: CGFloat = 34
+    static let emptyHintHeight: CGFloat = 22
+    static let iconSlot: CGFloat = 18
+    static let chevronSlot: CGFloat = 12
+    static let remoteChildIndent: CGFloat = 26
+}
+
+// MARK: - Sidebar view
+
+/// Virtualized source-list sidebar: workspace, branches, remotes, tags and stashes.
 struct SidebarView: View {
     @Bindable var store: RepositoryStore
 
     @State private var filter = ""
-    @State private var expandedRemotes: Set<String> = []
-    @State private var branchesExpanded = true
-    @State private var remotesExpanded = true
-    @State private var tagsExpanded = false
-    @State private var stashesExpanded = true
+    @State private var expansion = SidebarExpansionState()
+    @State private var rows: [SidebarRow] = []
 
     @State private var branchToDelete: GitRef?
     @State private var stashAction: StashAction?
@@ -21,6 +252,7 @@ struct SidebarView: View {
     @State private var remoteBranchToDelete: GitRef?
     @State private var tagToDelete: GitRef?
     @FocusState private var filterFocused: Bool
+    @FocusState private var listFocused: Bool
 
     struct StashAction: Identifiable {
         enum Kind { case drop }
@@ -29,92 +261,68 @@ struct SidebarView: View {
         let stash: Stash
     }
 
-    private var query: String { filter.trimmingCharacters(in: .whitespaces).lowercased() }
-    private func matches(_ name: String) -> Bool { query.isEmpty || name.lowercased().contains(query) }
+    private struct RebuildKey: Equatable {
+        let refsVersion: Int
+        let stashesVersion: Int
+        let filter: String
+        let expansion: SidebarExpansionState
+    }
 
-    private var locals: [GitRef] {
-        store.localBranches.filter { matches($0.name) }
-            .sorted { ($0.isCurrent ? 0 : 1, $0.name.lowercased()) < ($1.isCurrent ? 0 : 1, $1.name.lowercased()) }
+    private var rebuildKey: RebuildKey {
+        RebuildKey(
+            refsVersion: store.sidebarRefsVersion,
+            stashesVersion: store.stashesVersion,
+            filter: filter,
+            expansion: expansion
+        )
     }
-    private var remoteGroups: [(name: String, refs: [GitRef])] {
-        let grouped = Dictionary(grouping: store.remoteBranches.filter { matches($0.name) && !$0.name.hasSuffix("/HEAD") }) { $0.remoteName ?? "origin" }
-        return grouped.keys.sorted().map { ($0, grouped[$0]!.sorted { $0.name < $1.name }) }
+
+    private var actions: SidebarRowActions {
+        SidebarRowActions(
+            focusList: { listFocused = true },
+            toggleSection: { expansion.toggle($0) },
+            toggleRemote: { expansion.toggleRemote($0) },
+            createBranchFrom: { newBranchName = ""; createFrom = $0 },
+            renameBranch: { renameInput = $0.name; renaming = $0 },
+            deleteBranch: { branchToDelete = $0 },
+            deleteRemoteBranch: { remoteBranchToDelete = $0 },
+            deleteTag: { tagToDelete = $0 },
+            dropStash: { stashAction = StashAction(kind: .drop, stash: $0) },
+            run: { label, success, op in run(label, success: success, op) },
+            copy: { copy($0) }
+        )
     }
-    private var tags: [GitRef] { store.tags.filter { matches($0.name) }.sorted { $0.name.localizedStandardCompare($1.name) == .orderedDescending } }
 
     var body: some View {
-        List(selection: $store.sidebarSelection) {
-            Section("Workspace") {
-                Label("Changes", systemImage: "square.and.pencil")
-                    .badge(store.status.staged.count + store.status.unstaged.count)
-                    .tag(SidebarItem.changes)
-                Label("History", systemImage: "clock.arrow.circlepath")
-                    .tag(SidebarItem.history)
-                if !store.status.conflicted.isEmpty {
-                    Label { Text("Conflicts") } icon: {
-                        Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(Palette.conflict)
-                    }
-                    .badge(store.status.conflicted.count)
-                    .tag(SidebarItem.conflicts)
-                }
-            }
+        ScrollViewReader { proxy in
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: SidebarMetrics.rowSpacing) {
+                    WorkspaceSectionView(store: store, onFocus: { listFocused = true })
 
-            Section("Branches", isExpanded: $branchesExpanded) {
-                ForEach(locals) { ref in
-                    BranchRow(ref: ref)
-                        .contentShape(Rectangle())
-                        .onTapGesture(count: 2) { if !ref.isCurrent { Task { await store.checkout(.local(ref.name)) } } }
-                        .tag(SidebarItem.branch(ref))
-                        .contextMenu { branchMenu(ref) }
-                }
-                if locals.isEmpty { emptyHint("No branches") }
-            }
-
-            Section("Remotes", isExpanded: $remotesExpanded) {
-                ForEach(remoteGroups, id: \.name) { group in
-                    DisclosureGroup(isExpanded: remoteBinding(group.name)) {
-                        ForEach(group.refs) { ref in
-                            Label(String(ref.name.dropFirst(group.name.count + 1)), systemImage: "arrow.triangle.branch")
-                                .lineLimit(1)
-                                .contentShape(Rectangle())
-                                .onTapGesture(count: 2) { Task { await store.checkoutRemoteBranch(ref) } }
-                                .tag(SidebarItem.branch(ref))
-                                .contextMenu { remoteMenu(ref) }
-                        }
-                    } label: {
-                        Label(group.name, systemImage: "cloud")
+                    ForEach(rows) { row in
+                        SidebarRowHost(row: row, store: store, actions: actions)
                     }
                 }
-                if remoteGroups.isEmpty { emptyHint("No remotes") }
+                .padding(.horizontal, Spacing.l)
+                .padding(.top, Spacing.xs)
+                .padding(.bottom, Spacing.m)
             }
-
-            Section("Tags", isExpanded: $tagsExpanded) {
-                ForEach(tags) { ref in
-                    Label(ref.name, systemImage: "tag").lineLimit(1)
-                        .tag(SidebarItem.tag(ref))
-                        .contextMenu { tagMenu(ref) }
-                }
-                if tags.isEmpty { emptyHint("No tags") }
-            }
-
-            Section("Stashes", isExpanded: $stashesExpanded) {
-                ForEach(store.stashes) { stash in
-                    Label {
-                        Text(stash.message).lineLimit(1)
-                    } icon: { Image(systemName: "tray") }
-                    .tag(SidebarItem.stash(stash))
-                    .contextMenu {
-                        Button("Apply") { run("Applying stash…", success: "Stash applied") { try await $0.stashApply(stash.ref) } }
-                        Button("Pop") { run("Popping stash…", success: "Stash popped") { try await $0.stashPop(stash.ref) } }
-                        Divider()
-                        Button("Drop…", role: .destructive) { stashAction = StashAction(kind: .drop, stash: stash) }
-                    }
-                }
-                if store.stashes.isEmpty { emptyHint("No stashes") }
-            }
+            .scrollContentBackground(.hidden)
+            .focusable()
+            .focused($listFocused)
+            .focusEffectDisabled()
+            .onKeyPress(.downArrow) { moveSelection(1, proxy: proxy); return .handled }
+            .onKeyPress(.upArrow) { moveSelection(-1, proxy: proxy); return .handled }
         }
-        .listStyle(.sidebar)
         .safeAreaInset(edge: .bottom, spacing: 0) { filterField }
+        .onChange(of: rebuildKey, initial: true) { _, _ in
+            rows = SidebarRowsBuilder.build(
+                index: store.sidebarRefs,
+                stashes: store.stashes,
+                filter: filter,
+                expansion: expansion
+            )
+        }
         .onChange(of: store.focusSidebarFilterToken) { _, _ in filterFocused = true }
         .confirmationDialog("Delete branch “\(branchToDelete?.name ?? "")”?",
                             isPresented: Binding(get: { branchToDelete != nil }, set: { if !$0 { branchToDelete = nil } }),
@@ -218,7 +426,7 @@ struct SidebarView: View {
     // MARK: - Pieces
 
     private var filterField: some View {
-        HStack(spacing: 6) {
+        HStack(spacing: Spacing.s) {
             Image(systemName: "line.3.horizontal.decrease").foregroundStyle(.secondary).appFont(.caption)
             TextField("Filter branches & tags", text: $filter)
                 .textFieldStyle(.plain)
@@ -234,63 +442,31 @@ struct SidebarView: View {
                     .buttonStyle(.plain)
             }
         }
-        .padding(.horizontal, 10).padding(.vertical, 6)
+        .padding(.horizontal, Spacing.l).padding(.vertical, Spacing.s)
         .glassCapsule()
-        .padding(.horizontal, 10).padding(.vertical, 8)
+        .padding(.horizontal, Spacing.l).padding(.vertical, Spacing.m)
         .help("Filter branches & tags (⌥⌘F)")
     }
 
-    private func emptyHint(_ text: String) -> some View {
-        Text(text).appFont(.micro).foregroundStyle(.tertiary).selectionDisabled()
-    }
-
-    private func remoteBinding(_ name: String) -> Binding<Bool> {
-        Binding(get: { expandedRemotes.contains(name) || !query.isEmpty },
-                set: { if $0 { expandedRemotes.insert(name) } else { expandedRemotes.remove(name) } })
-    }
-
-    @ViewBuilder
-    private func branchMenu(_ ref: GitRef) -> some View {
-        let name = ref.name
-        Button("Checkout") { Task { await store.checkout(.local(name)) } }
-            .disabled(ref.isCurrent)
-        Button("Merge into Current") { run("Merging…", success: "Merged \(name)") { try await $0.merge(name) } }
-            .disabled(ref.isCurrent)
-        Button("Rebase Current onto This") { run("Rebasing…", success: "Rebased onto \(name)") { try await $0.rebase(onto: name) } }
-            .disabled(ref.isCurrent)
-        Divider()
-        Button("Create Branch from…") { newBranchName = ""; createFrom = ref }
-        Button("Rename…") { renameInput = name; renaming = ref }
-        Divider()
-        Button("Push (Set Upstream)") { run("Pushing…", success: "Pushed \(name)") { try await $0.push(setUpstream: name) } }
-        Divider()
-        Button("Copy Name") { copy(name) }
-        Button("Delete…", role: .destructive) { branchToDelete = ref }
-            .disabled(ref.isCurrent)
-    }
-
-    @ViewBuilder
-    private func remoteMenu(_ ref: GitRef) -> some View {
-        let name = ref.name
-        Button("Checkout as Local Tracking Branch") { Task { await store.checkoutRemoteBranch(ref) } }
-        Button("Merge into Current") { run("Merging…", success: "Merged \(name)") { try await $0.merge(name) } }
-        Button("Rebase Current onto This") { run("Rebasing…", success: "Rebased onto \(name)") { try await $0.rebase(onto: name) } }
-        Button("Create Branch from…") { newBranchName = ""; createFrom = ref }
-        Divider()
-        Button("Copy Name") { copy(name) }
-        Divider()
-        Button("Delete Remote Branch…", role: .destructive) { remoteBranchToDelete = ref }
-    }
-
-    @ViewBuilder
-    private func tagMenu(_ ref: GitRef) -> some View {
-        let name = ref.name
-        Button("Push Tag") { run("Pushing tag…", success: "Pushed tag \(name)") { try await $0.pushTag(name) } }
-        Button("Create Branch from…") { newBranchName = ""; createFrom = ref }
-        Divider()
-        Button("Copy Name") { copy(name) }
-        Divider()
-        Button("Delete Tag…", role: .destructive) { tagToDelete = ref }
+    private func moveSelection(_ delta: Int, proxy: ScrollViewProxy) {
+        var selectable: [(id: String, item: SidebarItem)] = [
+            ("workspace:changes", .changes),
+            ("workspace:history", .history),
+        ]
+        if !store.status.conflicted.isEmpty {
+            selectable.append(("workspace:conflicts", .conflicts))
+        }
+        for row in rows {
+            if let item = row.selectionItem {
+                selectable.append((row.id, item))
+            }
+        }
+        guard !selectable.isEmpty else { return }
+        let current = store.sidebarSelection.flatMap { sel in selectable.firstIndex { $0.item == sel } }
+        let next = current.map { min(max($0 + delta, 0), selectable.count - 1) } ?? 0
+        let target = selectable[next]
+        store.sidebarSelection = target.item
+        proxy.scrollTo(target.id, anchor: nil)
     }
 
     private func run(_ label: String, success: String, _ op: @escaping @Sendable (GitRepository) async throws -> Void) {
@@ -303,28 +479,483 @@ struct SidebarView: View {
     }
 }
 
-private struct BranchRow: View {
-    let ref: GitRef
+// MARK: - Workspace section (isolated from ref virtualization)
+
+/// Observes `store.status` and `store.sidebarSelection` on its own so staging/unstaging files only updates
+/// these 2–3 rows without touching the virtualized ref list below.
+private struct WorkspaceSectionView: View {
+    @Bindable var store: RepositoryStore
+    let onFocus: () -> Void
+    @Environment(\.controlActiveState) private var activeState
+
+    private var isWindowActive: Bool { activeState != .inactive }
+
     var body: some View {
-        Label {
-            HStack(spacing: 6) {
-                Text(ref.name).lineLimit(1).fontWeight(ref.isCurrent ? .semibold : .regular)
-                Spacer(minLength: 4)
-                if ref.ahead > 0 { counter("arrow.up", ref.ahead) }
-                if ref.behind > 0 { counter("arrow.down", ref.behind) }
-                if ref.isCurrent {
-                    Image(systemName: "checkmark").appFont(.micro, .bold).foregroundStyle(Palette.accent)
+        VStack(alignment: .leading, spacing: SidebarMetrics.rowSpacing) {
+            Text("Workspace")
+                .appFont(.caption, .semibold)
+                .foregroundStyle(.secondary)
+                .padding(.horizontal, Spacing.m)
+                .padding(.top, Spacing.xs)
+                .padding(.bottom, Spacing.xs)
+
+            WorkspaceRow(
+                title: "Changes",
+                systemImage: "square.and.pencil",
+                iconTint: nil,
+                badge: store.status.staged.count + store.status.unstaged.count,
+                isSelected: store.sidebarSelection == .changes,
+                isWindowActive: isWindowActive
+            )
+            .equatable()
+            .id("workspace:changes")
+            .onTapGesture {
+                onFocus()
+                store.sidebarSelection = .changes
+            }
+
+            WorkspaceRow(
+                title: "History",
+                systemImage: "clock.arrow.circlepath",
+                iconTint: nil,
+                badge: 0,
+                isSelected: store.sidebarSelection == .history,
+                isWindowActive: isWindowActive
+            )
+            .equatable()
+            .id("workspace:history")
+            .onTapGesture {
+                onFocus()
+                store.sidebarSelection = .history
+            }
+
+            if !store.status.conflicted.isEmpty {
+                WorkspaceRow(
+                    title: "Conflicts",
+                    systemImage: "exclamationmark.triangle.fill",
+                    iconTint: Palette.conflict,
+                    badge: store.status.conflicted.count,
+                    isSelected: store.sidebarSelection == .conflicts,
+                    isWindowActive: isWindowActive
+                )
+                .equatable()
+                .id("workspace:conflicts")
+                .onTapGesture {
+                    onFocus()
+                    store.sidebarSelection = .conflicts
                 }
             }
-        } icon: {
-            Image(systemName: "arrow.triangle.branch")
         }
     }
+}
+
+private struct WorkspaceRow: View, Equatable {
+    let title: String
+    let systemImage: String
+    let iconTint: Color?
+    let badge: Int
+    let isSelected: Bool
+    let isWindowActive: Bool
+
+    @State private var hovering = false
+
+    static func == (a: WorkspaceRow, b: WorkspaceRow) -> Bool {
+        a.title == b.title && a.systemImage == b.systemImage && a.iconTint == b.iconTint
+            && a.badge == b.badge && a.isSelected == b.isSelected && a.isWindowActive == b.isWindowActive
+    }
+
+    private var emphasized: Bool { isSelected && isWindowActive }
+
+    var body: some View {
+        HStack(spacing: Spacing.m) {
+            Image(systemName: systemImage)
+                .appFont(.body)
+                .foregroundStyle(emphasized ? Palette.onFill : (iconTint ?? .primary))
+                .frame(width: SidebarMetrics.iconSlot, alignment: .center)
+            Text(title)
+                .appFont(.body, isSelected ? .medium : .regular)
+                .foregroundStyle(emphasized ? Palette.onFill : .primary)
+                .lineLimit(1)
+            Spacer(minLength: Spacing.xs)
+            if badge > 0 {
+                Text("\(badge)")
+                    .appFont(.caption, .medium)
+                    .monospacedDigit()
+                    .foregroundStyle(emphasized ? Palette.onFill.opacity(0.9) : .secondary)
+            }
+        }
+        .padding(.horizontal, Spacing.m)
+        .frame(height: SidebarMetrics.workspaceRowHeight)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(SidebarRowBackground(isSelected: isSelected, isWindowActive: isWindowActive, hovering: hovering))
+        .contentShape(RoundedRectangle(cornerRadius: Radius.row, style: .continuous))
+        .onHover { hovering = $0 }
+        .accessibilityAddTraits(isSelected ? .isSelected : [])
+    }
+}
+
+// MARK: - Virtualized row host & cells
+
+private struct SidebarRowActions {
+    let focusList: () -> Void
+    let toggleSection: (SidebarSection) -> Void
+    let toggleRemote: (String) -> Void
+    let createBranchFrom: (GitRef) -> Void
+    let renameBranch: (GitRef) -> Void
+    let deleteBranch: (GitRef) -> Void
+    let deleteRemoteBranch: (GitRef) -> Void
+    let deleteTag: (GitRef) -> Void
+    let dropStash: (Stash) -> Void
+    let run: (String, String, @escaping @Sendable (GitRepository) async throws -> Void) -> Void
+    let copy: (String) -> Void
+}
+
+/// Per-visible-row wrapper that subscribes only materialized rows to `store.sidebarSelection` and window activity.
+/// Because `SidebarView.body` does not read `store.sidebarSelection`, changing selection never re-diffs `ForEach(rows)`.
+private struct SidebarRowHost: View {
+    let row: SidebarRow
+    @Bindable var store: RepositoryStore
+    let actions: SidebarRowActions
+    @Environment(\.controlActiveState) private var activeState
+
+    private var isWindowActive: Bool { activeState != .inactive }
+
+    var body: some View {
+        switch row {
+        case .sectionHeader(let section, let title, let isExpanded):
+            SidebarSectionHeaderRow(title: title, isExpanded: isExpanded)
+                .equatable()
+                .onTapGesture { actions.toggleSection(section) }
+
+        case .localBranch(let ref):
+            let item = SidebarItem.branch(ref)
+            LocalBranchRow(ref: ref, isSelected: store.sidebarSelection == item, isWindowActive: isWindowActive)
+                .equatable()
+                .gesture(TapGesture(count: 2).onEnded {
+                    if !ref.isCurrent { Task { await store.checkout(.local(ref.name)) } }
+                })
+                .simultaneousGesture(TapGesture().onEnded {
+                    actions.focusList()
+                    store.sidebarSelection = item
+                })
+                .contextMenu { branchMenu(ref) }
+
+        case .remoteGroup(let name, let isExpanded):
+            RemoteGroupRow(name: name, isExpanded: isExpanded)
+                .equatable()
+                .onTapGesture { actions.toggleRemote(name) }
+
+        case .remoteBranch(let ref, let shortName):
+            let item = SidebarItem.branch(ref)
+            RemoteBranchRow(shortName: shortName, isSelected: store.sidebarSelection == item, isWindowActive: isWindowActive)
+                .equatable()
+                .gesture(TapGesture(count: 2).onEnded {
+                    Task { await store.checkoutRemoteBranch(ref) }
+                })
+                .simultaneousGesture(TapGesture().onEnded {
+                    actions.focusList()
+                    store.sidebarSelection = item
+                })
+                .contextMenu { remoteMenu(ref) }
+
+        case .tag(let ref):
+            let item = SidebarItem.tag(ref)
+            SimpleItemRow(
+                title: ref.name,
+                systemImage: "tag",
+                isSelected: store.sidebarSelection == item,
+                isWindowActive: isWindowActive
+            )
+            .equatable()
+            .onTapGesture {
+                actions.focusList()
+                store.sidebarSelection = item
+            }
+            .contextMenu { tagMenu(ref) }
+
+        case .stash(let stash):
+            let item = SidebarItem.stash(stash)
+            SimpleItemRow(
+                title: stash.message,
+                systemImage: "tray",
+                isSelected: store.sidebarSelection == item,
+                isWindowActive: isWindowActive
+            )
+            .equatable()
+            .onTapGesture {
+                actions.focusList()
+                store.sidebarSelection = item
+            }
+            .contextMenu { stashMenu(stash) }
+
+        case .emptyHint(_, let text):
+            Text(text)
+                .appFont(.micro)
+                .foregroundStyle(.tertiary)
+                .padding(.horizontal, Spacing.m)
+                .frame(height: SidebarMetrics.emptyHintHeight)
+                .frame(maxWidth: .infinity, alignment: .leading)
+        }
+    }
+
+    @ViewBuilder
+    private func branchMenu(_ ref: GitRef) -> some View {
+        let name = ref.name
+        Button("Checkout") { Task { await store.checkout(.local(name)) } }
+            .disabled(ref.isCurrent)
+        Button("Merge into Current") { actions.run("Merging…", "Merged \(name)") { try await $0.merge(name) } }
+            .disabled(ref.isCurrent)
+        Button("Rebase Current onto This") { actions.run("Rebasing…", "Rebased onto \(name)") { try await $0.rebase(onto: name) } }
+            .disabled(ref.isCurrent)
+        Divider()
+        Button("Create Branch from…") { actions.createBranchFrom(ref) }
+        Button("Rename…") { actions.renameBranch(ref) }
+        Divider()
+        Button("Push (Set Upstream)") { actions.run("Pushing…", "Pushed \(name)") { try await $0.push(setUpstream: name) } }
+        Divider()
+        Button("Copy Name") { actions.copy(name) }
+        Button("Delete…", role: .destructive) { actions.deleteBranch(ref) }
+            .disabled(ref.isCurrent)
+    }
+
+    @ViewBuilder
+    private func remoteMenu(_ ref: GitRef) -> some View {
+        let name = ref.name
+        Button("Checkout as Local Tracking Branch") { Task { await store.checkoutRemoteBranch(ref) } }
+        Button("Merge into Current") { actions.run("Merging…", "Merged \(name)") { try await $0.merge(name) } }
+        Button("Rebase Current onto This") { actions.run("Rebasing…", "Rebased onto \(name)") { try await $0.rebase(onto: name) } }
+        Button("Create Branch from…") { actions.createBranchFrom(ref) }
+        Divider()
+        Button("Copy Name") { actions.copy(name) }
+        Divider()
+        Button("Delete Remote Branch…", role: .destructive) { actions.deleteRemoteBranch(ref) }
+    }
+
+    @ViewBuilder
+    private func tagMenu(_ ref: GitRef) -> some View {
+        let name = ref.name
+        Button("Push Tag") { actions.run("Pushing tag…", "Pushed tag \(name)") { try await $0.pushTag(name) } }
+        Button("Create Branch from…") { actions.createBranchFrom(ref) }
+        Divider()
+        Button("Copy Name") { actions.copy(name) }
+        Divider()
+        Button("Delete Tag…", role: .destructive) { actions.deleteTag(ref) }
+    }
+
+    @ViewBuilder
+    private func stashMenu(_ stash: Stash) -> some View {
+        Button("Apply") { actions.run("Applying stash…", "Stash applied") { try await $0.stashApply(stash.ref) } }
+        Button("Pop") { actions.run("Popping stash…", "Stash popped") { try await $0.stashPop(stash.ref) } }
+        Divider()
+        Button("Drop…", role: .destructive) { actions.dropStash(stash) }
+    }
+}
+
+private struct SidebarSectionHeaderRow: View, Equatable {
+    let title: String
+    let isExpanded: Bool
+    @State private var hovering = false
+
+    static func == (a: SidebarSectionHeaderRow, b: SidebarSectionHeaderRow) -> Bool {
+        a.title == b.title && a.isExpanded == b.isExpanded
+    }
+
+    var body: some View {
+        HStack(spacing: Spacing.xs) {
+            Text(title)
+                .appFont(.caption, .semibold)
+                .foregroundStyle(.secondary)
+            Spacer(minLength: Spacing.xs)
+            Image(systemName: "chevron.right")
+                .appFont(.mini, .semibold)
+                .foregroundStyle(hovering ? .secondary : .tertiary)
+                .rotationEffect(.degrees(isExpanded ? 90 : 0))
+                .opacity(hovering || !isExpanded ? 1 : 0)
+        }
+        .padding(.horizontal, Spacing.m)
+        .padding(.top, Spacing.l)
+        .padding(.bottom, Spacing.xs)
+        .frame(height: SidebarMetrics.sectionHeaderHeight, alignment: .bottom)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .contentShape(Rectangle())
+        .onHover { hovering = $0 }
+        .accessibilityAddTraits(.isHeader)
+    }
+}
+
+private struct RemoteGroupRow: View, Equatable {
+    let name: String
+    let isExpanded: Bool
+    @State private var hovering = false
+
+    static func == (a: RemoteGroupRow, b: RemoteGroupRow) -> Bool {
+        a.name == b.name && a.isExpanded == b.isExpanded
+    }
+
+    var body: some View {
+        HStack(spacing: Spacing.s) {
+            Image(systemName: "chevron.right")
+                .appFont(.mini, .semibold)
+                .foregroundStyle(.secondary)
+                .rotationEffect(.degrees(isExpanded ? 90 : 0))
+                .frame(width: SidebarMetrics.chevronSlot, alignment: .center)
+            Image(systemName: "cloud")
+                .appFont(.row)
+                .foregroundStyle(.primary)
+                .frame(width: SidebarMetrics.iconSlot, alignment: .center)
+            Text(name)
+                .appFont(.row)
+                .foregroundStyle(.primary)
+                .lineLimit(1)
+                .truncationMode(.tail)
+            Spacer(minLength: 0)
+        }
+        .padding(.horizontal, Spacing.m)
+        .frame(height: SidebarMetrics.itemRowHeight)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(SidebarRowBackground(isSelected: false, isWindowActive: true, hovering: hovering))
+        .contentShape(RoundedRectangle(cornerRadius: Radius.row, style: .continuous))
+        .onHover { hovering = $0 }
+    }
+}
+
+private struct LocalBranchRow: View, Equatable {
+    let ref: GitRef
+    let isSelected: Bool
+    let isWindowActive: Bool
+    @State private var hovering = false
+
+    static func == (a: LocalBranchRow, b: LocalBranchRow) -> Bool {
+        a.ref == b.ref && a.isSelected == b.isSelected && a.isWindowActive == b.isWindowActive
+    }
+
+    private var emphasized: Bool { isSelected && isWindowActive }
+
+    var body: some View {
+        HStack(spacing: Spacing.s) {
+            Image(systemName: "arrow.triangle.branch")
+                .appFont(.row)
+                .foregroundStyle(emphasized ? Palette.onFill : .primary)
+                .frame(width: SidebarMetrics.iconSlot, alignment: .center)
+            Text(ref.name)
+                .appFont(.row, ref.isCurrent ? .semibold : .regular)
+                .foregroundStyle(emphasized ? Palette.onFill : .primary)
+                .lineLimit(1)
+                .truncationMode(.tail)
+            Spacer(minLength: Spacing.xs)
+            if ref.ahead > 0 { counter("arrow.up", ref.ahead) }
+            if ref.behind > 0 { counter("arrow.down", ref.behind) }
+            if ref.isCurrent {
+                Image(systemName: "checkmark")
+                    .appFont(.micro, .bold)
+                    .foregroundStyle(emphasized ? Palette.onFill : Palette.accent)
+            }
+        }
+        .padding(.horizontal, Spacing.m)
+        .frame(height: SidebarMetrics.itemRowHeight)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(SidebarRowBackground(isSelected: isSelected, isWindowActive: isWindowActive, hovering: hovering))
+        .contentShape(RoundedRectangle(cornerRadius: Radius.row, style: .continuous))
+        .onHover { hovering = $0 }
+        .accessibilityAddTraits(isSelected ? .isSelected : [])
+    }
+
     private func counter(_ symbol: String, _ n: Int) -> some View {
         HStack(spacing: 1) {
             Image(systemName: symbol).appFont(.nano, .bold)
             Text("\(n)").appFont(.micro, .medium).monospacedDigit()
         }
-        .foregroundStyle(.secondary)
+        .foregroundStyle(emphasized ? Palette.onFill.opacity(0.85) : .secondary)
+    }
+}
+
+private struct RemoteBranchRow: View, Equatable {
+    let shortName: String
+    let isSelected: Bool
+    let isWindowActive: Bool
+    @State private var hovering = false
+
+    static func == (a: RemoteBranchRow, b: RemoteBranchRow) -> Bool {
+        a.shortName == b.shortName && a.isSelected == b.isSelected && a.isWindowActive == b.isWindowActive
+    }
+
+    private var emphasized: Bool { isSelected && isWindowActive }
+
+    var body: some View {
+        HStack(spacing: Spacing.s) {
+            Image(systemName: "arrow.triangle.branch")
+                .appFont(.row)
+                .foregroundStyle(emphasized ? Palette.onFill : .primary)
+                .frame(width: SidebarMetrics.iconSlot, alignment: .center)
+            Text(shortName)
+                .appFont(.row)
+                .foregroundStyle(emphasized ? Palette.onFill : .primary)
+                .lineLimit(1)
+                .truncationMode(.tail)
+            Spacer(minLength: 0)
+        }
+        .padding(.leading, SidebarMetrics.remoteChildIndent)
+        .padding(.trailing, Spacing.m)
+        .frame(height: SidebarMetrics.itemRowHeight)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(SidebarRowBackground(isSelected: isSelected, isWindowActive: isWindowActive, hovering: hovering))
+        .contentShape(RoundedRectangle(cornerRadius: Radius.row, style: .continuous))
+        .onHover { hovering = $0 }
+        .accessibilityAddTraits(isSelected ? .isSelected : [])
+    }
+}
+
+private struct SimpleItemRow: View, Equatable {
+    let title: String
+    let systemImage: String
+    let isSelected: Bool
+    let isWindowActive: Bool
+    @State private var hovering = false
+
+    static func == (a: SimpleItemRow, b: SimpleItemRow) -> Bool {
+        a.title == b.title && a.systemImage == b.systemImage
+            && a.isSelected == b.isSelected && a.isWindowActive == b.isWindowActive
+    }
+
+    private var emphasized: Bool { isSelected && isWindowActive }
+
+    var body: some View {
+        HStack(spacing: Spacing.s) {
+            Image(systemName: systemImage)
+                .appFont(.row)
+                .foregroundStyle(emphasized ? Palette.onFill : .primary)
+                .frame(width: SidebarMetrics.iconSlot, alignment: .center)
+            Text(title)
+                .appFont(.row)
+                .foregroundStyle(emphasized ? Palette.onFill : .primary)
+                .lineLimit(1)
+                .truncationMode(.tail)
+            Spacer(minLength: 0)
+        }
+        .padding(.horizontal, Spacing.m)
+        .frame(height: SidebarMetrics.itemRowHeight)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(SidebarRowBackground(isSelected: isSelected, isWindowActive: isWindowActive, hovering: hovering))
+        .contentShape(RoundedRectangle(cornerRadius: Radius.row, style: .continuous))
+        .onHover { hovering = $0 }
+        .accessibilityAddTraits(isSelected ? .isSelected : [])
+    }
+}
+
+private struct SidebarRowBackground: View {
+    let isSelected: Bool
+    let isWindowActive: Bool
+    let hovering: Bool
+
+    var body: some View {
+        RoundedRectangle(cornerRadius: Radius.row, style: .continuous)
+            .fill(fillColor)
+    }
+
+    private var fillColor: Color {
+        if isSelected {
+            return isWindowActive ? Palette.accent : Color.primary.opacity(0.12)
+        }
+        return hovering ? Color.primary.opacity(0.06) : .clear
     }
 }
