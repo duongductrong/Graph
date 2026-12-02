@@ -599,6 +599,159 @@ final class UIPerfTests: XCTestCase {
         print("PERF sidebar[large] select+render \(stat(selTimes))")
         print("PERF sidebar[large] status+render \(stat(statusTimes))")
     }
+
+    private func findScrollView(in view: NSView) -> NSScrollView? {
+        if let sv = view as? NSScrollView { return sv }
+        for sub in view.subviews {
+            if let found = findScrollView(in: sub) { return found }
+        }
+        return nil
+    }
+
+    private func countDescendants(in view: NSView) -> Int {
+        var count = 1
+        for sub in view.subviews { count += countDescendants(in: sub) }
+        return count
+    }
+
+    /// Large commit graph: 2,000 commits with branches, merges, tags, remote refs, and uncommitted changes.
+    /// Measures mount, scroll, selection, search, status update, resize, and live view count.
+    func testCommitGraphLargeHistory() async throws {
+        try requirePerfRun()
+        let r = try await manyCommitRepo(commits: 2400)
+        // Add a few tags, remote-like refs, and an uncommitted file for realistic badges & uncommitted row.
+        try await r.g("tag", "v2.3.0-beta.15", "HEAD~1")
+        try await r.g("tag", "v2.3.0-beta.14", "HEAD~4")
+        try await r.g("update-ref", "refs/remotes/origin/main", "HEAD")
+        try await r.g("update-ref", "refs/remotes/origin/release/v2.3.0", "HEAD~2")
+        try r.write("dirty.txt", "uncommitted change\n")
+
+        let store = RepositoryStore(repo: r.repo)
+        await store.reload()
+        store.selectedCommitID = store.history.rows.dropFirst(5).first?.id
+
+        let tMount = CFAbsoluteTimeGetCurrent()
+        let view = CommitGraphView(store: store)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .background(Color(nsColor: .windowBackgroundColor))
+        let (w, hv) = host(view, size: CGSize(width: 1080, height: 760))
+        defer { w.close() }
+        w.appearance = NSAppearance(named: .darkAqua)
+        await settleAsync(hv, passes: 6)
+        let mountMS = ms(tMount)
+
+        if let dir = ProcessInfo.processInfo.environment["GRAPH_UI_SNAPSHOT"] {
+            let prefix = ProcessInfo.processInfo.environment["GRAPH_SNAPSHOT_PREFIX"] ?? "graph"
+            // Dark wide
+            w.appearance = NSAppearance(named: .darkAqua)
+            w.setContentSize(CGSize(width: 1080, height: 760))
+            await settleAsync(hv, passes: 6)
+            if let rep = hv.bitmapImageRepForCachingDisplay(in: hv.bounds) {
+                hv.cacheDisplay(in: hv.bounds, to: rep)
+                try? rep.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: "\(dir)/\(prefix)-dark-wide.png"))
+            }
+            // Light wide
+            w.appearance = NSAppearance(named: .aqua)
+            await settleAsync(hv, passes: 6)
+            if let rep = hv.bitmapImageRepForCachingDisplay(in: hv.bounds) {
+                hv.cacheDisplay(in: hv.bounds, to: rep)
+                try? rep.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: "\(dir)/\(prefix)-light-wide.png"))
+            }
+            // Dark narrow
+            w.appearance = NSAppearance(named: .darkAqua)
+            w.setContentSize(CGSize(width: 480, height: 760))
+            await settleAsync(hv, passes: 6)
+            if let rep = hv.bitmapImageRepForCachingDisplay(in: hv.bounds) {
+                hv.cacheDisplay(in: hv.bounds, to: rep)
+                try? rep.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: "\(dir)/\(prefix)-dark-narrow.png"))
+            }
+            w.setContentSize(CGSize(width: 1080, height: 760))
+            await settleAsync(hv, passes: 6)
+        }
+
+        // Scroll benchmark: 60 steps down through the 2,000 commits.
+        var scrollTimes: [Double] = []
+        let sv = findScrollView(in: hv)
+        let viewsBeforeScroll = sv.map(countDescendants(in:)) ?? 0
+        if let sv {
+            let docH = sv.documentView?.frame.height ?? 0
+            let maxY = max(0, docH - sv.contentView.bounds.height)
+            for step in 1...60 {
+                let y = maxY * CGFloat(step) / 60.0
+                let t = CFAbsoluteTimeGetCurrent()
+                sv.contentView.scroll(to: NSPoint(x: 0, y: y))
+                sv.reflectScrolledClipView(sv.contentView)
+                hv.layoutSubtreeIfNeeded()
+                hv.displayIfNeeded()
+                scrollTimes.append(ms(t))
+            }
+            sv.contentView.scroll(to: .zero)
+            sv.reflectScrolledClipView(sv.contentView)
+            await settleAsync(hv, passes: 3)
+        }
+        let viewsAfterScroll = sv.map(countDescendants(in:)) ?? 0
+
+        // Selection benchmark
+        var selTimes: [Double] = []
+        let rows = store.history.rows
+        for i in 0..<25 {
+            let t = CFAbsoluteTimeGetCurrent()
+            store.selectedCommitID = rows[(i * 7) % min(rows.count, 50)].id
+            settle(hv, passes: 2)
+            selTimes.append(ms(t))
+        }
+
+        // Search benchmark
+        var searchTimes: [Double] = []
+        let queries = ["feature", "feature 10", "Merge", "update", ""]
+        for q in queries {
+            let t = CFAbsoluteTimeGetCurrent()
+            store.searchText = q
+            settle(hv, passes: 2)
+            searchTimes.append(ms(t))
+        }
+
+        // Status update benchmark
+        var statusTimes: [Double] = []
+        for i in 0..<10 {
+            let t = CFAbsoluteTimeGetCurrent()
+            var st = store.status
+            st.unstaged = (0..<(i % 3 + 1)).map {
+                FileChange(path: "file\($0).swift", oldPath: nil, status: .modified, staged: false)
+            }
+            store.status = st
+            settle(hv, passes: 2)
+            statusTimes.append(ms(t))
+        }
+
+        // Resize benchmark
+        var resizeTimes: [Double] = []
+        for k in 0..<40 {
+            let p = Double(k % 20) / 19
+            let eased = 0.5 - 0.5 * cos(p * .pi)
+            let width = k < 20 ? 1080 - 520 * eased : 560 + 520 * eased
+            let t = CFAbsoluteTimeGetCurrent()
+            w.setContentSize(CGSize(width: width, height: 760))
+            settle(hv, passes: 1)
+            resizeTimes.append(ms(t))
+        }
+
+        func stat(_ a: [Double]) -> String {
+            guard !a.isEmpty else { return "n/a" }
+            let s = a.sorted()
+            return String(format: "avg %.1f median %.1f p95 %.1f max %.1f",
+                          a.reduce(0, +) / Double(a.count),
+                          s[s.count / 2],
+                          s[min(s.count - 1, Int(Double(s.count) * 0.95))],
+                          s.last ?? 0)
+        }
+        print("PERF graph[large] commits=\(rows.count) mount \(String(format: "%.1f", mountMS))ms views(before=\(viewsBeforeScroll), afterScroll=\(viewsAfterScroll))")
+        print("PERF graph[large] scroll60 \(stat(scrollTimes))")
+        print("PERF graph[large] select+render \(stat(selTimes))")
+        print("PERF graph[large] search+render \(stat(searchTimes))")
+        print("PERF graph[large] status+render \(stat(statusTimes))")
+        print("PERF graph[large] resize+render \(stat(resizeTimes))")
+    }
 }
 
 

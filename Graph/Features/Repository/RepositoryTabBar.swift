@@ -76,7 +76,7 @@ struct RepositoryTabBar: View {
 
     private var newTabButton: some View {
         Button {
-            workspace.openNewTab()
+            workspace.presentOpenRepository()
         } label: {
             Image(systemName: "plus")
                 .appFont(.control, .semibold)

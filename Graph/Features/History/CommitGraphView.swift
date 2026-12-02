@@ -27,10 +27,13 @@ struct CommitRowModel: Identifiable, Equatable, Sendable {
     let badges: [RefBadge]
     let isHead: Bool
     let searchKey: String
+    let authorInitials: String
+    let authorColorIndex: Int
 
     var laneColor: Color { Palette.lane(layout.colorIndex) }
 
-    /// `searchKey` is derived from `commit`, so it is left out of the comparison.
+    /// Derived fields (`searchKey`, `authorInitials`, `authorColorIndex`) are determined by `commit`,
+    /// so they are omitted from equality checks.
     static func == (a: CommitRowModel, b: CommitRowModel) -> Bool {
         a.commit == b.commit && a.layout == b.layout && a.isHead == b.isHead
             && a.dateText == b.dateText && a.badges == b.badges
@@ -46,19 +49,6 @@ private enum ListTier {
 private struct WidthTiers: Equatable {
     let list: ListTier
     let header: Int
-}
-
-private struct ColumnLayout: Equatable {
-    var showGraph: Bool
-    var graphWidth: CGFloat
-    var showDate: Bool
-    var showAuthor: Bool
-}
-
-private struct ScrollRequest: Equatable {
-    let id: String
-    var centered = true
-    let token = UUID()
 }
 
 private struct NamePrompt {
@@ -97,10 +87,23 @@ struct HistoryModel: Sendable {
                 dateText: formatter.string(from: c.date),
                 badges: RefBadge.make(from: c.refs, isHead: isHead),
                 isHead: isHead,
-                searchKey: "\(c.subject) \(c.authorName) \(c.authorEmail) \(c.id)".lowercased()))
+                searchKey: "\(c.subject) \(c.authorName) \(c.authorEmail) \(c.id)".lowercased(),
+                authorInitials: AvatarView.initials(for: c.authorName),
+                authorColorIndex: AvatarView.colorIndex(for: c.authorName)))
             index[c.id] = i
         }
         return HistoryModel(rows: models, maxLanes: layout.maxLanes, indexByID: index, head: head)
+    }
+}
+
+/// Non-observable reference cache so the filtered commit list is ready on frame 1 (e.g. tab switch)
+/// and never recomputed on selection, hover, status, or resize updates.
+private final class CommitGraphProjectionCache {
+    private var projection = CommitGraphProjection()
+
+    func resolve(history: HistoryModel, historyVersion: Int, searchText: String) -> CommitGraphProjection {
+        projection.update(history: history, historyVersion: historyVersion, rawSearchText: searchText)
+        return projection
     }
 }
 
@@ -109,9 +112,11 @@ struct HistoryModel: Sendable {
 struct CommitGraphView: View {
     @Bindable var store: RepositoryStore
 
+    @State private var projectionCache = CommitGraphProjectionCache()
     @State private var scrollRequest: ScrollRequest?
     @State private var internalSelection: String?
     @State private var pendingTarget: String?
+    @State private var focusListToken = 0
 
     @State private var namePrompt: NamePrompt?
     @State private var nameInput = ""
@@ -125,39 +130,27 @@ struct CommitGraphView: View {
     @State private var listTier = ListTier.wide
     @State private var headerTier = 0
 
-    @FocusState private var listFocused: Bool
     @FocusState private var searchFocused: Bool
 
     private var rows: [CommitRowModel] { store.history.rows }
     private var maxLanes: Int { store.history.maxLanes }
     private var indexByID: [String: Int] { store.history.indexByID }
 
-    private var query: String { store.searchText.trimmingCharacters(in: .whitespaces).lowercased() }
-    private var isSearching: Bool { !query.isEmpty }
-
-    private var displayed: [CommitRowModel] {
-        guard isSearching else { return rows }
-        let q = query
-        return rows.filter { $0.searchKey.contains(q) }
-    }
-
-    private var uncommittedCount: Int {
-        Set((store.status.staged + store.status.unstaged + store.status.conflicted).map(\.path)).count
-    }
-    private var showUncommitted: Bool {
-        guard !isSearching, !store.status.isClean else { return false }
-        return store.branchFilter == nil || store.branchFilter == store.status.branch
-    }
-
     var body: some View {
+        let projection = projectionCache.resolve(
+            history: store.history,
+            historyVersion: store.historyVersion,
+            searchText: store.searchText
+        )
+        let cols = columns(isSearching: projection.isSearching)
+
         VStack(spacing: 0) {
-            headerBar
+            headerBar(displayedCount: projection.commits.count, totalCount: rows.count, isSearching: projection.isSearching)
             Divider()
-            let cols = columns()
             VStack(spacing: 0) {
                 columnHeader(cols)
                 Divider()
-                content(cols)
+                content(projection: projection, cols: cols)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
         }
@@ -177,13 +170,13 @@ struct CommitGraphView: View {
             handleSidebar(store.sidebarSelection)
         }
         .onChange(of: store.historyVersion) { _, _ in historyDidChange() }
-        .onChange(of: store.selectedCommitID) { _, _ in syncInspectorAccent() }
-        .onChange(of: store.sidebarSelection) { _, sel in handleSidebar(sel) }
         .onChange(of: store.selectedCommitID) { _, id in
+            syncInspectorAccent()
             guard let id else { return }
             if id == internalSelection { return }
             scrollRequest = ScrollRequest(id: id)
         }
+        .onChange(of: store.sidebarSelection) { _, sel in handleSidebar(sel) }
         .onChange(of: store.branchFilter) { _, _ in Task { await store.reloadCommits() } }
         .onChange(of: store.showRemoteBranches) { _, _ in Task { await store.reloadCommits() } }
         .onChange(of: store.focusSearchToken) { _, _ in searchFocused = true }
@@ -223,23 +216,38 @@ struct CommitGraphView: View {
 
     // MARK: Header bar
 
-    private var headerBar: some View {
-        headerRow(showLabel: headerTier == 0, showCount: headerTier <= 1,
-                  searchWidth: [250, 200, 160, nil][min(headerTier, 3)], compactToggle: headerTier >= 3)
-            .padding(.leading, Spacing.xl)
-            .padding(.trailing, Spacing.xxl)
-            .padding(.vertical, Spacing.s)
-            .background(Palette.surface)
-            .fixedSize(horizontal: false, vertical: true)
-            .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
-            .clipped()
+    private func headerBar(displayedCount: Int, totalCount: Int, isSearching: Bool) -> some View {
+        headerRow(
+            showLabel: headerTier == 0,
+            showCount: headerTier <= 1,
+            searchWidth: [250, 200, 160, nil][min(headerTier, 3)],
+            compactToggle: headerTier >= 3,
+            displayedCount: displayedCount,
+            totalCount: totalCount,
+            isSearching: isSearching
+        )
+        .padding(.leading, Spacing.xl)
+        .padding(.trailing, Spacing.xxl)
+        .padding(.vertical, Spacing.s)
+        .background(Palette.surface)
+        .fixedSize(horizontal: false, vertical: true)
+        .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
+        .clipped()
     }
 
     private static func headerTier(for width: CGFloat) -> Int {
         width >= 860 ? 0 : width >= 680 ? 1 : width >= 560 ? 2 : 3
     }
 
-    private func headerRow(showLabel: Bool, showCount: Bool, searchWidth: CGFloat?, compactToggle: Bool) -> some View {
+    private func headerRow(
+        showLabel: Bool,
+        showCount: Bool,
+        searchWidth: CGFloat?,
+        compactToggle: Bool,
+        displayedCount: Int,
+        totalCount: Int,
+        isSearching: Bool
+    ) -> some View {
         HStack(spacing: Spacing.m) {
             branchFilterMenu
 
@@ -252,10 +260,10 @@ struct CommitGraphView: View {
 
             Spacer(minLength: Spacing.m)
 
-            if (store.isLoading || !store.hasLoadedOnce) && rows.isEmpty {
+            if (store.isLoading || !store.hasLoadedOnce) && totalCount == 0 {
                 ProgressView().controlSize(.small)
             } else if showCount {
-                Text(countLabel)
+                Text(verbatim: isSearching ? "\(displayedCount) of \(totalCount)" : "\(totalCount) commits")
                     .appFont(.caption)
                     .monospacedDigit()
                     .foregroundStyle(.tertiary)
@@ -314,10 +322,6 @@ struct CommitGraphView: View {
         .help("Filter by branch")
     }
 
-    private var countLabel: String {
-        isSearching ? "\(displayed.count) of \(rows.count)" : "\(rows.count) commits"
-    }
-
     private func searchField(width: CGFloat?) -> some View {
         HStack(spacing: Spacing.s) {
             Image(systemName: "magnifyingglass").foregroundStyle(.secondary).appFont(.caption)
@@ -330,7 +334,7 @@ struct CommitGraphView: View {
                         store.searchText = ""
                     } else {
                         searchFocused = false
-                        listFocused = true
+                        focusListToken &+= 1
                     }
                     return .handled
                 }
@@ -350,7 +354,7 @@ struct CommitGraphView: View {
 
     // MARK: Columns
 
-    private func columns() -> ColumnLayout {
+    private func columns(isSearching: Bool) -> ColumnLayout {
         ColumnLayout(showGraph: !isSearching,
                      graphWidth: GraphMetrics.graphWidth(lanes: maxLanes),
                      showDate: listTier != .narrow,
@@ -382,8 +386,7 @@ struct CommitGraphView: View {
     // MARK: List
 
     @ViewBuilder
-    private func content(_ cols: ColumnLayout) -> some View {
-        let list = displayed
+    private func content(projection: CommitGraphProjection, cols: ColumnLayout) -> some View {
         if rows.isEmpty {
             if store.isLoading || !store.hasLoadedOnce {
                 ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -391,85 +394,79 @@ struct CommitGraphView: View {
                 ContentUnavailableView("No Commits", systemImage: "point.topleft.down.to.point.bottomright.curvepath",
                                        description: Text("This repository has no commits yet."))
             }
-        } else if list.isEmpty {
+        } else if projection.commits.isEmpty {
             ContentUnavailableView.search(text: store.searchText)
         } else {
-            ScrollViewReader { proxy in
-                ScrollView {
-                    LazyVStack(spacing: 0) {
-                        if showUncommitted {
-                            UncommittedRowView(count: uncommittedCount, cols: cols,
-                                               headLane: rows.first?.isHead == true ? rows[0].layout.nodeLane : 0,
-                                               colorIndex: rows.first?.layout.colorIndex ?? 0,
-                                               connectsToHead: rows.first?.isHead == true)
-                                .onTapGesture { store.sidebarSelection = .changes }
-                        }
-                        ForEach(list) { row in
-                            CommitRowView(row: row, isSelected: store.selectedCommitID == row.id, cols: cols)
-                                .equatable()
-                                .contentShape(Rectangle())
-                                .gesture(TapGesture(count: 2).onEnded { select(row.id) })
-                                .simultaneousGesture(TapGesture().onEnded { select(row.id) })
-                                .contextMenu { contextMenu(for: row.commit) }
-                        }
-                    }
-                    .padding(.bottom, 12)
-                }
-                .scrollContentBackground(.hidden)
-                .focusable()
-                .focused($listFocused)
-                .focusEffectDisabled()
-                .onKeyPress(.downArrow) { move(1, in: list, proxy); return .handled }
-                .onKeyPress(.upArrow) { move(-1, in: list, proxy); return .handled }
-                .onKeyPress(.return) {
-                    if store.selectedCommitID == nil, let first = list.first { select(first.id) }
-                    else { store.showCommitInspector.toggle() }
-                    return .handled
-                }
-                .onKeyPress(.space) {
-                    if store.selectedCommitID == nil, let first = list.first { select(first.id) }
-                    else { store.showCommitInspector.toggle() }
-                    return .handled
-                }
-                .onKeyPress(.escape) {
-                    if store.showCommitInspector {
-                        store.showCommitInspector = false
-                        return .handled
-                    }
-                    guard store.selectedCommitID != nil else { return .ignored }
-                    store.selectedCommitID = nil
-                    return .handled
-                }
-                .onChange(of: scrollRequest) { _, req in
-                    guard let req else { return }
-                    Task { @MainActor in
-                        try? await Task.sleep(for: .milliseconds(30))
-                        withAnimation(.easeInOut(duration: 0.25)) {
-                            proxy.scrollTo(req.id, anchor: req.centered ? .center : nil)
-                        }
-                    }
-                }
-            }
+            CommitGraphListHost(
+                store: store,
+                projection: projection,
+                columns: cols,
+                scrollRequest: scrollRequest,
+                focusListToken: focusListToken,
+                actions: tableActions(commits: projection.commits)
+            )
         }
+    }
+
+    private func tableActions(commits: [CommitRowModel]) -> CommitGraphTableActions {
+        CommitGraphTableActions(
+            onSelectUncommitted: { store.sidebarSelection = .changes },
+            onClickCommit: { select($0) },
+            onMoveSelection: { id in
+                internalSelection = id
+                store.selectedCommitID = id
+            },
+            onToggleInspectorOrSelectFirst: {
+                if store.selectedCommitID == nil, let first = commits.first {
+                    select(first.id)
+                } else {
+                    store.showCommitInspector.toggle()
+                }
+            },
+            onEscape: {
+                if store.showCommitInspector {
+                    store.showCommitInspector = false
+                    return true
+                }
+                guard store.selectedCommitID != nil else { return false }
+                store.selectedCommitID = nil
+                return true
+            },
+            onCheckoutDetached: { commit in
+                detachTarget = commit
+                showDetachConfirm = true
+            },
+            onCreateBranch: { prompt(.branch, $0) },
+            onCreateTag: { prompt(.tag, $0) },
+            onCherryPick: { commit in
+                let sha = commit.id
+                run("Cherry-picking…", success: "Cherry-picked \(commit.shortID)") { try await $0.cherryPick(sha) }
+            },
+            onRevert: { commit in
+                let sha = commit.id
+                run("Reverting…", success: "Reverted \(commit.shortID)") { try await $0.revert(sha) }
+            },
+            onReset: { commit, mode in
+                let sha = commit.id
+                run("Resetting…", success: "Reset to \(commit.shortID)") { try await $0.reset(to: sha, mode: mode) }
+            },
+            onHardReset: { commit in
+                hardResetTarget = commit
+                showHardReset = true
+            },
+            onUndoLastCommit: {
+                Task { await store.undoLastCommit() }
+            },
+            onCopy: { copy($0) }
+        )
     }
 
     // MARK: Selection / navigation
 
     private func select(_ id: String) {
         internalSelection = id
-        listFocused = true
         store.selectedCommitID = id
         store.showCommitInspector = true
-    }
-
-    private func move(_ delta: Int, in list: [CommitRowModel], _ proxy: ScrollViewProxy) {
-        guard !list.isEmpty else { return }
-        let current = store.selectedCommitID.flatMap { id in list.firstIndex { $0.id == id } }
-        let next = current.map { min(max($0 + delta, 0), list.count - 1) } ?? 0
-        let id = list[next].id
-        internalSelection = id
-        store.selectedCommitID = id
-        proxy.scrollTo(id, anchor: nil)
     }
 
     /// The inspector lives in `RepositoryContentView` (so it spans the full height up to the toolbar, beside the tab
@@ -492,7 +489,9 @@ struct CommitGraphView: View {
 
     private func reveal(_ sha: String) {
         pendingTarget = nil
-        if isSearching { store.searchText = "" }
+        if !store.searchText.trimmingCharacters(in: .whitespaces).isEmpty {
+            store.searchText = ""
+        }
         internalSelection = sha
         store.selectedCommitID = sha
         store.showCommitInspector = true
@@ -507,47 +506,7 @@ struct CommitGraphView: View {
         if let target = pendingTarget, indexByID[target] != nil { reveal(target) }
     }
 
-    // MARK: Context menu & actions
-
-    @ViewBuilder
-    private func contextMenu(for commit: Commit) -> some View {
-        let sha = commit.id
-        Button("Checkout (Detached)…", systemImage: "arrow.uturn.right") {
-            detachTarget = commit
-            showDetachConfirm = true
-        }
-        Divider()
-        Button("Create Branch Here…", systemImage: "arrow.triangle.branch") { prompt(.branch, sha) }
-        Button("Create Tag Here…", systemImage: "tag") { prompt(.tag, sha) }
-        Divider()
-        Button("Cherry-pick", systemImage: "arrow.triangle.pull") {
-            run("Cherry-picking…", success: "Cherry-picked \(commit.shortID)") { try await $0.cherryPick(sha) }
-        }
-        Button("Revert", systemImage: "arrow.uturn.backward") {
-            run("Reverting…", success: "Reverted \(commit.shortID)") { try await $0.revert(sha) }
-        }
-        Menu("Reset Current Branch to Here", systemImage: "arrow.counterclockwise") {
-            Button("Soft (Keep Changes Staged)") {
-                run("Resetting…", success: "Reset to \(commit.shortID)") { try await $0.reset(to: sha, mode: "--soft") }
-            }
-            Button("Mixed (Keep Changes)") {
-                run("Resetting…", success: "Reset to \(commit.shortID)") { try await $0.reset(to: sha, mode: "--mixed") }
-            }
-            Button("Hard (Discard Changes)…", role: .destructive) {
-                hardResetTarget = commit
-                showHardReset = true
-            }
-        }
-        if commit.id == store.headSHA {
-            Button("Undo Last Commit", systemImage: "arrow.uturn.backward.circle") {
-                Task { await store.undoLastCommit() }
-            }
-        }
-        Divider()
-        Button("Copy SHA", systemImage: "doc.on.doc") { copy(sha) }
-        Button("Copy Short SHA", systemImage: "number") { copy(String(sha.prefix(7))) }
-        Button("Copy Message", systemImage: "text.quote") { copy(commit.fullMessage) }
-    }
+    // MARK: Prompt & actions
 
     private func prompt(_ kind: NamePrompt.Kind, _ sha: String) {
         namePrompt = NamePrompt(kind: kind, sha: sha)
@@ -574,6 +533,48 @@ struct CommitGraphView: View {
     private func copy(_ string: String) {
         NSPasteboard.general.clearContents()
         NSPasteboard.general.setString(string, forType: .string)
+    }
+}
+
+/// Isolates observation of `store.selectedCommitID`, `store.status`, and `store.headSHA` from the outer
+/// `CommitGraphView`, so selecting commits or staging files never re-evaluates the header bar or column header.
+private struct CommitGraphListHost: View {
+    @Bindable var store: RepositoryStore
+    let projection: CommitGraphProjection
+    let columns: ColumnLayout
+    let scrollRequest: ScrollRequest?
+    let focusListToken: Int
+    let actions: CommitGraphTableActions
+
+    private var uncommittedInfo: UncommittedRowInfo? {
+        guard !projection.isSearching, !store.status.isClean else { return nil }
+        guard store.branchFilter == nil || store.branchFilter == store.status.branch else { return nil }
+        let count = Set((store.status.staged + store.status.unstaged + store.status.conflicted).map(\.path)).count
+        let first = store.history.rows.first
+        let connectsToHead = first?.isHead == true
+        return UncommittedRowInfo(
+            count: count,
+            headLane: connectsToHead ? (first?.layout.nodeLane ?? 0) : 0,
+            colorIndex: first?.layout.colorIndex ?? 0,
+            connectsToHead: connectsToHead
+        )
+    }
+
+    var body: some View {
+        CommitGraphTableView(
+            snapshot: CommitGraphTableSnapshot(
+                commits: projection.commits,
+                commitsVersion: projection.commitsVersion,
+                indexByID: projection.indexByID,
+                uncommitted: uncommittedInfo,
+                columns: columns,
+                selectedCommitID: store.selectedCommitID,
+                headSHA: store.headSHA,
+                scrollRequest: scrollRequest,
+                focusListToken: focusListToken
+            ),
+            actions: actions
+        )
     }
 }
 
@@ -619,205 +620,5 @@ private struct RemoteBranchesButton: View {
               : (isOn ? "Hide Remote Branches" : "Show Remote Branches"))
         .accessibilityLabel("Show Remote Branches")
         .accessibilityValue(isOn ? "On" : "Off")
-    }
-}
-
-// MARK: - Rows
-
-private struct CommitRowView: View, Equatable {
-    let row: CommitRowModel
-    let isSelected: Bool
-    let cols: ColumnLayout
-
-    @State private var hovering = false
-    private let maxBadges = 3
-
-    static func == (a: CommitRowView, b: CommitRowView) -> Bool {
-        a.row == b.row && a.isSelected == b.isSelected && a.cols == b.cols
-    }
-
-    var body: some View {
-        HStack(spacing: 0) {
-            if cols.showGraph {
-                GraphCanvas(row: row.layout, isHead: row.isHead, width: cols.graphWidth)
-            }
-            description
-                .padding(.leading, cols.showGraph ? 4 : 14)
-                .frame(maxWidth: .infinity, alignment: .leading)
-            if cols.showDate {
-                Text(row.dateText)
-                    .foregroundStyle(.secondary)
-                    .frame(width: GraphMetrics.dateWidth, alignment: .leading)
-            }
-            if cols.showAuthor {
-                HStack(spacing: 6) {
-                    AvatarView(name: row.commit.authorName, size: 16)
-                    Text(row.commit.authorName).lineLimit(1)
-                }
-                .foregroundStyle(.secondary)
-                .frame(width: GraphMetrics.authorWidth, alignment: .leading)
-            }
-            Text(row.commit.shortID)
-                .appFont(.detail, design: .monospaced)
-                .foregroundStyle(.secondary)
-                .frame(width: GraphMetrics.commitWidth, alignment: .leading)
-        }
-        .appFont(.row)
-        .padding(.trailing, 14)
-        .frame(height: GraphMetrics.rowHeight)
-        .background {
-            RoundedRectangle(cornerRadius: Radius.chip, style: .continuous)
-                .fill(isSelected ? Color.accentColor.opacity(0.22) : (hovering ? Color.primary.opacity(0.05) : .clear))
-                .padding(.horizontal, 4)
-        }
-        .onHover { hovering = $0 }
-    }
-
-    private var description: some View {
-        HStack(spacing: 6) {
-            ForEach(row.badges.prefix(maxBadges)) { badge in
-                RefBadgeView(badge: badge, color: row.laneColor)
-            }
-            if row.badges.count > maxBadges {
-                Text("+\(row.badges.count - maxBadges)")
-                    .appFont(.label, .semibold)
-                    .foregroundStyle(.secondary)
-                    .help(row.badges.dropFirst(maxBadges).map(\.label).joined(separator: "\n"))
-            }
-            Text(row.commit.subject)
-                .fontWeight(row.isHead ? .bold : .regular)
-                .lineLimit(1)
-                .truncationMode(.tail)
-        }
-    }
-}
-
-private struct UncommittedRowView: View {
-    let count: Int
-    let cols: ColumnLayout
-    let headLane: Int
-    let colorIndex: Int
-    let connectsToHead: Bool
-
-    @State private var hovering = false
-
-    var body: some View {
-        HStack(spacing: 0) {
-            if cols.showGraph {
-            Canvas { ctx, size in
-                let x = GraphMetrics.x(headLane), mid = size.height / 2
-                let color = Palette.lane(colorIndex)
-                if connectsToHead {
-                    var line = Path()
-                    line.move(to: CGPoint(x: x, y: mid)); line.addLine(to: CGPoint(x: x, y: size.height + 0.5))
-                    ctx.stroke(line, with: .color(color.opacity(0.7)),
-                               style: StrokeStyle(lineWidth: 2, lineCap: .butt, dash: [3, 3]))
-                }
-                let node = Path(ellipseIn: CGRect(x: x - 4.5, y: mid - 4.5, width: 9, height: 9))
-                ctx.erase(node)
-                ctx.stroke(node, with: .color(color), style: StrokeStyle(lineWidth: 1.75, dash: [2.2, 2]))
-            }
-            .frame(width: cols.graphWidth, height: GraphMetrics.rowHeight)
-            }
-
-            HStack(spacing: 6) {
-                Image(systemName: "pencil.and.list.clipboard").foregroundStyle(.secondary).appFont(.caption)
-                Text("Uncommitted Changes (\(count))").italic()
-            }
-            .padding(.leading, cols.showGraph ? 4 : 14)
-            .frame(maxWidth: .infinity, alignment: .leading)
-        }
-        .appFont(.row)
-        .foregroundStyle(.secondary)
-        .padding(.trailing, 14)
-        .frame(height: GraphMetrics.rowHeight)
-        .background {
-            RoundedRectangle(cornerRadius: Radius.chip, style: .continuous)
-                .fill(hovering ? Color.primary.opacity(0.05) : .clear)
-                .padding(.horizontal, 4)
-        }
-        .contentShape(Rectangle())
-        .onHover { hovering = $0 }
-        .help("Show uncommitted changes")
-    }
-}
-
-// MARK: - Graph drawing
-
-struct GraphCanvas: View {
-    let row: GraphRow
-    let isHead: Bool
-    let width: CGFloat
-
-    var body: some View {
-        Canvas { ctx, size in
-            GraphCanvas.draw(row, isHead: isHead, in: &ctx, size: size)
-        }
-        .frame(width: width, height: GraphMetrics.rowHeight)
-        .clipped()
-        .allowsHitTesting(false)
-    }
-
-    static func draw(_ row: GraphRow, isHead: Bool, in ctx: inout GraphicsContext, size: CGSize) {
-        let h = size.height, mid = h / 2
-        let style = StrokeStyle(lineWidth: 2, lineCap: .butt, lineJoin: .round)
-
-        for seg in row.segments {
-            let color = Palette.lane(seg.colorIndex)
-            let start: CGPoint, end: CGPoint
-            switch seg.part {
-            case .full:
-                start = CGPoint(x: GraphMetrics.x(seg.fromLane), y: -0.5)
-                end = CGPoint(x: GraphMetrics.x(seg.toLane), y: h + 0.5)
-            case .upper:
-                start = CGPoint(x: GraphMetrics.x(seg.fromLane), y: -0.5)
-                end = CGPoint(x: GraphMetrics.x(seg.toLane), y: mid)
-            case .lower:
-                start = CGPoint(x: GraphMetrics.x(seg.fromLane), y: mid)
-                end = CGPoint(x: GraphMetrics.x(seg.toLane), y: h + 0.5)
-            }
-            var path = Path()
-            path.move(to: start)
-            if start.x == end.x {
-                path.addLine(to: end)
-            } else {
-                let d = (end.y - start.y) * 0.6
-                path.addCurve(to: end,
-                              control1: CGPoint(x: start.x, y: start.y + d),
-                              control2: CGPoint(x: end.x, y: end.y - d))
-            }
-            if seg.fades {
-                let shading = GraphicsContext.Shading.linearGradient(
-                    Gradient(colors: [color, color.opacity(0)]),
-                    startPoint: CGPoint(x: start.x, y: mid), endPoint: CGPoint(x: start.x, y: h))
-                ctx.stroke(path, with: shading, style: style)
-            } else {
-                ctx.stroke(path, with: .color(color), style: style)
-            }
-        }
-
-        let color = Palette.lane(row.colorIndex)
-        let c = CGPoint(x: GraphMetrics.x(row.nodeLane), y: mid)
-        if isHead {
-            let ring = Path(ellipseIn: CGRect(x: c.x - 5.5, y: c.y - 5.5, width: 11, height: 11))
-            ctx.erase(ring)
-            ctx.stroke(ring, with: .color(color), style: StrokeStyle(lineWidth: 2.5))
-        } else {
-            let dot = Path(ellipseIn: CGRect(x: c.x - 3.5, y: c.y - 3.5, width: 7, height: 7))
-            ctx.fill(dot, with: .color(color))
-            if row.isMerge {
-                let hole = Path(ellipseIn: CGRect(x: c.x - 1.5, y: c.y - 1.5, width: 3, height: 3))
-                ctx.erase(hole)
-            }
-        }
-    }
-}
-
-private extension GraphicsContext {
-    /// Punches a transparent hole so nodes stay hollow on the translucent window background.
-    func erase(_ path: Path) {
-        var c = self
-        c.blendMode = .destinationOut
-        c.fill(path, with: .color(.black))
     }
 }

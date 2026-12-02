@@ -38,6 +38,8 @@ extension CheckoutTarget {
 }
 
 enum RepoActionSheet: String, Identifiable {
+    /// The Open Repository dialog shown for ⌘T / the tab strip's + button.
+    case open
     case clone
     case create
     var id: String { rawValue }
@@ -131,6 +133,9 @@ final class RepositoryStore {
 
     var selectedCommit: Commit? {
         guard let id = selectedCommitID else { return nil }
+        if let idx = history.indexByID[id], commits.indices.contains(idx), commits[idx].id == id {
+            return commits[idx]
+        }
         return commits.first { $0.id == id }
     }
 

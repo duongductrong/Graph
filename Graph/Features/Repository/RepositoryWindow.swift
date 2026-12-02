@@ -16,11 +16,12 @@ struct WorkspaceWindow: View {
         .focusedSceneValue(\.workspaceStore, workspace)
         .onAppear {
             if workspace.tabs.isEmpty {
-                workspace.openNewTab()
+                workspace.presentOpenRepository()
             } else {
                 // Every restored tab gets its store now (cheap); only the visible one loads history.
                 workspace.hydrateStores()
             }
+            openLaunchArgument()
         }
         .onChange(of: activeState) { _, state in
             // Pick up changes made outside the app when the window becomes key again: reload the visible tab
@@ -39,6 +40,8 @@ struct WorkspaceWindow: View {
             let replacingID = workspace.activeTab?.isNewTab == true ? workspace.activeTabID : nil
 
             switch sheet {
+            case .open:
+                OpenRepositoryDialog(workspace: workspace)
             case .clone:
                 CloneRepositorySheet(defaultParentDirectory: defaultParent) { newURL in
                     workspace.openRepository(newURL, replacingTabID: replacingID)
@@ -51,6 +54,18 @@ struct WorkspaceWindow: View {
         }
     }
 
+    @MainActor private static var handledLaunchArgument = false
+
+    /// Supports `open -a Graph --env GRAPH_OPEN_REPO=/path/to/repo`.
+    private func openLaunchArgument() {
+        guard !Self.handledLaunchArgument else { return }
+        Self.handledLaunchArgument = true
+        var isDir: ObjCBool = false
+        guard let path = ProcessInfo.processInfo.environment["GRAPH_OPEN_REPO"],
+              FileManager.default.fileExists(atPath: path, isDirectory: &isDir), isDir.boolValue else { return }
+        workspace.openRepositoryReplacingNewTab(URL(fileURLWithPath: path))
+    }
+
     /// Repository tabs all render the same `RepositoryContentView`, so switching between them keeps the split view,
     /// toolbar and tab strip alive and only swaps the per-repository content. The other states carry the strip too.
     @ViewBuilder
@@ -60,8 +75,7 @@ struct WorkspaceWindow: View {
             case .newTab:
                 VStack(spacing: 0) {
                     WorkspaceTabBar(workspace: workspace)
-                    NewTabView(workspace: workspace, tabID: tab.id)
-                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    EmptyWorkspaceView(workspace: workspace)
                 }
                 .frame(minWidth: Sizing.repositoryLoading.width, minHeight: Sizing.repositoryLoading.height)
             case .repository(_, let store, let error):
@@ -82,7 +96,7 @@ struct WorkspaceWindow: View {
                 }
             }
         } else {
-            ProgressView()
+            EmptyWorkspaceView(workspace: workspace)
                 .frame(minWidth: Sizing.repositoryLoading.width, minHeight: Sizing.repositoryLoading.height)
         }
     }

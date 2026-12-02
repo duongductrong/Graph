@@ -65,12 +65,14 @@ final class RepositoryTab: Identifiable {
 @MainActor
 @Observable
 final class WorkspaceStore {
-    static let shared = WorkspaceStore()
+    static let shared = WorkspaceStore(recordsRecents: true)
 
     private let defaults: UserDefaults
     private let storageKey: String
     private let pinnedKey: String
     private let activeKey: String
+    /// Only the app's own workspace writes to the user's Recents; test instances must not.
+    private let recordsRecents: Bool
 
     private(set) var tabs: [RepositoryTab] = []
     var activeTabID: UUID?
@@ -83,8 +85,10 @@ final class WorkspaceStore {
     init(defaults: UserDefaults = .standard,
          storageKey: String = "workspace.openTabs",
          pinnedKey: String = "workspace.pinnedTabs",
-         activeKey: String = "workspace.activeTab") {
+         activeKey: String = "workspace.activeTab",
+         recordsRecents: Bool = false) {
         self.defaults = defaults
+        self.recordsRecents = recordsRecents
         self.storageKey = storageKey
         self.pinnedKey = pinnedKey
         self.activeKey = activeKey
@@ -126,7 +130,7 @@ final class WorkspaceStore {
                 tabs.removeAll { $0.id == replacingTabID }
             }
             activeTabID = existing.id
-            AppState.shared.noteOpened(standardized)
+            if recordsRecents { AppState.shared.noteOpened(standardized) }
             persist()
             ensureLoaded(for: existing, refreshIfLoaded: true)
             return
@@ -144,9 +148,20 @@ final class WorkspaceStore {
         }
 
         activeTabID = targetTab.id
-        AppState.shared.noteOpened(standardized)
+        if recordsRecents { AppState.shared.noteOpened(standardized) }
         persist()
         ensureLoaded(for: targetTab, refreshIfLoaded: false)
+    }
+
+    /// Opens `url`, filling the active tab when it is an empty New Tab instead of adding another tab beside it.
+    func openRepositoryReplacingNewTab(_ url: URL) {
+        let replacing = activeTab?.isNewTab == true ? activeTab?.id : nil
+        openRepository(url, replacingTabID: replacing)
+    }
+
+    /// Shows the Open Repository dialog; the repository chosen there opens in a new tab.
+    func presentOpenRepository() {
+        activeSheet = .open
     }
 
     /// Opens a New Tab picker, or keeps the current tab active if it is already a New Tab.

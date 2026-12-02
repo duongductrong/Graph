@@ -7,15 +7,8 @@ struct GraphApp: App {
     @State private var workspace = WorkspaceStore.shared
 
     var body: some Scene {
-        Window("Welcome to Graph", id: "welcome") {
-            WelcomeView()
-                .environment(appState)
-                .environment(workspace)
-        }
-        .windowStyle(.hiddenTitleBar)
-        .windowResizability(.contentSize)
-        .defaultPosition(.center)
-
+        // The first scene is the one opened at launch (and on a Dock click with no windows open): the tabbed
+        // workspace, which restores the previous session or starts on a New Tab picker.
         Window("Graph", id: "workspace") {
             WorkspaceWindow()
                 .environment(appState)
@@ -56,19 +49,31 @@ struct GraphCommands: Commands {
 
     var body: some Commands {
         CommandGroup(replacing: .newItem) {
-            Button("New Tab") {
-                WorkspaceStore.shared.openNewTab()
+            Button("New Tab…") {
+                WorkspaceStore.shared.presentOpenRepository()
                 openWindow(id: "workspace")
             }
             .keyboardShortcut("t")
 
             Button("Open Repository…") {
                 if let url = AppState.shared.chooseFolder() {
-                    WorkspaceStore.shared.openRepository(url)
+                    WorkspaceStore.shared.openRepositoryReplacingNewTab(url)
                     openWindow(id: "workspace")
                 }
             }
             .keyboardShortcut("o")
+
+            Button("Clone Repository…") {
+                WorkspaceStore.shared.activeSheet = .clone
+                openWindow(id: "workspace")
+            }
+            .keyboardShortcut("c", modifiers: [.command, .option])
+
+            Button("New Repository…") {
+                WorkspaceStore.shared.activeSheet = .create
+                openWindow(id: "workspace")
+            }
+            .keyboardShortcut("n", modifiers: [.command, .option])
 
             Divider()
 
@@ -82,11 +87,6 @@ struct GraphCommands: Commands {
                 }
             }
             .keyboardShortcut("w")
-
-            Divider()
-
-            Button("Welcome Window") { openWindow(id: "welcome") }
-                .keyboardShortcut("1", modifiers: [.command, .shift])
         }
         // No printing; frees ⇧⌘P (Page Setup) for Push.
         CommandGroup(replacing: .printItem) {}

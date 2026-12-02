@@ -24,18 +24,25 @@ enum Palette {
     // MARK: Lanes
 
     /// Commit-graph lane colours; a lane index wraps around the list.
-    static let lanes: [Color] = [
-        Color(red: 0.12, green: 0.53, blue: 0.95),   // blue
-        Color(red: 0.20, green: 0.80, blue: 0.30),   // green
-        Color(red: 0.96, green: 0.60, blue: 0.10),   // orange
-        Color(red: 0.70, green: 0.25, blue: 0.90),   // purple
-        Color(red: 0.95, green: 0.25, blue: 0.55),   // pink
-        Color(red: 0.10, green: 0.75, blue: 0.80),   // teal
-        Color(red: 0.95, green: 0.80, blue: 0.15),   // yellow
-        Color(red: 0.90, green: 0.30, blue: 0.25),   // red
+    private static let laneComponents: [(r: CGFloat, g: CGFloat, b: CGFloat)] = [
+        (0.12, 0.53, 0.95),   // blue
+        (0.20, 0.80, 0.30),   // green
+        (0.96, 0.60, 0.10),   // orange
+        (0.70, 0.25, 0.90),   // purple
+        (0.95, 0.25, 0.55),   // pink
+        (0.10, 0.75, 0.80),   // teal
+        (0.95, 0.80, 0.15),   // yellow
+        (0.90, 0.30, 0.25),   // red
     ]
 
+    static let lanes: [Color] = laneComponents.map { Color(red: $0.r, green: $0.g, blue: $0.b) }
+
+    static let laneNSColors: [NSColor] = laneComponents.map {
+        NSColor(srgbRed: $0.r, green: $0.g, blue: $0.b, alpha: 1)
+    }
+
     static func lane(_ i: Int) -> Color { lanes[((i % lanes.count) + lanes.count) % lanes.count] }
+    static func laneNSColor(_ i: Int) -> NSColor { laneNSColors[((i % laneNSColors.count) + laneNSColors.count) % laneNSColors.count] }
 
     // MARK: Change colours
 
