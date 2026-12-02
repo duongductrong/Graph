@@ -46,6 +46,7 @@ struct RepositoryContentView: View {
             detail
                 .frame(minWidth: Sizing.repositoryMin.width, minHeight: Sizing.repositoryMin.height)
         }
+        .onGeometryChange(for: WindowTier.self) { WindowTier(width: $0.size.width) } action: { store.windowTier = $0 }
         .navigationTitle(store.name)
         .navigationSubtitle(subtitle)
         .toolbar { RepositoryToolbar(store: store) }

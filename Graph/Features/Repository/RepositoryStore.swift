@@ -103,6 +103,24 @@ final class RepositoryStore {
 
     // MARK: - Shortcut & layout coordination
 
+    /// Coarse window width class, fed by the view. Only changes when a threshold is crossed,
+    /// so observers (toolbar) are not invalidated on every resize frame.
+    var windowTier: WindowTier = .regular {
+        didSet { applyTier(from: oldValue, to: windowTier) }
+    }
+    var isCompactWindow: Bool { windowTier != .regular }
+
+    /// Collapse side panels once, when the window crosses below a threshold. The user can still reopen them.
+    private func applyTier(from old: WindowTier, to new: WindowTier) {
+        guard new < old else { return }
+        if new <= .narrow, columnVisibility != .detailOnly {
+            withAnimation { columnVisibility = .detailOnly }
+        }
+        if new <= .medium, showCommitInspector {
+            withAnimation { showCommitInspector = false }
+        }
+    }
+
     func toggleLeftSidebar() {
         withAnimation {
             columnVisibility = columnVisibility == .detailOnly ? .all : .detailOnly
@@ -372,4 +390,16 @@ final class RepositoryStore {
     func info(_ message: String) {
         toast = Toast(kind: .info, message: message)
     }
+}
+
+/// Window width classes; thresholds live in `Sizing`.
+enum WindowTier: Int, Comparable {
+    case narrow, medium, compact, regular
+    init(width: CGFloat) {
+        if width < Sizing.collapseSidebarBelow { self = .narrow }
+        else if width < Sizing.collapseInspectorBelow { self = .medium }
+        else if width < Sizing.compactToolbarBelow { self = .compact }
+        else { self = .regular }
+    }
+    static func < (a: WindowTier, b: WindowTier) -> Bool { a.rawValue < b.rawValue }
 }

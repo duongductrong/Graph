@@ -53,6 +53,11 @@ enum Sizing {
     static let changesListWidth = (min: CGFloat(280), ideal: CGFloat(330), max: CGFloat(480))
     static let changesDetailMinWidth: CGFloat = 300
 
+    // Responsive thresholds (window width)
+    static let compactToolbarBelow: CGFloat = 1100
+    static let collapseInspectorBelow: CGFloat = 1000
+    static let collapseSidebarBelow: CGFloat = 900
+
     // Floating
     static let toastMaxWidth: CGFloat = 520
     static let refBadgeMaxWidth: CGFloat = 170

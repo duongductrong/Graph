@@ -53,29 +53,39 @@ struct RepositoryToolbar: ToolbarContent {
         }
 
         ToolbarItemGroup(placement: .primaryAction) {
-            Menu {
-                Button("Stash Changes") {
-                    Task { await store.stashChanges() }
+            if store.isCompactWindow {
+                Menu {
+                    stashItems
+                    Divider()
+                    Button { store.showNewBranchPopover = true } label: { Label("New Branch…", systemImage: "arrow.branch") }
+                    Button { Task { await store.reload() } } label: { Label("Refresh", systemImage: "arrow.clockwise") }
+                } label: {
+                    Label("More", systemImage: "ellipsis.circle")
                 }
-                .disabled(store.status.isClean)
-                Button("Pop Latest Stash") {
-                    Task { await store.popLatestStash() }
-                }
-                .disabled(store.stashes.isEmpty)
-            } label: {
-                Label("Stash", systemImage: "tray.and.arrow.down")
-            }
-            .help("Stash (⇧⌘S / ⌥⇧⌘S)")
-
-            Button { store.showNewBranchPopover = true } label: { Label("New Branch", systemImage: "arrow.branch") }
-                .help("Create a branch from HEAD (⌘N)")
+                .help("Stash, new branch, refresh")
                 .popover(isPresented: $store.showNewBranchPopover, arrowEdge: .bottom) { newBranchPopover }
+            } else {
+                Menu { stashItems } label: { Label("Stash", systemImage: "tray.and.arrow.down") }
+                    .help("Stash (⇧⌘S / ⌥⇧⌘S)")
 
-            Button {
-                Task { await store.reload() }
-            } label: { Label("Refresh", systemImage: "arrow.clockwise") }
-            .help("Reload repository (⌘R)")
+                Button { store.showNewBranchPopover = true } label: { Label("New Branch", systemImage: "arrow.branch") }
+                    .help("Create a branch from HEAD (⌘N)")
+                    .popover(isPresented: $store.showNewBranchPopover, arrowEdge: .bottom) { newBranchPopover }
+
+                Button {
+                    Task { await store.reload() }
+                } label: { Label("Refresh", systemImage: "arrow.clockwise") }
+                .help("Reload repository (⌘R)")
+            }
         }
+    }
+
+    @ViewBuilder
+    private var stashItems: some View {
+        Button("Stash Changes") { Task { await store.stashChanges() } }
+            .disabled(store.status.isClean)
+        Button("Pop Latest Stash") { Task { await store.popLatestStash() } }
+            .disabled(store.stashes.isEmpty)
     }
 
     /// Icon plus the ahead/behind count, so remote state is visible without opening anything.

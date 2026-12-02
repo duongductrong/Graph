@@ -19,7 +19,7 @@ enum GraphMetrics {
 }
 
 /// Everything a row needs, computed once per history reload (no per-row formatting or filtering at scroll time).
-struct CommitRowModel: Identifiable {
+struct CommitRowModel: Identifiable, Equatable {
     var id: String { commit.id }
     let commit: Commit
     let layout: GraphRow
@@ -29,9 +29,21 @@ struct CommitRowModel: Identifiable {
     let searchKey: String
 
     var laneColor: Color { Palette.lane(layout.colorIndex) }
+
+    /// `searchKey` is derived from `commit`, so it is left out of the comparison.
+    static func == (a: CommitRowModel, b: CommitRowModel) -> Bool {
+        a.commit == b.commit && a.layout == b.layout && a.isHead == b.isHead
+            && a.dateText == b.dateText && a.badges == b.badges
+    }
 }
 
-private struct ColumnLayout {
+/// Coarse list width, so column visibility changes at thresholds instead of every resize frame.
+private enum ListTier {
+    case narrow, medium, wide
+    init(width: CGFloat) { self = width > 700 ? .wide : width > 520 ? .medium : .narrow }
+}
+
+private struct ColumnLayout: Equatable {
     var showGraph: Bool
     var graphWidth: CGFloat
     var showDate: Bool
@@ -78,6 +90,10 @@ struct CommitGraphView: View {
     @State private var detachTarget: Commit?
     @State private var showDetachConfirm = false
 
+    /// Width tiers, updated only when a threshold is crossed (never per resize frame).
+    @State private var listTier = ListTier.wide
+    @State private var headerTier = 0
+
     @FocusState private var listFocused: Bool
     @FocusState private var searchFocused: Bool
 
@@ -101,14 +117,13 @@ struct CommitGraphView: View {
     var body: some View {
         VStack(spacing: 0) {
             headerBar
-            GeometryReader { geo in
-                let cols = columns(width: geo.size.width)
-                VStack(spacing: 0) {
-                    columnHeader(cols)
-                    Divider()
-                    content(cols)
-                }
+            let cols = columns()
+            VStack(spacing: 0) {
+                columnHeader(cols)
+                Divider()
+                content(cols)
             }
+            .onGeometryChange(for: ListTier.self) { ListTier(width: $0.size.width) } action: { listTier = $0 }
         }
         .background(Palette.surface)
         .inspector(isPresented: inspectorBinding) {
@@ -170,50 +185,65 @@ struct CommitGraphView: View {
 
     private var headerBar: some View {
         GlassGroup(spacing: 10) {
-            HStack(spacing: 14) {
-                HStack(spacing: 6) {
-                    Image(systemName: "arrow.triangle.branch").foregroundStyle(.secondary)
-                    Text("Branches:").foregroundStyle(.secondary)
-                    Picker("Branches", selection: $store.branchFilter) {
-                        Text("Show All").tag(String?.none)
-                        Divider()
-                        ForEach(store.localBranches) { b in
-                            Text(b.name).tag(Optional(b.name))
-                        }
-                    }
-                    .pickerStyle(.menu)
-                    .labelsHidden()
-                    .fixedSize()
-                }
-                .appFont(.row)
-
-                Toggle("Show Remote Branches", isOn: $store.showRemoteBranches)
-                    .toggleStyle(.switch)
-                    .controlSize(.small)
-                    .appFont(.row)
-                    .disabled(store.branchFilter != nil)
-
-                Spacer(minLength: 8)
-
-                if store.isLoading && rows.isEmpty {
-                    ProgressView().controlSize(.small)
-                } else {
-                    Text(countLabel).appFont(.detail).foregroundStyle(.tertiary)
-                }
-
-                searchField
-            }
-            .padding(.horizontal, 14).padding(.vertical, 8)
-            .glassCard(cornerRadius: Radius.panel)
-            .padding(.horizontal, 10).padding(.vertical, 8)
+            headerRow(showLabel: headerTier == 0, showCount: headerTier <= 1,
+                      searchWidth: [250, 200, 160, nil][min(headerTier, 3)], compactToggle: headerTier >= 3)
+                .padding(.horizontal, 10).padding(.vertical, 8)
         }
+        // Tier changes only when a threshold is crossed, so resizing does not re-run this per frame.
+        .onGeometryChange(for: Int.self) { Self.headerTier(for: $0.size.width) } action: { headerTier = $0 }
+        .fixedSize(horizontal: false, vertical: true)
+    }
+
+    private static func headerTier(for width: CGFloat) -> Int {
+        width >= 860 ? 0 : width >= 680 ? 1 : width >= 560 ? 2 : 3
+    }
+
+    private func headerRow(showLabel: Bool, showCount: Bool, searchWidth: CGFloat?, compactToggle: Bool) -> some View {
+        HStack(spacing: 14) {
+            HStack(spacing: 6) {
+                Image(systemName: "arrow.triangle.branch").foregroundStyle(.secondary)
+                if showLabel { Text("Branches:").foregroundStyle(.secondary) }
+                Picker("Branches", selection: $store.branchFilter) {
+                    Text("Show All").tag(String?.none)
+                    Divider()
+                    ForEach(store.localBranches) { b in
+                        Text(b.name).tag(Optional(b.name))
+                    }
+                }
+                .pickerStyle(.menu)
+                .labelsHidden()
+                .fixedSize()
+            }
+            .appFont(.row)
+
+            Toggle(compactToggle ? "" : (showLabel ? "Show Remote Branches" : "Remotes"), isOn: $store.showRemoteBranches)
+                .help("Show Remote Branches")
+                .toggleStyle(.switch)
+                .controlSize(.small)
+                .appFont(.row)
+                .lineLimit(1)
+                .fixedSize()
+                .disabled(store.branchFilter != nil)
+
+            Spacer(minLength: 8)
+
+            if store.isLoading && rows.isEmpty {
+                ProgressView().controlSize(.small)
+            } else if showCount {
+                Text(countLabel).appFont(.detail).foregroundStyle(.tertiary).lineLimit(1).fixedSize()
+            }
+
+            searchField(width: searchWidth)
+        }
+        .padding(.horizontal, 14).padding(.vertical, 8)
+        .glassCard(cornerRadius: Radius.panel)
     }
 
     private var countLabel: String {
         isSearching ? "\(displayed.count) of \(rows.count)" : "\(rows.count) commits"
     }
 
-    private var searchField: some View {
+    private func searchField(width: CGFloat?) -> some View {
         HStack(spacing: 6) {
             Image(systemName: "magnifyingglass").foregroundStyle(.secondary).appFont(.control)
             TextField("Search message, author, SHA", text: $store.searchText)
@@ -237,18 +267,19 @@ struct CommitGraphView: View {
             }
         }
         .padding(.horizontal, 10).padding(.vertical, 5)
-        .frame(width: 250)
+        .frame(width: width)
+        .frame(minWidth: width == nil ? 120 : nil)
         .glassCapsule()
         .help("Search commits (⌘F)")
     }
 
     // MARK: Columns
 
-    private func columns(width: CGFloat) -> ColumnLayout {
+    private func columns() -> ColumnLayout {
         ColumnLayout(showGraph: !isSearching,
                      graphWidth: GraphMetrics.graphWidth(lanes: maxLanes),
-                     showDate: width > 520,
-                     showAuthor: width > 700)
+                     showDate: listTier != .narrow,
+                     showAuthor: listTier == .wide)
     }
 
     private func columnHeader(_ cols: ColumnLayout) -> some View {
@@ -298,6 +329,7 @@ struct CommitGraphView: View {
                         }
                         ForEach(list) { row in
                             CommitRowView(row: row, isSelected: store.selectedCommitID == row.id, cols: cols)
+                                .equatable()
                                 .contentShape(Rectangle())
                                 .gesture(TapGesture(count: 2).onEnded { select(row.id) })
                                 .simultaneousGesture(TapGesture().onEnded { select(row.id) })
@@ -490,13 +522,17 @@ struct CommitGraphView: View {
 
 // MARK: - Rows
 
-private struct CommitRowView: View {
+private struct CommitRowView: View, Equatable {
     let row: CommitRowModel
     let isSelected: Bool
     let cols: ColumnLayout
 
     @State private var hovering = false
     private let maxBadges = 3
+
+    static func == (a: CommitRowView, b: CommitRowView) -> Bool {
+        a.row == b.row && a.isSelected == b.isSelected && a.cols == b.cols
+    }
 
     var body: some View {
         HStack(spacing: 0) {
