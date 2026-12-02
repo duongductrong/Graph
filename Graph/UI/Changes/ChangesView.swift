@@ -56,11 +56,16 @@ struct ChangesView: View {
         Group {
             if store.status.staged.isEmpty && store.status.unstaged.isEmpty && store.status.operation == nil {
                 ContentUnavailableView {
-                    Label("Working Tree Clean", systemImage: "checkmark.seal")
-                        .symbolRenderingMode(.hierarchical)
-                        .foregroundStyle(GraphPalette.addition)
+                    Label("Working Tree Clean", systemImage: "checkmark.circle")
                 } description: {
-                    Text("There are no changes to commit on \(store.status.branch ?? "this checkout").")
+                    if let branch = store.status.branch {
+                        Text("No uncommitted changes on \(Text(branch).monospaced()).")
+                    } else {
+                        Text("No uncommitted changes in this checkout.")
+                    }
+                } actions: {
+                    Button("View History") { store.sidebarSelection = .history }
+                        .glassButtonStyle()
                 }
             } else {
                 HSplitView {
