@@ -122,14 +122,16 @@ struct CommitGraphView: View {
     var body: some View {
         VStack(spacing: 0) {
             headerBar
+            Divider()
             let cols = columns()
             VStack(spacing: 0) {
                 columnHeader(cols)
                 Divider()
                 content(cols)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
         }
-        .frame(minWidth: 0, maxWidth: .infinity, maxHeight: .infinity)
+        .frame(minWidth: 0, maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         .onGeometryChange(for: WidthTiers.self) {
             WidthTiers(list: ListTier(width: $0.size.width), header: Self.headerTier(for: $0.size.width))
         } action: { tiers in
@@ -198,14 +200,15 @@ struct CommitGraphView: View {
     // MARK: Header bar
 
     private var headerBar: some View {
-        GlassGroup(spacing: 10) {
-            headerRow(showLabel: headerTier == 0, showCount: headerTier <= 1,
-                      searchWidth: [250, 200, 160, nil][min(headerTier, 3)], compactToggle: headerTier >= 3)
-                .padding(.horizontal, 10).padding(.vertical, 8)
-        }
-        .fixedSize(horizontal: false, vertical: true)
-        .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
-        .clipped()
+        headerRow(showLabel: headerTier == 0, showCount: headerTier <= 1,
+                  searchWidth: [250, 200, 160, nil][min(headerTier, 3)], compactToggle: headerTier >= 3)
+            .padding(.leading, Spacing.xl)
+            .padding(.trailing, Spacing.xxl)
+            .padding(.vertical, Spacing.s)
+            .background(Palette.surface)
+            .fixedSize(horizontal: false, vertical: true)
+            .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
+            .clipped()
     }
 
     private static func headerTier(for width: CGFloat) -> Int {
@@ -213,44 +216,78 @@ struct CommitGraphView: View {
     }
 
     private func headerRow(showLabel: Bool, showCount: Bool, searchWidth: CGFloat?, compactToggle: Bool) -> some View {
-        HStack(spacing: 14) {
-            HStack(spacing: 6) {
-                Image(systemName: "arrow.triangle.branch").foregroundStyle(.secondary)
-                if showLabel { Text("Branches:").foregroundStyle(.secondary) }
-                Picker("Branches", selection: $store.branchFilter) {
-                    Text("Show All").tag(String?.none)
-                    Divider()
-                    ForEach(store.localBranches) { b in
-                        Text(b.name).tag(Optional(b.name))
-                    }
-                }
-                .pickerStyle(.menu)
-                .labelsHidden()
-                .fixedSize()
-            }
-            .appFont(.row)
+        HStack(spacing: Spacing.m) {
+            branchFilterMenu
 
-            Toggle(compactToggle ? "" : (showLabel ? "Show Remote Branches" : "Remotes"), isOn: $store.showRemoteBranches)
-                .help("Show Remote Branches")
-                .toggleStyle(.switch)
-                .controlSize(.small)
-                .appFont(.row)
-                .lineLimit(1)
-                .fixedSize()
-                .disabled(store.branchFilter != nil)
+            RemoteBranchesButton(
+                isOn: $store.showRemoteBranches,
+                disabled: store.branchFilter != nil,
+                showLabel: showLabel,
+                compact: compactToggle
+            )
 
-            Spacer(minLength: 8)
+            Spacer(minLength: Spacing.m)
 
             if store.isLoading && rows.isEmpty {
                 ProgressView().controlSize(.small)
             } else if showCount {
-                Text(countLabel).appFont(.detail).foregroundStyle(.tertiary).lineLimit(1).fixedSize()
+                Text(countLabel)
+                    .appFont(.caption)
+                    .monospacedDigit()
+                    .foregroundStyle(.tertiary)
+                    .lineLimit(1)
+                    .fixedSize()
             }
 
             searchField(width: searchWidth)
         }
-        .padding(.horizontal, 14).padding(.vertical, 8)
-        .glassCard(cornerRadius: Radius.panel)
+    }
+
+    private var branchFilterMenu: some View {
+        let isFiltered = store.branchFilter != nil
+        return Menu {
+            Button {
+                store.branchFilter = nil
+            } label: {
+                if store.branchFilter == nil { Label("All Branches", systemImage: "checkmark") }
+                else { Text("All Branches") }
+            }
+            if !store.localBranches.isEmpty {
+                Divider()
+                ForEach(store.localBranches) { b in
+                    Button {
+                        store.branchFilter = b.name
+                    } label: {
+                        if store.branchFilter == b.name { Label(b.name, systemImage: "checkmark") }
+                        else { Text(b.name) }
+                    }
+                }
+            }
+        } label: {
+            HStack(spacing: Spacing.s) {
+                Image(systemName: "arrow.triangle.branch")
+                    .appFont(.caption)
+                    .foregroundStyle(isFiltered ? Palette.accent : .secondary)
+                Text(store.branchFilter ?? "All Branches")
+                    .appFont(.control, isFiltered ? .semibold : .medium)
+                    .foregroundStyle(.primary)
+                    .lineLimit(1)
+                    .fixedSize()
+                Image(systemName: "chevron.up.chevron.down")
+                    .appFont(.nano, .semibold)
+                    .foregroundStyle(.tertiary)
+            }
+            .padding(.horizontal, Spacing.m)
+            .padding(.vertical, Spacing.xs + 1)
+            .background(isFiltered ? Palette.accent.opacity(0.14) : Color.primary.opacity(0.06), in: Capsule())
+            .overlay(Capsule().strokeBorder(isFiltered ? Palette.accent.opacity(0.32) : Color.primary.opacity(0.10), lineWidth: 0.5))
+            .contentShape(Capsule())
+        }
+        .menuStyle(.button)
+        .buttonStyle(.plain)
+        .menuIndicator(.hidden)
+        .fixedSize()
+        .help("Filter by branch")
     }
 
     private var countLabel: String {
@@ -258,11 +295,11 @@ struct CommitGraphView: View {
     }
 
     private func searchField(width: CGFloat?) -> some View {
-        HStack(spacing: 6) {
-            Image(systemName: "magnifyingglass").foregroundStyle(.secondary).appFont(.control)
+        HStack(spacing: Spacing.s) {
+            Image(systemName: "magnifyingglass").foregroundStyle(.secondary).appFont(.caption)
             TextField("Search message, author, SHA", text: $store.searchText)
                 .textFieldStyle(.plain)
-                .appFont(.row)
+                .appFont(.control)
                 .focused($searchFocused)
                 .onKeyPress(.escape) {
                     if !store.searchText.isEmpty {
@@ -280,7 +317,7 @@ struct CommitGraphView: View {
                 .buttonStyle(.plain)
             }
         }
-        .padding(.horizontal, 10).padding(.vertical, 5)
+        .padding(.horizontal, Spacing.l).padding(.vertical, 5)
         .frame(width: width)
         .frame(minWidth: width == nil ? 120 : nil)
         .glassCapsule()
@@ -533,6 +570,51 @@ struct CommitGraphView: View {
     private func copy(_ string: String) {
         NSPasteboard.general.clearContents()
         NSPasteboard.general.setString(string, forType: .string)
+    }
+}
+
+private struct RemoteBranchesButton: View {
+    @Binding var isOn: Bool
+    let disabled: Bool
+    let showLabel: Bool
+    let compact: Bool
+
+    @State private var hovering = false
+
+    private var active: Bool { isOn && !disabled }
+
+    var body: some View {
+        Button { isOn.toggle() } label: {
+            HStack(spacing: Spacing.xs) {
+                Image(systemName: "cloud").appFont(.caption)
+                if !compact {
+                    Text(showLabel ? "Remote Branches" : "Remotes")
+                        .appFont(.control, .medium)
+                        .lineLimit(1)
+                }
+            }
+            .foregroundStyle(active ? Color.primary : Color.secondary.opacity(0.7))
+            .padding(.horizontal, Spacing.m)
+            .padding(.vertical, Spacing.xs + 1)
+            .background(
+                active
+                    ? Color.primary.opacity(hovering ? 0.12 : 0.08)
+                    : (hovering ? Color.primary.opacity(0.05) : .clear),
+                in: Capsule()
+            )
+            .overlay(Capsule().strokeBorder(Color.primary.opacity(active ? 0.14 : 0.09), lineWidth: 0.5))
+            .contentShape(Capsule())
+        }
+        .buttonStyle(.plain)
+        .fixedSize()
+        .onHover { hovering = $0 }
+        .disabled(disabled)
+        .opacity(disabled ? 0.4 : 1)
+        .help(disabled
+              ? "Remote branches are hidden while filtering a local branch"
+              : (isOn ? "Hide Remote Branches" : "Show Remote Branches"))
+        .accessibilityLabel("Show Remote Branches")
+        .accessibilityValue(isOn ? "On" : "Off")
     }
 }
 
