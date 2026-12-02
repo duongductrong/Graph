@@ -106,7 +106,7 @@ enum DiffLoader {
         return false
     }
 
-    static func load(repo: GitRepository, a: DiffSide, b: DiffSide, ignoreWhitespace: Bool) async -> DiffLoadResult {
+    static func load(repo: GitRepository, a: DiffSide, b: DiffSide, ignoreWhitespace: Bool, highlight: Bool = false) async -> DiffLoadResult {
         do {
             async let ca = contents(a, repo: repo)
             async let cb = contents(b, repo: repo)
@@ -129,8 +129,16 @@ enum DiffLoader {
                 ops = LineDiff.diffLines(old, new, ignoreWhitespace: ignoreWhitespace)
             }
             try Task.checkCancellation()
+            var oldSyntax: [[SyntaxSpan]]?, newSyntax: [[SyntaxSpan]]?
+            if highlight, let language = SyntaxLanguage.detect(path: b.path) ?? SyntaxLanguage.detect(path: a.path) {
+                async let o = Self.spans(oldLines, language)
+                async let n = Self.spans(newLines, language)
+                (oldSyntax, newSyntax) = await (o, n)
+                try Task.checkCancellation()
+            }
             let doc = DiffDocument.build(old: oldLines, new: newLines, ops: ops,
-                                         wordDiff: oldLines.count + newLines.count <= largeFileLineLimit * 2)
+                                         wordDiff: oldLines.count + newLines.count <= largeFileLineLimit * 2,
+                                         oldSyntax: oldSyntax, newSyntax: newSyntax)
             return .document(doc, a: DiffSideInfo(exists: oldText != nil, lineCount: oldLines.count),
                              b: DiffSideInfo(exists: newText != nil, lineCount: newLines.count))
         } catch is CancellationError {
@@ -138,6 +146,13 @@ enum DiffLoader {
         } catch {
             return .failed(error.localizedDescription)
         }
+    }
+
+    /// Highlights off the caller's executor so both sides run in parallel.
+    private static func spans(_ lines: [String], _ language: SyntaxLanguage) async -> [[SyntaxSpan]]? {
+        await Task.detached(priority: .userInitiated) {
+            TreeSitterHighlighter.shared.highlight(lines: lines, language: language)
+        }.value
     }
 
     /// Pairs git's hunks for a working-copy file with the document's change blocks.

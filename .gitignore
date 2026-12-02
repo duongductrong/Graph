@@ -5,3 +5,6 @@ DerivedData/
 *.xcuserstate
 xcuserdata/
 .build/
+.swiftpm/
+**/xcshareddata/swiftpm/configuration/
+.claude/settings.local.json

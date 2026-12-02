@@ -69,6 +69,7 @@ struct DiffMetrics {
 struct DiffBody: View {
     @Bindable var model: DiffViewModel
     var embedded: Bool
+    @AppStorage(SyntaxSettings.enabledKey) private var syntaxEnabled = true
 
     var body: some View {
         VStack(spacing: 0) {
@@ -81,6 +82,7 @@ struct DiffBody: View {
         }
         .background(Palette.surface)
         .task { model.start() }
+        .onChange(of: syntaxEnabled) { _, _ in model.reload(keepPosition: true) }
     }
 
     @ViewBuilder
@@ -287,16 +289,42 @@ struct CollapsedLinesRow: View {
 
 enum DiffPaneSide { case a, b }
 
-/// Attributed code text with word-level emphasis.
+/// Attributed code text: syntax colours (foreground) combined with word-level emphasis (background).
 private func codeText(_ cell: DiffCell, emphasisColor: Color) -> Text {
-    guard let segs = cell.emphasis, segs.contains(where: \.emphasized) else { return Text(verbatim: cell.text) }
-    var s = AttributedString()
-    for seg in segs {
-        var part = AttributedString(seg.text)
-        if seg.emphasized { part.backgroundColor = emphasisColor }
-        s += part
+    let segs = cell.emphasis.flatMap { $0.contains(where: \.emphasized) ? $0 : nil }
+    let spans = cell.syntax.flatMap { $0.isEmpty ? nil : $0 }
+    guard segs != nil || spans != nil else { return Text(verbatim: cell.text) }
+
+    let u = Array(cell.text.utf16)
+    // Cut points: every span / segment boundary (UTF-16 offsets).
+    var cuts: Set<Int> = [0, u.count]
+    for sp in spans ?? [] { cuts.insert(min(sp.start, u.count)); cuts.insert(min(sp.end, u.count)) }
+    var emphRanges: [Range<Int>] = []
+    if let segs {
+        var pos = 0
+        for seg in segs {
+            let n = seg.text.utf16.count
+            if seg.emphasized { emphRanges.append(pos..<min(pos + n, u.count)) }
+            pos += n
+            cuts.insert(min(pos, u.count))
+        }
     }
-    return Text(s)
+    let sorted = cuts.sorted()
+    var spanIdx = 0, emphIdx = 0
+    var out = AttributedString()
+    for i in 0..<(sorted.count - 1) {
+        let lo = sorted[i], hi = sorted[i + 1]
+        guard lo < hi else { continue }
+        var part = AttributedString(String(decoding: u[lo..<hi], as: UTF16.self))
+        while let sp = spans, spanIdx < sp.count, sp[spanIdx].end <= lo { spanIdx += 1 }
+        if let sp = spans, spanIdx < sp.count, sp[spanIdx].start <= lo, let color = Palette.syntax(sp[spanIdx].token) {
+            part.foregroundColor = color
+        }
+        while emphIdx < emphRanges.count, emphRanges[emphIdx].upperBound <= lo { emphIdx += 1 }
+        if emphIdx < emphRanges.count, emphRanges[emphIdx].lowerBound <= lo { part.backgroundColor = emphasisColor }
+        out += part
+    }
+    return Text(out)
 }
 
 /// Code text that is clipped and horizontally offset (no wrap) or wrapping.

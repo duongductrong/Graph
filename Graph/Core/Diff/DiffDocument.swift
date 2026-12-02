@@ -8,6 +8,8 @@ struct DiffCell: Hashable, Sendable {
     let number: Int          // 1-based line number
     let text: String
     var emphasis: [DiffSegment]? = nil
+    /// Syntax highlighting runs (UTF-16 offsets into `text`); `nil` when highlighting is off or unsupported.
+    var syntax: [SyntaxSpan]? = nil
 }
 
 struct DiffRow: Identifiable, Hashable, Sendable {
@@ -95,7 +97,8 @@ struct DiffDocument: Sendable {
     var isIdentical: Bool { blocks.isEmpty }
 
     static func build(old: [String], new: [String], ops: [DiffOp],
-                      context: Int = 3, minimumCollapse: Int = 4, wordDiff: Bool = true) -> DiffDocument {
+                      context: Int = 3, minimumCollapse: Int = 4, wordDiff: Bool = true,
+                      oldSyntax: [[SyntaxSpan]]? = nil, newSyntax: [[SyntaxSpan]]? = nil) -> DiffDocument {
         var sRows: [DiffRow] = [], uRows: [DiffRow] = [], blocks: [DiffBlock] = []
         sRows.reserveCapacity(max(old.count, new.count))
         uRows.reserveCapacity(old.count + new.count)
@@ -111,8 +114,8 @@ struct DiffDocument: Sendable {
             let n = max(dels.count, ins.count)
             var lefts: [DiffCell] = [], rights: [DiffCell] = []
             for r in 0..<n {
-                var l: DiffCell? = r < dels.count ? DiffCell(number: dels[r] + 1, text: old[dels[r]]) : nil
-                var rr: DiffCell? = r < ins.count ? DiffCell(number: ins[r] + 1, text: new[ins[r]]) : nil
+                var l: DiffCell? = r < dels.count ? DiffCell(number: dels[r] + 1, text: old[dels[r]], syntax: oldSyntax?[dels[r]]) : nil
+                var rr: DiffCell? = r < ins.count ? DiffCell(number: ins[r] + 1, text: new[ins[r]], syntax: newSyntax?[ins[r]]) : nil
                 if wordDiff, let a = l, let b = rr, let w = WordDiff.compare(a.text, b.text) {
                     l?.emphasis = w.old; rr?.emphasis = w.new
                 }
@@ -137,7 +140,7 @@ struct DiffDocument: Sendable {
             switch op {
             case .equal(let o, let n):
                 flush()
-                let l = DiffCell(number: o + 1, text: old[o]), r = DiffCell(number: n + 1, text: new[n])
+                let l = DiffCell(number: o + 1, text: old[o], syntax: oldSyntax?[o]), r = DiffCell(number: n + 1, text: new[n], syntax: newSyntax?[n])
                 sRows.append(DiffRow(id: sRows.count, kind: .unchanged, left: l, right: r, block: nil, indexInBlock: 0))
                 uRows.append(DiffRow(id: uRows.count, kind: .unchanged, left: l, right: r, block: nil, indexInBlock: 0))
             case .delete(let o): dels.append(o)

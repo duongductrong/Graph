@@ -4,10 +4,29 @@ import SwiftUI
 struct SettingsView: View {
     var body: some View {
         TabView {
+            DiffSettingsView()
+                .tabItem { Label("Diff", systemImage: "plusminus") }
             AISettingsView()
                 .tabItem { Label("AI", systemImage: "sparkles") }
         }
         .frame(width: 560)
+    }
+}
+
+// MARK: - Diff tab
+
+struct DiffSettingsView: View {
+    @AppStorage(SyntaxSettings.enabledKey) private var syntaxEnabled = true
+
+    var body: some View {
+        Form {
+            Section {
+                Toggle("Syntax highlighting", isOn: $syntaxEnabled)
+                Text("Colours keywords, strings, comments and types in diffs. Swift, Python, TypeScript/TSX and JavaScript/JSX are supported; other files stay plain, and very large files are skipped.")
+                    .appFont(.micro).foregroundStyle(.secondary)
+            } header: { Text("Code") }
+        }
+        .formStyle(.grouped)
     }
 }
 

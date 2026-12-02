@@ -61,6 +61,7 @@ System text styles map onto it: `caption`/`caption2` â†’ micro, `subheadline` â†
 | Lanes | `lanes`, `lane(i)` (wraps) |
 | Change | `addition`, `deletion`, `modification`, `conflict`, `accent` |
 | Change tints | `additionBG`, `deletionBG`, `modificationBG`, `conflictBG`, `conflictBGStrong` (adaptive: restrained in dark) |
+| Syntax | `syntax(_ token:)` (adaptive; `nil` for operators and punctuation = default text colour) |
 | Status | `info`, `positive`, `warning`, `critical` |
 | Other | `onFill` (text on a solid fill), `surface` (clear), `color(for: FileStatusCode)` |
 

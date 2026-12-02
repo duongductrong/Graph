@@ -12,12 +12,33 @@ settings:
     DEVELOPMENT_TEAM: ""
     CODE_SIGN_STYLE: Automatic
     CODE_SIGN_IDENTITY: "-"
+packages:
+  SwiftTreeSitter:
+    url: https://github.com/tree-sitter/swift-tree-sitter
+    from: 0.9.0
+  TreeSitterSwift:
+    url: https://github.com/alex-pinkus/tree-sitter-swift
+    # `main` omits the generated parser.c; the `-with-generated-files` tags carry it.
+    exactVersion: 0.7.4-with-generated-files
+  TreeSitterPython:
+    path: Vendor/TreeSitterPython
+  TreeSitterTypeScript:
+    url: https://github.com/tree-sitter/tree-sitter-typescript
+    from: 0.23.2
+  TreeSitterJavaScript:
+    path: Vendor/TreeSitterJavaScript
 targets:
   Graph:
     type: application
     platform: macOS
     sources:
       - Graph
+    dependencies:
+      - package: SwiftTreeSitter
+      - package: TreeSitterSwift
+      - package: TreeSitterPython
+      - package: TreeSitterTypeScript
+      - package: TreeSitterJavaScript
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.trongduong.graph

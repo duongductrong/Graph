@@ -153,6 +153,7 @@ final class DiffViewModel {
         generation += 1
         let gen = generation
         let repo = repo, source = source, ws = ignoreWhitespace, editing = hunkEditing
+        let highlight = SyntaxSettings.isEnabled
         let needsResolve = !sidesResolved
         var a = sideA, b = sideB
         isLoading = true
@@ -162,7 +163,7 @@ final class DiffViewModel {
                 guard gen == generation else { return }
                 sideA = a; sideB = b; sidesResolved = true
             }
-            let r = await DiffLoader.load(repo: repo, a: a, b: b, ignoreWhitespace: ws)
+            let r = await DiffLoader.load(repo: repo, a: a, b: b, ignoreWhitespace: ws, highlight: highlight)
             var entries: [Int: HunkEntry] = [:]
             // Whitespace-insensitive blocks no longer line up with git's hunks, so don't offer buttons then.
             if editing, !ws, case .document(let d, _, _) = r {
