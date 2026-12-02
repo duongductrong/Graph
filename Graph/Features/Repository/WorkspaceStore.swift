@@ -1,5 +1,6 @@
 import Foundation
 import Observation
+import SwiftUI
 
 /// A single tab in the workspace window: either an open Git repository or a New Tab picker.
 @MainActor
@@ -73,6 +74,7 @@ final class WorkspaceStore {
 
     private(set) var tabs: [RepositoryTab] = []
     var activeTabID: UUID?
+    var columnVisibility: NavigationSplitViewVisibility = .all
     var showRepoSwitcherPopover = false
     var activeSheet: RepoActionSheet? = nil
 
@@ -96,6 +98,20 @@ final class WorkspaceStore {
 
     var activeStore: RepositoryStore? {
         activeTab?.store
+    }
+
+    func toggleLeftSidebar() {
+        withAnimation {
+            columnVisibility = columnVisibility == .detailOnly ? .all : .detailOnly
+        }
+    }
+
+    func focusSidebarFilter() {
+        guard let store = activeStore else { return }
+        if columnVisibility == .detailOnly {
+            withAnimation { columnVisibility = .all }
+        }
+        store.focusSidebarFilter()
     }
 
     /// Opens `url` in a tab, focusing an existing tab if already open, or replacing `replacingTabID` if provided.
@@ -146,10 +162,6 @@ final class WorkspaceStore {
 
     func selectTab(_ id: UUID) {
         guard id != activeTab?.id, let tab = tabs.first(where: { $0.id == id }) else { return }
-        // Carry the sidebar state over so the window layout doesn't jump between repositories.
-        if let visibility = activeStore?.columnVisibility, let next = tab.store, next.columnVisibility != visibility {
-            next.columnVisibility = visibility
-        }
         activeTabID = id
         persist()
         ensureLoaded(for: tab, refreshIfLoaded: true)

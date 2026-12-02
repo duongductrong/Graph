@@ -63,7 +63,6 @@ final class RepositoryStore {
 
     var sidebarSelection: SidebarItem? = .history
     var selectedCommitID: String?
-    var columnVisibility: NavigationSplitViewVisibility = .all
     var showCommitInspector = false
     /// Lane colour of the selected commit, published by the history view for the inspector.
     var selectedCommitAccent: Color = Palette.accent
@@ -134,12 +133,6 @@ final class RepositoryStore {
     /// split-view layout and crashed (SIGSEGV in `NSView._layoutSubtreeWithOldSize`).
     var isCompactWindow = false
 
-    func toggleLeftSidebar() {
-        withAnimation {
-            columnVisibility = columnVisibility == .detailOnly ? .all : .detailOnly
-        }
-    }
-
     func toggleRightInspector() {
         guard isShowingHistory else { return }
         if showCommitInspector && selectedCommit != nil {
@@ -155,9 +148,6 @@ final class RepositoryStore {
     }
 
     func focusSidebarFilter() {
-        if columnVisibility == .detailOnly {
-            withAnimation { columnVisibility = .all }
-        }
         focusSidebarFilterToken += 1
     }
 

@@ -97,7 +97,7 @@ struct RepositoryContentView: View {
     @State private var isCompact = false
 
     var body: some View {
-        NavigationSplitView(columnVisibility: $store.columnVisibility) {
+        NavigationSplitView(columnVisibility: $workspace.columnVisibility) {
             // One instance per recently used repository, kept mounted and only shown for the active one, so a
             // tab switch flips visibility instead of rebuilding the branch list.
             RetainedStoreViews(active: store, warm: warmStores, isLive: isOpenInWorkspace) { SidebarView(store: $0) }

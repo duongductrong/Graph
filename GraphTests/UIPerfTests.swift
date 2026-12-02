@@ -264,7 +264,7 @@ final class UIPerfTests: XCTestCase {
         var slices: [Double] = []
         startSampling("sidebar-toggle-\(variant)", seconds: 6)
         for round in 0..<(ProcessInfo.processInfo.environment["GRAPH_UI_SAMPLE"] != nil ? 16 : 6) {
-            store.toggleLeftSidebar()
+            WorkspaceStore.shared.toggleLeftSidebar()
             let end = Date().addingTimeInterval(0.5)
             while Date() < end {
                 let t = CFAbsoluteTimeGetCurrent()
@@ -291,7 +291,7 @@ final class UIPerfTests: XCTestCase {
         if let dir = ProcessInfo.processInfo.environment["GRAPH_UI_SNAPSHOT"] {
             w.appearance = NSAppearance(named: .darkAqua)
             w.setContentSize(CGSize(width: 1500, height: 900))
-            store.columnVisibility = .all
+            WorkspaceStore.shared.columnVisibility = .all
             RunLoop.main.run(mode: .default, before: Date().addingTimeInterval(0.8))
             settle(hv, passes: 4)
             if let rep = hv.bitmapImageRepForCachingDisplay(in: hv.bounds) {

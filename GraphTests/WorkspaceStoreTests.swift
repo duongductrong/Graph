@@ -239,24 +239,43 @@ final class WorkspaceStoreTests: XCTestCase {
         XCTAssertTrue(storeB.needsRefresh)
     }
 
-    func testSelectTabCarriesSidebarVisibilityAndDoesNotFlashBusy() throws {
+    func testSelectTabPreservesSidebarVisibilityAndDoesNotFlashBusy() throws {
         let workspace = makeStore()
         let storeA = try makeRepoStore("repoA")
         let storeB = try makeRepoStore("repoB")
         let tabA = RepositoryTab(content: .repository(url: storeA.repo.url, store: storeA, error: nil))
         let tabB = RepositoryTab(content: .repository(url: storeB.repo.url, store: storeB, error: nil))
         workspace.adoptTabsForTesting([tabA, tabB], active: tabA.id)
-        storeA.columnVisibility = .detailOnly
+        workspace.columnVisibility = .detailOnly
         storeA.markLoaded()
         storeB.markLoaded()
 
         workspace.selectTab(tabB.id)
 
-        XCTAssertEqual(storeB.columnVisibility, .detailOnly)
+        XCTAssertEqual(workspace.columnVisibility, .detailOnly)
         storeB.isLoading = true
         XCTAssertFalse(tabB.isBusy, "Background reloads must not show a spinner in the tab strip")
         storeB.isLoading = false
         storeB.busyOperation = "Fetching…"
         XCTAssertTrue(tabB.isBusy)
+    }
+
+    func testToggleLeftSidebarAndFocusSidebarFilter() throws {
+        let workspace = makeStore()
+        let store = try makeRepoStore("repo")
+        let tab = RepositoryTab(content: .repository(url: store.repo.url, store: store, error: nil))
+        workspace.adoptTabsForTesting([tab], active: tab.id)
+
+        XCTAssertEqual(workspace.columnVisibility, .all)
+        workspace.toggleLeftSidebar()
+        XCTAssertEqual(workspace.columnVisibility, .detailOnly)
+        workspace.toggleLeftSidebar()
+        XCTAssertEqual(workspace.columnVisibility, .all)
+
+        workspace.toggleLeftSidebar()
+        XCTAssertEqual(workspace.columnVisibility, .detailOnly)
+        workspace.focusSidebarFilter()
+        XCTAssertEqual(workspace.columnVisibility, .all)
+        XCTAssertEqual(store.focusSidebarFilterToken, 1)
     }
 }

@@ -186,7 +186,7 @@ struct ViewCommands: Commands {
 
             Divider()
 
-            Button("Toggle Sidebar") { store?.toggleLeftSidebar() }
+            Button("Toggle Sidebar") { workspace?.toggleLeftSidebar() }
                 .keyboardShortcut("b")
                 .disabled(store == nil)
             Button("Toggle Inspector") {
@@ -231,7 +231,7 @@ struct ViewCommands: Commands {
             .keyboardShortcut("f")
             .disabled(diffActions == nil && store == nil)
 
-            Button("Filter Sidebar…") { store?.focusSidebarFilter() }
+            Button("Filter Sidebar…") { workspace?.focusSidebarFilter() }
                 .keyboardShortcut("f", modifiers: [.command, .option])
                 .disabled(store == nil)
 

@@ -952,16 +952,6 @@ final class RepositoryStoreShortcutTests: XCTestCase {
                date: Date(timeIntervalSince1970: 0), subject: "msg", body: "", refs: [])
     }
 
-    func testToggleLeftSidebarTogglesVisibility() async throws {
-        let t = try await TempRepo()
-        let store = RepositoryStore(repo: t.repo)
-        XCTAssertEqual(store.columnVisibility, .all)
-        store.toggleLeftSidebar()
-        XCTAssertEqual(store.columnVisibility, .detailOnly)
-        store.toggleLeftSidebar()
-        XCTAssertEqual(store.columnVisibility, .all)
-    }
-
     func testToggleRightInspectorSelectsHeadAndPreservesSelectionOnClose() async throws {
         let t = try await TempRepo()
         let store = RepositoryStore(repo: t.repo)
@@ -989,9 +979,7 @@ final class RepositoryStoreShortcutTests: XCTestCase {
         let store = RepositoryStore(repo: t.repo)
         store.headSHA = "1111111111111111111111111111111111111111"
 
-        store.columnVisibility = .detailOnly
         store.focusSidebarFilter()
-        XCTAssertEqual(store.columnVisibility, .all)
         XCTAssertEqual(store.focusSidebarFilterToken, 1)
 
         store.sidebarSelection = .changes
