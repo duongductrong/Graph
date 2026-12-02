@@ -43,8 +43,12 @@ enum Palette {
     static let deletion = Color(red: 0.90, green: 0.30, blue: 0.30)
     static let modification = Color(red: 0.25, green: 0.50, blue: 0.95)
     static let conflict = Color(red: 0.95, green: 0.75, blue: 0.15)
-    /// Purple "B" accent: renames, the app mark, selection marks.
-    static let accent = Color(red: 0.54, green: 0.35, blue: 0.90)
+    /// Three-way merge sides: A (ours/current) is blue, B (theirs/incoming) is purple.
+    static let mergeOurs = modification
+    static let mergeTheirs = Color(red: 0.66, green: 0.34, blue: 0.94)
+    /// The user's system accent colour (System Settings › Appearance): selection, active controls,
+    /// the A/B markers. The asset catalog's AccentColor is intentionally empty so this follows the system.
+    static let accent = Color.accentColor
 
     // MARK: Change tints
 
@@ -58,8 +62,13 @@ enum Palette {
     static let additionBG = adaptive(addition, light: 0.16, dark: 0.13)
     static let deletionBG = adaptive(deletion, light: 0.14, dark: 0.12)
     static let modificationBG = adaptive(modification, light: 0.12, dark: 0.12)
-    static let conflictBG = adaptive(conflict, light: 0.10, dark: 0.0)
+    static let conflictBG = adaptive(conflict, light: 0.10, dark: 0.08)
     static let conflictBGStrong = adaptive(conflict, light: 0.38, dark: 0.22)
+    static let mergeOursBG = adaptive(mergeOurs, light: 0.12, dark: 0.13)
+    static let mergeTheirsBG = adaptive(mergeTheirs, light: 0.12, dark: 0.14)
+    static let mergeOursHeaderBG = adaptive(mergeOurs, light: 0.22, dark: 0.24)
+    static let mergeTheirsHeaderBG = adaptive(mergeTheirs, light: 0.22, dark: 0.24)
+    static let resolvedBG = adaptive(addition, light: 0.14, dark: 0.12)
 
     // MARK: Status
 

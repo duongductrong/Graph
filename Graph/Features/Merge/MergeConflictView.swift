@@ -14,7 +14,7 @@ struct MergeConflictView: View {
     var body: some View {
         Group {
             if store.status.conflicted.isEmpty {
-                if store.status.mergeInProgress { resolvedCard } else { emptyState }
+                if store.status.mergeInProgress { resolvedState } else { emptyState }
             } else {
                 resolver
             }
@@ -39,25 +39,37 @@ struct MergeConflictView: View {
         }
     }
 
-    private var resolvedCard: some View {
-        VStack(spacing: 14) {
-            Image(systemName: "checkmark.seal.fill")
-                .appFont(.glyph)
-                .foregroundStyle(Palette.addition)
-            Text("All conflicts resolved — commit the merge")
-                .appFont(.heading, .semibold)
-            Text("Review the staged result and create the merge commit from Changes.")
-                .appFont(.control).foregroundStyle(.secondary)
-            HStack(spacing: 10) {
-                Button("Go to Changes") { store.sidebarSelection = .changes }
-                    .glassButtonStyle(prominent: true)
-                Button("Abort Merge", role: .destructive) { showAbortConfirm = true }
+    private var resolvedState: some View {
+        ContentUnavailableView {
+            Label("All Conflicts Resolved", systemImage: "checkmark.circle")
+        } description: {
+            resolvedDescription
+        } actions: {
+            HStack(spacing: 8) {
+                Button("Abort Merge…", role: .destructive) { showAbortConfirm = true }
                     .glassButtonStyle()
+                Button("Review in Changes") { store.sidebarSelection = .changes }
+                    .glassButtonStyle(prominent: true)
+                    .keyboardShortcut(.defaultAction)
             }
         }
-        .padding(32)
-        .glassCard(cornerRadius: Radius.sheet)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+
+    @ViewBuilder
+    private var resolvedDescription: some View {
+        let stagedCount = store.status.staged.count
+        if let h = model.header, h.inMerge {
+            if stagedCount > 0 {
+                Text("Merging \(Text(h.theirsBranch).monospaced()) into \(Text(h.oursBranch).monospaced()) with \(stagedCount) staged \(stagedCount == 1 ? "file" : "files"). Review the result and commit from Changes.")
+            } else {
+                Text("Merging \(Text(h.theirsBranch).monospaced()) into \(Text(h.oursBranch).monospaced()). Review the result and commit from Changes.")
+            }
+        } else if stagedCount > 0 {
+            Text("\(stagedCount) staged \(stagedCount == 1 ? "file is" : "files are") ready. Review the result and commit the merge from Changes.")
+        } else {
+            Text("Review the staged result and commit the merge from Changes.")
+        }
     }
 
     // MARK: Main layout
@@ -152,9 +164,11 @@ struct MergeConflictView: View {
                         Button { model.goto(delta: -1) } label: { Image(systemName: "chevron.up") }
                             .help("Previous conflict (⌥⌘↑)")
                             .keyboardShortcut(.upArrow, modifiers: [.command, .option])
+                            .pointingHandCursor(!(count < 2 || model.isEditing))
                         Button { model.goto(delta: 1) } label: { Image(systemName: "chevron.down") }
                             .help("Next conflict (⌥⌘↓)")
                             .keyboardShortcut(.downArrow, modifiers: [.command, .option])
+                            .pointingHandCursor(!(count < 2 || model.isEditing))
                     }
                     .glassButtonStyle()
                     .disabled(count < 2 || model.isEditing)
@@ -165,27 +179,29 @@ struct MergeConflictView: View {
             Spacer(minLength: 0)
 
             GlassGroup(spacing: 6) {
+                let actionsEnabled = count > 0 && !model.isEditing
                 HStack(spacing: 6) {
-                    resolveButton(.ours, "Take A (ours) (⌃1)", current: currentRes) { Image(systemName: "a.square.fill") }
+                    resolveButton(.ours, "Take A (ours) (⌃1)", current: currentRes, enabled: actionsEnabled) { Image(systemName: "a.square.fill") }
                         .keyboardShortcut("1", modifiers: .control)
-                    resolveButton(.theirs, "Take B (theirs) (⌃2)", current: currentRes) { Image(systemName: "b.square.fill") }
+                    resolveButton(.theirs, "Take B (theirs) (⌃2)", current: currentRes, enabled: actionsEnabled) { Image(systemName: "b.square.fill") }
                         .keyboardShortcut("2", modifiers: .control)
-                    resolveButton(.oursThenTheirs, "Take A, then B (⌃3)", current: currentRes, enabled: !fileLevel) {
+                    resolveButton(.oursThenTheirs, "Take A, then B (⌃3)", current: currentRes, enabled: actionsEnabled && !fileLevel) {
                         HStack(spacing: 1) { Image(systemName: "a.square"); Image(systemName: "arrow.right").appFont(.nano, .bold); Image(systemName: "b.square") }
                     }
                     .keyboardShortcut("3", modifiers: .control)
-                    resolveButton(.theirsThenOurs, "Take B, then A (⌃4)", current: currentRes, enabled: !fileLevel) {
+                    resolveButton(.theirsThenOurs, "Take B, then A (⌃4)", current: currentRes, enabled: actionsEnabled && !fileLevel) {
                         HStack(spacing: 1) { Image(systemName: "b.square"); Image(systemName: "arrow.right").appFont(.nano, .bold); Image(systemName: "a.square") }
                     }
                     .keyboardShortcut("4", modifiers: .control)
                     if model.canTakeBase(model.currentHunk) {
-                        resolveButton(.base, "Take the common ancestor (BASE)", current: currentRes) { Image(systemName: "clock.arrow.circlepath") }
+                        resolveButton(.base, "Take the common ancestor (BASE)", current: currentRes, enabled: actionsEnabled) { Image(systemName: "clock.arrow.circlepath") }
                     }
                     Button { model.resolve(as: .unresolved) } label: { Image(systemName: "arrow.uturn.backward") }
                         .help("Mark this conflict unresolved again (⌃0)")
                         .keyboardShortcut("0", modifiers: .control)
                         .glassButtonStyle()
                         .disabled(currentRes == .unresolved)
+                        .pointingHandCursor(actionsEnabled && currentRes != .unresolved)
                 }
                 .disabled(count == 0 || model.isEditing)
             }
@@ -210,7 +226,10 @@ struct MergeConflictView: View {
                 Button { model.resetResult() } label: { Label("Reset", systemImage: "arrow.counterclockwise") }
                     .help("Discard manual edits and reload the conflict from the working tree")
                     .glassButtonStyle()
+                    .pointingHandCursor()
             }
+            resolveAllMenu
+
             Button { model.toggleEdit() } label: {
                 Label(model.isEditing ? "Done Editing" : "Edit Result", systemImage: model.isEditing ? "checkmark" : "pencil")
             }
@@ -218,6 +237,7 @@ struct MergeConflictView: View {
             .keyboardShortcut("e", modifiers: .command)
             .glassButtonStyle()
             .disabled(s == nil || fileLevel)
+            .pointingHandCursor(s != nil && !fileLevel)
 
             Button { Task { await model.markResolved() } } label: {
                 Label("Mark as Resolved", systemImage: "checkmark.circle")
@@ -226,13 +246,44 @@ struct MergeConflictView: View {
             .keyboardShortcut(.return, modifiers: .command)
             .glassButtonStyle(prominent: true)
             .disabled(!model.canMarkResolved)
+            .pointingHandCursor(model.canMarkResolved)
 
             Button(role: .destructive) { showAbortConfirm = true } label: {
                 Label("Abort Merge", systemImage: "xmark.octagon")
             }
             .help("Abort the merge and discard all resolutions")
             .glassButtonStyle()
+            .pointingHandCursor()
         }
+    }
+
+    /// Native menu: bulk resolve the remaining hunks of this file or of every loaded file, then stage them.
+    private var resolveAllMenu: some View {
+        Menu {
+            Section("This file") {
+                Button("Take A for Remaining Conflicts") { model.resolveRemaining(as: .ours) }
+                    .keyboardShortcut("1", modifiers: [.control, .option])
+                Button("Take B for Remaining Conflicts") { model.resolveRemaining(as: .theirs) }
+                    .keyboardShortcut("2", modifiers: [.control, .option])
+                Button("Take A, then B for Remaining Conflicts") { model.resolveRemaining(as: .oursThenTheirs) }
+                    .disabled(model.session?.fileLevel != nil)
+            }
+            Section("All files") {
+                Button("Take A in All Files") { model.resolveRemainingInAllFiles(as: .ours) }
+                Button("Take B in All Files") { model.resolveRemainingInAllFiles(as: .theirs) }
+                Button("Mark All Ready Files as Resolved") { Task { await model.markAllReadyResolved() } }
+                    .disabled(model.readyFileCount == 0)
+            }
+        } label: {
+            Label("Resolve All", systemImage: "checklist")
+        }
+        .menuStyle(.button)
+        .glassButtonStyle()
+        .menuIndicator(.visible)
+        .fixedSize()
+        .disabled(model.isEditing || model.session == nil)
+        .pointingHandCursor(!model.isEditing && model.session != nil)
+        .help("Resolve every remaining conflict in this file or in all files")
     }
 
     private func resolveButton<L: View>(_ r: ConflictResolution, _ help: String, current: ConflictResolution,
@@ -241,6 +292,7 @@ struct MergeConflictView: View {
             .help(help)
             .glassButtonStyle()
             .disabled(!enabled)
+            .pointingHandCursor(enabled)
             .overlay(
                 RoundedRectangle(cornerRadius: Radius.control, style: .continuous)
                     .strokeBorder(Palette.accent, lineWidth: current == r ? 2 : 0)
@@ -249,7 +301,7 @@ struct MergeConflictView: View {
 }
 
 enum MergeMetrics {
-    static let connector: CGFloat = 26
+    static let connector: CGFloat = 44
     static let rowHeight: CGFloat = 19
     static let numberWidth: CGFloat = 44
 }
@@ -258,15 +310,25 @@ enum MergeMetrics {
 
 private struct MergeFileList: View {
     let model: MergeResolverModel
+    @State private var hoveredPath: String?
+    @State private var reloadHovered = false
 
     var body: some View {
         VStack(spacing: 0) {
             HStack {
                 Text("Conflicted Files").appFont(.control, .semibold).foregroundStyle(.secondary)
                 Spacer()
-                Button { model.reloadAll() } label: { Image(systemName: "arrow.clockwise") }
-                    .buttonStyle(.plain).foregroundStyle(.secondary)
-                    .help("Reload conflicts from the working tree (discards unsaved choices)")
+                Button { model.reloadAll() } label: {
+                    Image(systemName: "arrow.clockwise")
+                        .foregroundStyle(reloadHovered ? .primary : .secondary)
+                        .padding(4)
+                        .background(reloadHovered ? Color.primary.opacity(0.08) : .clear,
+                                    in: RoundedRectangle(cornerRadius: Radius.badge, style: .continuous))
+                }
+                .buttonStyle(.plain)
+                .onHover { reloadHovered = $0 }
+                .pointingHandCursor()
+                .help("Reload conflicts from the working tree (discards unsaved choices)")
             }
             .padding(.horizontal, 12).padding(.vertical, 10)
             Divider()
@@ -286,6 +348,7 @@ private struct MergeFileList: View {
         let name = (path as NSString).lastPathComponent
         let dir = (path as NSString).deletingLastPathComponent
         let selected = model.selectedPath == path
+        let hovered = hoveredPath == path && !selected
         return Button { model.select(path) } label: {
             HStack(spacing: 8) {
                 Image(systemName: resolved ? "checkmark.circle.fill" : "exclamationmark.triangle.fill")
@@ -305,10 +368,15 @@ private struct MergeFileList: View {
                 }
             }
             .padding(.horizontal, 8).padding(.vertical, 6)
-            .background(selected ? Color.accentColor.opacity(0.18) : .clear, in: RoundedRectangle(cornerRadius: Radius.control, style: .continuous))
+            .background(
+                selected ? Color.accentColor.opacity(0.18) : (hovered ? Color.primary.opacity(0.06) : .clear),
+                in: RoundedRectangle(cornerRadius: Radius.control, style: .continuous)
+            )
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .onHover { hoveredPath = $0 ? path : (hoveredPath == path ? nil : hoveredPath) }
+        .pointingHandCursor()
         .help(path)
     }
 }
@@ -350,9 +418,11 @@ private struct CommitCard: View {
     let sha: String?
     let marker: String
 
+    private var sideColor: Color { marker == "A" ? Palette.mergeOurs : Palette.mergeTheirs }
+
     var body: some View {
         HStack(spacing: 10) {
-            SideMarker(label: marker)
+            SideMarker(label: marker, color: sideColor)
             AvatarView(name: commit?.authorName ?? "?", size: 30)
             VStack(alignment: .leading, spacing: 2) {
                 Text(commit?.authorName ?? "—").appFont(.row, .bold).lineLimit(1)
@@ -372,5 +442,12 @@ private struct CommitCard: View {
         .padding(.horizontal, 12).padding(.vertical, 9)
         .frame(maxWidth: .infinity)
         .glassCard(cornerRadius: Radius.panel)
+        .overlay(alignment: .leading) {
+            RoundedRectangle(cornerRadius: 2, style: .continuous)
+                .fill(sideColor)
+                .frame(width: 3)
+                .padding(.vertical, 8)
+                .padding(.leading, 3)
+        }
     }
 }

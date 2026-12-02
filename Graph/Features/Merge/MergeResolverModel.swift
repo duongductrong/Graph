@@ -189,6 +189,32 @@ final class MergeResolverModel {
         }
     }
 
+    /// Resolves every still-unresolved hunk of the selected file with one side.
+    func resolveRemaining(as r: ConflictResolution) {
+        guard let path = selectedPath else { return }
+        resolveRemaining(in: path, as: r)
+        relayout()
+    }
+
+    /// Same, for every loaded file. Files that are still loading are skipped.
+    func resolveRemainingInAllFiles(as r: ConflictResolution) {
+        for path in sessions.keys { resolveRemaining(in: path, as: r) }
+        relayout()
+    }
+
+    private func resolveRemaining(in path: String, as r: ConflictResolution) {
+        guard var s = sessions[path] else { return }
+        if s.fileLevel != nil, r != .ours, r != .theirs { return }
+        for h in s.hunks where s.resolution(h.id) == .unresolved {
+            if r == .base, h.base == nil { continue }
+            s.resolutions[h.id] = r
+        }
+        sessions[path] = s
+    }
+
+    var remainingCount: Int { session?.unresolvedCount ?? 0 }
+    var readyFileCount: Int { sessions.values.filter(\.readyToResolve).count }
+
     func canTakeBase(_ id: Int) -> Bool { session?.hunks.first { $0.id == id }?.base != nil }
 
     // MARK: Manual editing
@@ -237,11 +263,41 @@ final class MergeResolverModel {
             isEditing = false
         }
         guard let s = sessions[path], s.readyToResolve else { return }
+        let before = conflictPaths
         await store.perform("Resolving \(s.path)…", success: "Resolved \((s.path as NSString).lastPathComponent)") { repo in
             try await MergeLoader.finish(s, repo: repo)
         }
         sessions[path] = nil
+        advance(after: path, from: before)
         sync()
+    }
+
+    /// Stages every file whose hunks are all resolved, in one operation.
+    func markAllReadyResolved() async {
+        if isEditing { commitEditIfNeeded(); isEditing = false }
+        let ready = conflictPaths.compactMap { p in sessions[p].flatMap { $0.readyToResolve ? $0 : nil } }
+        guard !ready.isEmpty else { return }
+        let before = conflictPaths
+        let anchor = selectedPath ?? before.first ?? ""
+        await store.perform("Resolving \(ready.count) files…", success: "Resolved \(ready.count) file\(ready.count == 1 ? "" : "s")") { repo in
+            for s in ready { try await MergeLoader.finish(s, repo: repo) }
+        }
+        for s in ready { sessions[s.path] = nil }
+        advance(after: anchor, from: before)
+        sync()
+    }
+
+    /// Moves the selection to the next file (wrapping) that still needs work, preferring files after `path`.
+    func advance(after path: String, from before: [String]) {
+        let remaining = conflictPaths
+        guard !remaining.isEmpty else { selectedPath = nil; layout = .empty; return }
+        let start = before.firstIndex(of: path) ?? 0
+        let ordered = before[min(start, before.count)...] + before[..<min(start, before.count)]
+        let candidates = ordered.filter { remaining.contains($0) }
+        let next = candidates.first { sessions[$0]?.readyToResolve != true } ?? candidates.first ?? remaining[0]
+        selectedPath = next
+        isEditing = false
+        relayout(resetCurrent: true)
     }
 
     func abortMerge() async {

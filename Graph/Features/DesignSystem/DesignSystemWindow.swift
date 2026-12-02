@@ -76,6 +76,8 @@ struct DesignSystemView: View {
                 swatch("Modification", Palette.modification, Palette.modificationBG)
                 swatch("Conflict", Palette.conflict, Palette.conflictBG)
                 swatch("Conflict strong", Palette.conflict, Palette.conflictBGStrong)
+                swatch("Merge A (Ours)", Palette.mergeOurs, Palette.mergeOursBG)
+                swatch("Merge B (Theirs)", Palette.mergeTheirs, Palette.mergeTheirsBG)
                 swatch("Accent", Palette.accent, nil)
             }
         }

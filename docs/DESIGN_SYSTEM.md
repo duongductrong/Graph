@@ -59,11 +59,13 @@ System text styles map onto it: `caption`/`caption2` â†’ micro, `subheadline` â†
 | Group | Tokens |
 |-------|--------|
 | Lanes | `lanes`, `lane(i)` (wraps) |
-| Change | `addition`, `deletion`, `modification`, `conflict`, `accent` |
-| Change tints | `additionBG`, `deletionBG`, `modificationBG`, `conflictBG`, `conflictBGStrong` (adaptive: restrained in dark) |
+| Change | `addition`, `deletion`, `modification`, `conflict`, `mergeOurs`, `mergeTheirs`, `accent` |
+| Change tints | `additionBG`, `deletionBG`, `modificationBG`, `conflictBG`, `conflictBGStrong`, `mergeOursBG`, `mergeTheirsBG`, `mergeOursHeaderBG`, `mergeTheirsHeaderBG`, `resolvedBG` (adaptive: restrained in dark) |
 | Syntax | `syntax(_ token:)` (adaptive; `nil` for operators and punctuation = default text colour) |
 | Status | `info`, `positive`, `warning`, `critical` |
 | Other | `onFill` (text on a solid fill), `surface` (clear), `color(for: FileStatusCode)` |
+
+`accent` is the system accent colour (`Color.accentColor`); the app's AccentColor asset is empty on purpose, so never hard-code a brand hue.
 
 Text colour is never a token: use `.primary`, `.secondary`, `.tertiary`, `.quaternary`.
 

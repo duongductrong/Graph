@@ -37,6 +37,50 @@ extension View {
             if prominent { self.buttonStyle(.borderedProminent) } else { self.buttonStyle(.bordered) }
         }
     }
+
+    /// Shows a pointing-hand cursor on hover when `enabled` is true.
+    @ViewBuilder
+    func pointingHandCursor(_ enabled: Bool = true) -> some View {
+        if #available(macOS 15.0, *) {
+            self.pointerStyle(enabled ? .link : .default)
+        } else {
+            self.modifier(PointingHandCursorModifier(enabled: enabled))
+        }
+    }
+}
+
+private struct PointingHandCursorModifier: ViewModifier {
+    let enabled: Bool
+    @State private var hovering = false
+    @State private var isPushed = false
+
+    func body(content: Content) -> some View {
+        content
+            .onHover { inside in
+                hovering = inside
+                syncCursor()
+            }
+            .onChange(of: enabled) { _, _ in
+                syncCursor()
+            }
+            .onDisappear {
+                if isPushed {
+                    NSCursor.pop()
+                    isPushed = false
+                }
+            }
+    }
+
+    private func syncCursor() {
+        let shouldPush = enabled && hovering
+        if shouldPush && !isPushed {
+            NSCursor.pointingHand.push()
+            isPushed = true
+        } else if !shouldPush && isPushed {
+            NSCursor.pop()
+            isPushed = false
+        }
+    }
 }
 
 /// Groups glass shapes so they blend/morph together on macOS 26.

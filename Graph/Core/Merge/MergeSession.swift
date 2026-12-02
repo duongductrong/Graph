@@ -155,6 +155,8 @@ enum MergeLoader {
 
 enum MergeCellKind: Sendable {
     case plain, conflict, addition, deletion, modification, resolved, marker, placeholder
+    case markerOurs, markerBase, markerSeparator, markerTheirs
+    case conflictOurs, conflictBase, conflictTheirs
 }
 
 struct MergeCell: Sendable {
@@ -255,9 +257,15 @@ struct MergeLayout: Sendable {
         if let lines = h.lines(for: res) {
             return lines.map { MergeCell(number: 0, text: $0, kind: .resolved) }
         }
-        return h.markerLines.map { line in
-            let isMarker = line.hasPrefix("<<<<<<<") || line.hasPrefix(">>>>>>>") || line.hasPrefix("|||||||") || line == "======="
-            return MergeCell(number: 0, text: line, kind: isMarker ? .marker : .conflict)
+        var cells: [MergeCell] = [MergeCell(number: 0, text: h.oursLabel, kind: .markerOurs)]
+        cells += h.ours.map { MergeCell(number: 0, text: $0, kind: .conflictOurs) }
+        if let base = h.base {
+            cells.append(MergeCell(number: 0, text: h.baseLabel ?? "base", kind: .markerBase))
+            cells += base.map { MergeCell(number: 0, text: $0, kind: .conflictBase) }
         }
+        cells.append(MergeCell(number: 0, text: "", kind: .markerSeparator))
+        cells += h.theirs.map { MergeCell(number: 0, text: $0, kind: .conflictTheirs) }
+        cells.append(MergeCell(number: 0, text: h.theirsLabel, kind: .markerTheirs))
+        return cells
     }
 }

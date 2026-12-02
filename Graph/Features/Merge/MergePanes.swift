@@ -5,18 +5,9 @@ private let numberFont = CodeFont.gutter
 
 private func display(_ s: String) -> String { s.replacingOccurrences(of: "\t", with: "    ") }
 
-private func cellBackground(for kind: MergeCellKind) -> Color {
-    switch kind {
-    case .plain: .clear
-    case .conflict: Palette.conflictBG
-    case .addition: Palette.additionBG
-    case .deletion: Palette.deletionBG
-    case .modification: Palette.modificationBG
-    case .resolved: Palette.addition.opacity(0.10)
-    case .marker: Palette.conflictBG
-    case .placeholder: Color.secondary.opacity(0.08)
-    }
-}
+private enum PaneSide { case ours, result, theirs }
+
+private let columnDividerColor = Color.primary.opacity(0.08)
 
 // MARK: - Breadcrumbs
 
@@ -29,34 +20,43 @@ struct MergeBreadcrumbs: View {
         let path = model.selectedPath ?? ""
         let crumbs = path.replacingOccurrences(of: "/", with: " › ")
         HStack(spacing: 0) {
-            bar(marker: "A", path: crumbs, note: "Version from \(model.header?.oursBranch ?? "ours")")
+            bar(marker: "A", color: Palette.mergeOurs, path: crumbs, note: "Version from \(model.header?.oursBranch ?? "ours")")
                 .frame(width: colW)
-            Color.clear.frame(width: conn)
-            HStack(spacing: 6) {
+            connectorSpacer
+            HStack(spacing: Spacing.s) {
                 Image(systemName: "arrow.triangle.merge").foregroundStyle(Palette.accent)
                 Text(crumbs).lineLimit(1).truncationMode(.head)
                 if model.isEditing { Text("Editing").appFont(.label, .semibold).foregroundStyle(Palette.warning) }
             }
             .appFont(.detail)
-            .padding(.horizontal, 10)
+            .padding(.horizontal, Spacing.l)
             .frame(width: colW, height: 26, alignment: .leading)
-            Color.clear.frame(width: conn)
-            bar(marker: "B", path: crumbs, note: "Version from \(model.header?.theirsBranch ?? "theirs")")
+            connectorSpacer
+            bar(marker: "B", color: Palette.mergeTheirs, path: crumbs, note: "Version from \(model.header?.theirsBranch ?? "theirs")")
                 .frame(width: colW)
         }
         .frame(height: 26)
         .background(Palette.surface)
     }
 
-    private func bar(marker: String, path: String, note: String) -> some View {
-        HStack(spacing: 6) {
-            SideMarker(label: marker)
+    private var connectorSpacer: some View {
+        HStack(spacing: 0) {
+            Rectangle().fill(columnDividerColor).frame(width: 1)
+            Spacer(minLength: 0)
+            Rectangle().fill(columnDividerColor).frame(width: 1)
+        }
+        .frame(width: conn, height: 26)
+    }
+
+    private func bar(marker: String, color: Color, path: String, note: String) -> some View {
+        HStack(spacing: Spacing.s) {
+            SideMarker(label: marker, color: color)
             Text(path).lineLimit(1).truncationMode(.head)
             Text(note).foregroundStyle(.secondary).lineLimit(1)
             Spacer(minLength: 0)
         }
         .appFont(.detail)
-        .padding(.horizontal, 10)
+        .padding(.horizontal, Spacing.l)
         .frame(height: 26)
     }
 }
@@ -100,57 +100,362 @@ struct MergeRowView: View {
     let resolved: Bool
 
     private var inHunk: Bool { row.hunk != nil }
-    private var dim: Double { inHunk && !isCurrent ? 0.6 : 1 }
+    private var dim: Double { inHunk && !isCurrent ? 0.72 : 1 }
+    private var accentColor: Color { resolved ? Palette.addition : Palette.conflict }
 
     var body: some View {
-        HStack(spacing: 0) {
-            cell(row.a)
-            connector(showMarker: true)
-            cell(row.r)
-            connector(showMarker: false)
-            cell(row.b)
+        VStack(spacing: 0) {
+            if row.firstOfHunk, let h = row.hunk {
+                HunkHeaderBar(model: model, hunk: h, colW: colW, conn: conn, isCurrent: isCurrent, resolved: resolved)
+            }
+            HStack(spacing: 0) {
+                cell(row.a, side: .ours)
+                connector(leading: true)
+                cell(row.r, side: .result)
+                connector(leading: false)
+                cell(row.b, side: .theirs)
+            }
+            .frame(height: MergeMetrics.rowHeight)
+            .overlay(alignment: .bottom) {
+                if row.lastOfHunk {
+                    Rectangle()
+                        .fill(isCurrent ? accentColor : Color.primary.opacity(0.12))
+                        .frame(height: isCurrent ? 1.5 : 1)
+                }
+            }
         }
-        .frame(height: MergeMetrics.rowHeight)
-        .overlay(alignment: .top) { if isCurrent && row.firstOfHunk { edge } }
-        .overlay(alignment: .bottom) { if isCurrent && row.lastOfHunk { edge } }
         .contentShape(Rectangle())
         .onTapGesture { if let h = row.hunk { model.setCurrent(h) } }
+        .contextMenu { if let h = row.hunk { HunkContextMenu(model: model, hunk: h) } }
     }
 
-    private var edge: some View {
-        Rectangle().fill(Palette.conflict).frame(height: 1.5)
+    @ViewBuilder
+    private func cell(_ c: MergeCell?, side: PaneSide) -> some View {
+        if let c, isStructuredMarker(c.kind) {
+            markerCell(c)
+        } else {
+            let (bg, bar) = cellColors(c?.kind, side: side)
+            HStack(spacing: 0) {
+                Rectangle()
+                    .fill(bar.opacity(dim))
+                    .frame(width: 2.5)
+                Text(c?.number.flatMap { $0 > 0 ? String($0) : nil } ?? "")
+                    .font(numberFont).foregroundStyle(.tertiary)
+                    .frame(width: MergeMetrics.numberWidth - 10, alignment: .trailing)
+                Text(display(c?.text ?? ""))
+                    .font(codeFont)
+                    .italic(c?.kind == .placeholder)
+                    .foregroundStyle(c?.kind == .placeholder ? AnyShapeStyle(.secondary)
+                                     : c?.kind == .marker ? AnyShapeStyle(Palette.conflict) : AnyShapeStyle(.primary))
+                    .lineLimit(1)
+                    .padding(.leading, 10)
+                Spacer(minLength: 0)
+            }
+            .frame(width: colW, height: MergeMetrics.rowHeight, alignment: .leading)
+            .background(bg.opacity(dim))
+            .clipped()
+        }
     }
 
-    private func cell(_ c: MergeCell?) -> some View {
-        HStack(spacing: 0) {
-            Text(c?.number.flatMap { $0 > 0 ? String($0) : nil } ?? "")
-                .font(numberFont).foregroundStyle(.tertiary)
-                .frame(width: MergeMetrics.numberWidth - 8, alignment: .trailing)
-            Text(display(c?.text ?? ""))
-                .font(codeFont)
-                .italic(c?.kind == .placeholder)
-                .foregroundStyle(c?.kind == .placeholder ? AnyShapeStyle(.secondary)
-                                 : c?.kind == .marker ? AnyShapeStyle(Palette.conflict) : AnyShapeStyle(.primary))
+    private func isStructuredMarker(_ kind: MergeCellKind) -> Bool {
+        switch kind {
+        case .markerOurs, .markerBase, .markerSeparator, .markerTheirs: true
+        default: false
+        }
+    }
+
+    @ViewBuilder
+    private func markerCell(_ c: MergeCell) -> some View {
+        switch c.kind {
+        case .markerOurs:
+            markerBanner(
+                tag: "A",
+                tagColor: Palette.mergeOurs,
+                title: "Current · \(c.text.isEmpty ? (model.header?.oursBranch ?? "HEAD") : c.text)",
+                rawMarker: "<<<<<<<",
+                bg: Palette.mergeOursHeaderBG
+            )
+        case .markerBase:
+            markerBanner(
+                tag: "BASE",
+                tagColor: .secondary,
+                title: c.text.isEmpty ? "Common ancestor" : c.text,
+                rawMarker: "|||||||",
+                bg: Color.secondary.opacity(0.14)
+            )
+        case .markerSeparator:
+            HStack(spacing: Spacing.s) {
+                Rectangle().fill(Palette.conflict.opacity(0.45)).frame(height: 1)
+                Text("vs")
+                    .appFont(.nano, .bold, design: .rounded)
+                    .foregroundStyle(Palette.conflict)
+                    .padding(.horizontal, Spacing.xs)
+                Rectangle().fill(Palette.conflict.opacity(0.45)).frame(height: 1)
+            }
+            .padding(.horizontal, Spacing.l)
+            .frame(width: colW, height: MergeMetrics.rowHeight)
+            .background(Palette.conflictBG.opacity(dim))
+        case .markerTheirs:
+            markerBanner(
+                tag: "B",
+                tagColor: Palette.mergeTheirs,
+                title: "Incoming · \(c.text.isEmpty ? (model.header?.theirsBranch ?? "theirs") : c.text)",
+                rawMarker: ">>>>>>>",
+                bg: Palette.mergeTheirsHeaderBG
+            )
+        default:
+            EmptyView()
+        }
+    }
+
+    private func markerBanner(tag: String, tagColor: Color, title: String, rawMarker: String, bg: Color) -> some View {
+        HStack(spacing: Spacing.s) {
+            Rectangle().fill(tagColor).frame(width: 2.5)
+            Text(tag)
+                .appFont(.nano, .bold, design: .rounded)
+                .foregroundStyle(Palette.onFill)
+                .padding(.horizontal, 5)
+                .frame(height: 13)
+                .background(tagColor, in: RoundedRectangle(cornerRadius: Radius.badge, style: .continuous))
+            Text(title)
+                .appFont(.label, .semibold)
+                .foregroundStyle(.primary)
                 .lineLimit(1)
-                .padding(.leading, 12)
-            Spacer(minLength: 0)
+                .truncationMode(.tail)
+            Spacer(minLength: Spacing.xs)
+            Text(rawMarker)
+                .appFont(.nano, .medium, design: .monospaced)
+                .foregroundStyle(.tertiary)
+                .padding(.trailing, Spacing.m)
         }
         .frame(width: colW, height: MergeMetrics.rowHeight, alignment: .leading)
-        .background(c.map { cellBackground(for: $0.kind).opacity(dim) } ?? (inHunk ? Color.secondary.opacity(0.05) : .clear))
+        .background(bg.opacity(dim))
         .clipped()
     }
 
-    private func connector(showMarker: Bool) -> some View {
+    private func cellColors(_ kind: MergeCellKind?, side: PaneSide) -> (Color, Color) {
+        guard let kind else {
+            return (inHunk ? Color.primary.opacity(0.025) : .clear, .clear)
+        }
+        switch (side, kind) {
+        case (_, .plain): return (.clear, .clear)
+        case (_, .placeholder): return (Color.secondary.opacity(0.08), .clear)
+        case (_, .resolved): return (Palette.resolvedBG, Palette.addition)
+        case (.ours, .modification), (.ours, .deletion), (.ours, .conflict):
+            return (Palette.mergeOursBG, Palette.mergeOurs)
+        case (.theirs, .modification), (.theirs, .addition), (.theirs, .conflict):
+            return (Palette.mergeTheirsBG, Palette.mergeTheirs)
+        case (.result, .conflictOurs): return (Palette.mergeOursBG, Palette.mergeOurs)
+        case (.result, .conflictTheirs): return (Palette.mergeTheirsBG, Palette.mergeTheirs)
+        case (.result, .conflictBase): return (Color.secondary.opacity(0.10), .secondary)
+        case (_, .addition): return (Palette.additionBG, Palette.addition)
+        case (_, .deletion): return (Palette.deletionBG, Palette.deletion)
+        case (_, .modification): return (Palette.modificationBG, Palette.modification)
+        case (_, .conflict), (_, .marker): return (Palette.conflictBG, Palette.conflict)
+        default: return (.clear, .clear)
+        }
+    }
+
+    private var resolution: ConflictResolution {
+        row.hunk.flatMap { model.session?.resolution($0) } ?? .unresolved
+    }
+
+    private func connector(leading: Bool) -> some View {
         ZStack {
             if inHunk {
-                Rectangle().fill(resolved ? Palette.additionBG : Palette.conflictBG)
-                if row.firstOfHunk && showMarker, let h = row.hunk { marker(h) }
+                Rectangle().fill(resolved ? Palette.resolvedBG : Palette.conflictBG)
+                if row.firstOfHunk, let h = row.hunk {
+                    HStack(spacing: 3) {
+                        if leading {
+                            HunkMarkerButton(model: model, hunk: h, resolved: resolved)
+                            HunkActionButton(
+                                symbol: "arrow.right",
+                                help: "Take A (ours) for this conflict",
+                                active: resolution == .ours || resolution == .oursThenTheirs,
+                                tint: Palette.mergeOurs
+                            ) {
+                                model.setCurrent(h); model.resolve(h, as: .ours)
+                            }
+                        } else {
+                            HunkActionButton(
+                                symbol: "arrow.left",
+                                help: "Take B (theirs) for this conflict",
+                                active: resolution == .theirs || resolution == .theirsThenOurs,
+                                tint: Palette.mergeTheirs
+                            ) {
+                                model.setCurrent(h); model.resolve(h, as: .theirs)
+                            }
+                            if resolved {
+                                HunkActionButton(
+                                    symbol: "arrow.uturn.backward",
+                                    help: "Mark this conflict unresolved again",
+                                    active: false,
+                                    tint: .secondary
+                                ) {
+                                    model.setCurrent(h); model.resolve(h, as: .unresolved)
+                                }
+                            }
+                        }
+                    }
+                }
             }
         }
         .frame(width: conn, height: MergeMetrics.rowHeight)
+        .overlay(alignment: .leading) { Rectangle().fill(columnDividerColor).frame(width: 1) }
+        .overlay(alignment: .trailing) { Rectangle().fill(columnDividerColor).frame(width: 1) }
+    }
+}
+
+private struct HunkHeaderBar: View {
+    let model: MergeResolverModel
+    let hunk: Int
+    let colW: CGFloat
+    let conn: CGFloat
+    let isCurrent: Bool
+    let resolved: Bool
+
+    private var resolution: ConflictResolution {
+        model.session?.resolution(hunk) ?? .unresolved
     }
 
-    private func marker(_ hunk: Int) -> some View {
+    private var hunkNumber: Int {
+        (model.session?.hunks.firstIndex(where: { $0.id == hunk }) ?? hunk) + 1
+    }
+
+    private var fileLevel: Bool { model.session?.fileLevel != nil }
+
+    private var resolutionBadge: String? {
+        switch resolution {
+        case .unresolved: nil
+        case .ours: "A"
+        case .theirs: "B"
+        case .oursThenTheirs: "A+B"
+        case .theirsThenOurs: "B+A"
+        case .base: "Base"
+        }
+    }
+
+    var body: some View {
+        let topBorder = isCurrent ? (resolved ? Palette.addition : Palette.conflict) : Color.primary.opacity(0.12)
+        HStack(spacing: 0) {
+            HStack(spacing: Spacing.s) {
+                Image(systemName: resolved ? "checkmark.circle.fill" : "exclamationmark.triangle.fill")
+                    .appFont(.label, .semibold)
+                    .foregroundStyle(resolved ? Palette.addition : Palette.conflict)
+                Text("Conflict \(hunkNumber)")
+                    .appFont(.label, .semibold)
+                    .foregroundStyle(.primary)
+                if let badge = resolutionBadge {
+                    Text(badge)
+                        .appFont(.nano, .bold, design: .rounded)
+                        .foregroundStyle(Palette.onFill)
+                        .padding(.horizontal, 5)
+                        .frame(height: 14)
+                        .background(Palette.addition, in: Capsule())
+                }
+                Spacer(minLength: Spacing.xs)
+                HunkInlinePill(title: "Compare", symbol: "arrow.left.and.right", active: model.popoverHunk == hunk, tint: .secondary) {
+                    model.setCurrent(hunk)
+                    model.popoverHunk = hunk
+                }
+                .help("Compare this conflict with the common ancestor")
+            }
+            .padding(.horizontal, Spacing.l)
+            .frame(width: colW, height: 26)
+
+            connectorDivider
+
+            HStack(spacing: Spacing.xs) {
+                HunkInlinePill(title: "Take A", active: resolution == .ours, tint: Palette.mergeOurs) {
+                    model.setCurrent(hunk)
+                    model.resolve(hunk, as: .ours)
+                }
+                .help("Take A (ours) for this conflict")
+
+                HunkInlinePill(title: "Take B", active: resolution == .theirs, tint: Palette.mergeTheirs) {
+                    model.setCurrent(hunk)
+                    model.resolve(hunk, as: .theirs)
+                }
+                .help("Take B (theirs) for this conflict")
+
+                if !fileLevel {
+                    HunkInlinePill(title: "Both", active: resolution == .oursThenTheirs || resolution == .theirsThenOurs, tint: Palette.accent) {
+                        model.setCurrent(hunk)
+                        model.resolve(hunk, as: .oursThenTheirs)
+                    }
+                    .help("Take A, then B for this conflict")
+                }
+
+                if model.canTakeBase(hunk) {
+                    HunkInlinePill(title: "Base", active: resolution == .base, tint: .secondary) {
+                        model.setCurrent(hunk)
+                        model.resolve(hunk, as: .base)
+                    }
+                    .help("Take common ancestor (BASE)")
+                }
+
+                if resolved {
+                    HunkInlinePill(symbol: "arrow.uturn.backward", active: false, tint: .secondary) {
+                        model.setCurrent(hunk)
+                        model.resolve(hunk, as: .unresolved)
+                    }
+                    .help("Mark this conflict unresolved again")
+                }
+                Spacer(minLength: 0)
+            }
+            .padding(.horizontal, Spacing.l)
+            .frame(width: colW, height: 26)
+
+            connectorDivider
+
+            HStack(spacing: Spacing.s) {
+                if let branch = model.header?.theirsBranch {
+                    Text(branch)
+                        .appFont(.label)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                }
+                Spacer(minLength: 0)
+                if isCurrent {
+                    Text("Focused")
+                        .appFont(.nano, .semibold)
+                        .foregroundStyle(resolved ? Palette.addition : Palette.conflict)
+                        .padding(.horizontal, 6)
+                        .frame(height: 14)
+                        .background((resolved ? Palette.addition : Palette.conflict).opacity(0.14), in: Capsule())
+                }
+            }
+            .padding(.horizontal, Spacing.l)
+            .frame(width: colW, height: 26)
+        }
+        .frame(height: 26)
+        .background(resolved ? Palette.resolvedBG : Palette.conflictBG)
+        .overlay(alignment: .top) {
+            Rectangle().fill(topBorder).frame(height: isCurrent ? 1.5 : 1)
+        }
+        .overlay(alignment: .bottom) {
+            Rectangle().fill(columnDividerColor).frame(height: 1)
+        }
+    }
+
+    private var connectorDivider: some View {
+        HStack(spacing: 0) {
+            Rectangle().fill(columnDividerColor).frame(width: 1)
+            Spacer(minLength: 0)
+            Rectangle().fill(columnDividerColor).frame(width: 1)
+        }
+        .frame(width: conn, height: 26)
+    }
+}
+
+private struct HunkMarkerButton: View {
+    let model: MergeResolverModel
+    let hunk: Int
+    let resolved: Bool
+    @State private var isHovered = false
+
+    var body: some View {
         Button {
             model.setCurrent(hunk)
             model.popoverHunk = hunk
@@ -158,15 +463,22 @@ struct MergeRowView: View {
             ZStack {
                 RoundedRectangle(cornerRadius: Radius.badge, style: .continuous)
                     .fill(resolved ? Palette.addition : Palette.conflict)
+                    .brightness(isHovered ? 0.08 : 0)
                 if resolved {
                     Image(systemName: "checkmark").appFont(.mini, .heavy).foregroundStyle(Palette.onFill)
                 } else {
                     Text("!").appFont(.caption, .heavy, design: .rounded).foregroundStyle(.black.opacity(0.75))
                 }
             }
-            .frame(width: 16, height: 16)
+            .frame(width: 18, height: 18)
+            .overlay(
+                RoundedRectangle(cornerRadius: Radius.badge, style: .continuous)
+                    .strokeBorder(.primary.opacity(isHovered ? 0.35 : 0), lineWidth: 1)
+            )
         }
-        .buttonStyle(.plain)
+        .buttonStyle(InteractivePillButtonStyle())
+        .onHover { isHovered = $0 }
+        .pointingHandCursor()
         .help("Compare this conflict with the common ancestor")
         .popover(isPresented: Binding(get: { model.popoverHunk == hunk },
                                       set: { if !$0 && model.popoverHunk == hunk { model.popoverHunk = nil } }),
@@ -175,6 +487,108 @@ struct MergeRowView: View {
                 HunkComparePopover(model: model, hunk: h)
             }
         }
+    }
+}
+
+private struct HunkInlinePill: View {
+    var title: String? = nil
+    var symbol: String? = nil
+    let active: Bool
+    let tint: Color
+    let action: () -> Void
+
+    @State private var isHovered = false
+
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: 3) {
+                if let symbol {
+                    Image(systemName: symbol).appFont(.nano, .bold)
+                }
+                if let title {
+                    Text(title).appFont(.label, .semibold)
+                }
+            }
+            .foregroundStyle(active ? Palette.onFill : (isHovered ? .primary : tint))
+            .padding(.horizontal, title == nil ? 5 : 7)
+            .frame(height: 18)
+            .background(
+                active ? tint : tint.opacity(isHovered ? 0.24 : 0.13),
+                in: RoundedRectangle(cornerRadius: Radius.badge, style: .continuous)
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: Radius.badge, style: .continuous)
+                    .strokeBorder(tint.opacity(active ? 0 : (isHovered ? 0.55 : 0.25)), lineWidth: 1)
+            )
+        }
+        .buttonStyle(InteractivePillButtonStyle())
+        .onHover { isHovered = $0 }
+        .pointingHandCursor()
+    }
+}
+
+struct InteractivePillButtonStyle: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .scaleEffect(configuration.isPressed ? 0.94 : 1.0)
+            .opacity(configuration.isPressed ? 0.78 : 1.0)
+            .animation(.easeOut(duration: 0.1), value: configuration.isPressed)
+    }
+}
+
+/// Small square button shown in the gutter of a hunk's first row.
+struct HunkActionButton: View {
+    let symbol: String
+    let help: String
+    let active: Bool
+    var tint: Color = Palette.accent
+    let action: () -> Void
+
+    @State private var isHovered = false
+
+    var body: some View {
+        Button(action: action) {
+            Image(systemName: symbol).appFont(.mini, .heavy)
+                .foregroundStyle(active ? Palette.onFill : tint)
+                .frame(width: 18, height: 18)
+                .background(active ? tint : tint.opacity(isHovered ? 0.28 : 0.14),
+                            in: RoundedRectangle(cornerRadius: Radius.badge, style: .continuous))
+                .overlay(
+                    RoundedRectangle(cornerRadius: Radius.badge, style: .continuous)
+                        .strokeBorder(tint.opacity(active ? 0 : (isHovered ? 0.55 : 0.22)), lineWidth: 1)
+                )
+        }
+        .buttonStyle(InteractivePillButtonStyle())
+        .onHover { isHovered = $0 }
+        .pointingHandCursor()
+        .help(help)
+    }
+}
+
+/// Right-click menu on any row of a hunk: every way to resolve it.
+struct HunkContextMenu: View {
+    let model: MergeResolverModel
+    let hunk: Int
+
+    var body: some View {
+        let fileLevel = model.session?.fileLevel != nil
+        let res = model.session?.resolution(hunk) ?? .unresolved
+        Button("Take A (ours)") { apply(.ours) }
+        Button("Take B (theirs)") { apply(.theirs) }
+        if !fileLevel {
+            Button("Take A, then B") { apply(.oursThenTheirs) }
+            Button("Take B, then A") { apply(.theirsThenOurs) }
+        }
+        if model.canTakeBase(hunk) { Button("Take Base (common ancestor)") { apply(.base) } }
+        if res != .unresolved {
+            Divider()
+            Button("Mark Unresolved") { apply(.unresolved) }
+        }
+    }
+
+    private func apply(_ r: ConflictResolution) {
+        model.setCurrent(hunk)
+        model.resolve(hunk, as: r)
     }
 }
 
@@ -238,7 +652,8 @@ struct HunkComparePopover: View {
             HStack(spacing: 6) {
                 Text("BASE").appFont(.mini, .bold, design: .rounded).foregroundStyle(Palette.onFill).padding(.horizontal, 5).frame(height: 16).background(Color.gray, in: RoundedRectangle(cornerRadius: Radius.badge, style: .continuous))
                 Text("vs").foregroundStyle(.secondary)
-                SideMarker(label: side == .ours ? "A" : "B").fixedSize()
+                SideMarker(label: side == .ours ? "A" : "B",
+                           color: side == .ours ? Palette.mergeOurs : Palette.mergeTheirs).fixedSize()
                 Text("On branch \(branch ?? "—") (\(MergeHeaderInfo.shortSHA(sha)))")
                     .appFont(.control, .medium)
                 Spacer(minLength: 8)
@@ -265,6 +680,7 @@ struct HunkComparePopover: View {
                     }
                 }
                 .glassButtonStyle()
+                .pointingHandCursor()
             }
         }
         .padding(14)
