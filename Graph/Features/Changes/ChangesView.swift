@@ -37,7 +37,7 @@ struct ChangesView: View {
                 if let p = pendingHunkDiscard {
                     pendingHunkDiscard = nil
                     Task {
-                        await store.perform("Discarding hunk…", success: "Hunk discarded") {
+                        await store.perform("Discarding hunk…", success: "Hunk discarded", reload: .workingTree) {
                             try await $0.applyHunk(.discard, path: p.path, hunk: p.hunk)
                         }
                         diffRefresh += 1
@@ -70,11 +70,11 @@ struct ChangesView: View {
                         .pointingHandCursor()
                 }
             } else {
-                HSplitView {
+                FixedLeadingSplit(width: Sizing.changesListWidth, trailingMin: Sizing.changesDetailMinWidth,
+                                  storageKey: "changes.listWidth") {
                     leftColumn
-                        .frame(minWidth: Sizing.changesListWidth.min, idealWidth: Sizing.changesListWidth.ideal, maxWidth: Sizing.changesListWidth.max, maxHeight: .infinity)
+                } trailing: {
                     diffPane
-                        .frame(minWidth: 300, maxWidth: .infinity, maxHeight: .infinity)
                 }
             }
         }
@@ -89,7 +89,7 @@ struct ChangesView: View {
             Button("Discard", role: .destructive) {
                 let items = pendingDiscard
                 pendingDiscard = []
-                Task { await store.perform("Discarding…", success: "Changes discarded") { try await $0.discard(items) } }
+                Task { await store.perform("Discarding…", success: "Changes discarded", reload: .workingTree) { try await $0.discard(items) } }
             }
             Button("Cancel", role: .cancel) { pendingDiscard = [] }
         } message: {
@@ -138,10 +138,10 @@ struct ChangesView: View {
                 let staged = items.filter { $0.staged }
                 if !unstaged.isEmpty {
                     let paths = unstaged.map(\.path)
-                    Task { await store.perform("Staging…") { try await $0.stage(paths) } }
+                    Task { await store.perform("Staging…", reload: .workingTree) { try await $0.stage(paths) } }
                 } else if !staged.isEmpty {
                     let paths = staged.map(\.path)
-                    Task { await store.perform("Unstaging…") { try await $0.unstage(paths) } }
+                    Task { await store.perform("Unstaging…", reload: .workingTree) { try await $0.unstage(paths) } }
                 }
                 return .handled
             }
@@ -190,13 +190,13 @@ struct ChangesView: View {
             if !unstaged.isEmpty {
                 Button("Stage") {
                     let paths = unstaged.map(\.path)
-                    Task { await store.perform("Staging…") { try await $0.stage(paths) } }
+                    Task { await store.perform("Staging…", reload: .workingTree) { try await $0.stage(paths) } }
                 }
             }
             if !staged.isEmpty {
                 Button("Unstage") {
                     let paths = staged.map(\.path)
-                    Task { await store.perform("Unstaging…") { try await $0.unstage(paths) } }
+                    Task { await store.perform("Unstaging…", reload: .workingTree) { try await $0.unstage(paths) } }
                 }
             }
             if !unstaged.isEmpty {
@@ -263,7 +263,7 @@ struct ChangesView: View {
         guard let hunk = entry.hunk else {
             // Untracked file: nothing to split, stage it whole.
             Task {
-                await store.perform("Staging…", success: "File staged") { try await $0.stage([path]) }
+                await store.perform("Staging…", success: "File staged", reload: .workingTree) { try await $0.stage([path]) }
                 diffRefresh += 1
             }
             return
@@ -273,12 +273,12 @@ struct ChangesView: View {
             pendingHunkDiscard = PendingHunkDiscard(path: path, hunk: hunk)
         case .stage:
             Task {
-                await store.perform("Staging hunk…", success: "Hunk staged") { try await $0.applyHunk(.stage, path: path, hunk: hunk) }
+                await store.perform("Staging hunk…", success: "Hunk staged", reload: .workingTree) { try await $0.applyHunk(.stage, path: path, hunk: hunk) }
                 diffRefresh += 1
             }
         case .unstage:
             Task {
-                await store.perform("Unstaging hunk…", success: "Hunk unstaged") { try await $0.applyHunk(.unstage, path: path, hunk: hunk) }
+                await store.perform("Unstaging hunk…", success: "Hunk unstaged", reload: .workingTree) { try await $0.applyHunk(.unstage, path: path, hunk: hunk) }
                 diffRefresh += 1
             }
         }
@@ -286,8 +286,8 @@ struct ChangesView: View {
 
     private func toggle(_ c: FileChange) {
         let paths = [c.path]
-        if c.staged { Task { await store.perform("Unstaging…") { try await $0.unstage(paths) } } }
-        else { Task { await store.perform("Staging…") { try await $0.stage(paths) } } }
+        if c.staged { Task { await store.perform("Unstaging…", reload: .workingTree) { try await $0.unstage(paths) } } }
+        else { Task { await store.perform("Staging…", reload: .workingTree) { try await $0.stage(paths) } } }
     }
 
     /// Keep selection valid when files move between sections or disappear.
@@ -797,5 +797,82 @@ struct StashDetailView: View {
             }
         }
         .padding(.horizontal, 16).padding(.vertical, 12)
+    }
+}
+
+// MARK: - Split
+
+/// Two panes with a draggable divider where only the leading pane has a width of its own.
+///
+/// Used instead of `HSplitView`: that wraps each pane in its own hosting view and re-proposes sizes to both on every
+/// layout, so opening / closing the sidebar (which resizes this whole screen on every animation frame) re-laid out the
+/// file list and the commit composer (a `List`, a `TextEditor` and glass controls) each frame. Here the leading pane
+/// is always proposed the same fixed width, so SwiftUI reuses its layout and only the trailing pane follows the window.
+private struct FixedLeadingSplit<Leading: View, Trailing: View>: View {
+    let width: (min: CGFloat, ideal: CGFloat, max: CGFloat)
+    let trailingMin: CGFloat
+    @AppStorage private var stored: Double
+    @State private var dragStart: Double?
+    private let leading: Leading
+    private let trailing: Trailing
+
+    init(width: (min: CGFloat, ideal: CGFloat, max: CGFloat), trailingMin: CGFloat, storageKey: String,
+         @ViewBuilder leading: () -> Leading, @ViewBuilder trailing: () -> Trailing) {
+        self.width = width
+        self.trailingMin = trailingMin
+        _stored = AppStorage(wrappedValue: Double(width.ideal), storageKey)
+        self.leading = leading()
+        self.trailing = trailing()
+    }
+
+    private var leadingWidth: CGFloat { min(width.max, max(width.min, CGFloat(stored))) }
+
+    var body: some View {
+        HStack(spacing: 0) {
+            leading
+                .frame(width: leadingWidth)
+                .frame(maxHeight: .infinity)
+            handle
+                .zIndex(1)   // above both panes, so the whole grab area (which overlaps them) takes the drag
+            trailing
+                .frame(minWidth: trailingMin, maxWidth: .infinity, maxHeight: .infinity)
+        }
+    }
+
+    /// A 1pt separator with a wider hit area for dragging.
+    private var handle: some View {
+        Rectangle()
+            .fill(Color(nsColor: .separatorColor))
+            .frame(width: 1)
+            .frame(maxHeight: .infinity)
+            .overlay {
+                Color.clear
+                    .frame(width: 9)
+                    .contentShape(Rectangle())
+                    .pointerStyleColumnResize()
+                    .gesture(
+                        DragGesture(minimumDistance: 1, coordinateSpace: .global)
+                            .onChanged { drag in
+                                let start = dragStart ?? Double(leadingWidth)
+                                dragStart = start
+                                let next = min(Double(width.max), max(Double(width.min), start + drag.translation.width))
+                                if next != stored { stored = next }
+                            }
+                            .onEnded { _ in dragStart = nil }
+                    )
+            }
+    }
+}
+
+private extension View {
+    @ViewBuilder
+    func pointerStyleColumnResize() -> some View {
+        if #available(macOS 15.0, *) {
+            self.pointerStyle(.columnResize)
+        } else {
+            self.onHover { inside in
+                if inside { NSCursor.resizeLeftRight.push() } else { NSCursor.pop() }
+            }
+        }
     }
 }

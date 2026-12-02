@@ -114,13 +114,15 @@ final class MergeResolverModel {
             if theirsBranch == nil, let sha = heads.theirs {
                 theirsBranch = store.refs.first { $0.target == sha && $0.kind != .tag }?.name
             }
-            header = MergeHeaderInfo(oursCommit: ours, theirsCommit: theirs,
-                                     oursSHA: heads.ours, theirsSHA: heads.theirs,
-                                     oursBranch: oursBranch,
-                                     theirsBranch: theirsBranch ?? MergeHeaderInfo.shortSHA(heads.theirs),
-                                     inMerge: heads.theirs != nil)
+            let loaded = MergeHeaderInfo(oursCommit: ours, theirsCommit: theirs,
+                                         oursSHA: heads.ours, theirsSHA: heads.theirs,
+                                         oursBranch: oursBranch,
+                                         theirsBranch: theirsBranch ?? MergeHeaderInfo.shortSHA(heads.theirs),
+                                         inMerge: heads.theirs != nil)
+            // Re-assigning an equal value still invalidates every view that reads `header`.
+            if header != loaded { header = loaded }
         } catch {
-            header = nil
+            if header != nil { header = nil }
         }
     }
 

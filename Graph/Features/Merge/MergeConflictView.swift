@@ -6,9 +6,9 @@ struct MergeConflictView: View {
     @State private var model: MergeResolverModel
     @State private var showAbortConfirm = false
 
-    init(store: RepositoryStore) {
+    init(store: RepositoryStore, model: MergeResolverModel? = nil) {
         self.store = store
-        _model = State(initialValue: MergeResolverModel(store: store))
+        _model = State(initialValue: model ?? MergeResolverModel(store: store))
     }
 
     var body: some View {
@@ -86,43 +86,15 @@ struct MergeConflictView: View {
                 .frame(width: 220)
             Divider()
             VStack(spacing: 0) {
-                topBar
-                MergeHeaderCards(header: model.header, session: model.session)
+                MergeTopBar(model: model)
+                MergeHeaderCards(header: model.header, fileLevelTitle: model.session?.fileLevel?.title)
+                    .equatable()
                     .padding(.horizontal, 14).padding(.bottom, 10)
                 panes
                 Divider()
-                bottomBar
+                MergeBottomBar(model: model, showAbortConfirm: $showAbortConfirm)
             }
         }
-    }
-
-    private var title: String {
-        guard let s = model.session else { return model.selectedPath.map { ($0 as NSString).lastPathComponent } ?? "Conflicts" }
-        let l = model.layout
-        let name = (s.path as NSString).lastPathComponent
-        return "\(name) — \(l.additions) Additions, \(l.deletions) Deletions, \(l.changes) Changes, \(s.hunks.count) Conflicts"
-    }
-
-    private var topBar: some View {
-        HStack(spacing: 12) {
-            Text(title).appFont(.body, .bold).lineLimit(1).truncationMode(.middle)
-                .frame(maxWidth: .infinity, alignment: .leading)
-            statusCapsule.fixedSize()
-        }
-        .padding(.horizontal, 16).padding(.vertical, 10)
-    }
-
-    private var statusCapsule: some View {
-        let n = model.totalUnresolved
-        return HStack(spacing: 8) {
-            Text(n == 0 ? "All Conflicts Resolved" : "\(n) Unresolved Conflict\(n == 1 ? "" : "s")")
-                .appFont(.body, .semibold)
-            Image(systemName: n == 0 ? "checkmark.circle.fill" : "exclamationmark.triangle.fill")
-                .foregroundStyle(n == 0 ? Palette.addition : Palette.conflict)
-        }
-        .padding(.horizontal, 16).padding(.vertical, 7)
-        .glassCapsule(tint: n == 0 ? Palette.addition : nil)
-        .animation(.snappy, value: n == 0)
     }
 
     private var panes: some View {
@@ -147,10 +119,68 @@ struct MergeConflictView: View {
         }
         .background(Palette.surface)
     }
+}
 
-    // MARK: Bottom bar
+enum MergeMetrics {
+    static let connector: CGFloat = 44
+    static let rowHeight: CGFloat = 19
+    static let numberWidth: CGFloat = 44
+}
 
-    private var bottomBar: some View {
+// MARK: - Top bar
+
+private struct MergeTopBar: View {
+    let model: MergeResolverModel
+
+    private var title: String {
+        guard let s = model.session else { return model.selectedPath.map { ($0 as NSString).lastPathComponent } ?? "Conflicts" }
+        let l = model.layout
+        let name = (s.path as NSString).lastPathComponent
+        return "\(name) — \(l.additions) Additions, \(l.deletions) Deletions, \(l.changes) Changes, \(s.hunks.count) Conflicts"
+    }
+
+    var body: some View {
+        HStack(spacing: 12) {
+            Text(title).appFont(.body, .bold).lineLimit(1).truncationMode(.middle)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            statusCapsule.fixedSize()
+        }
+        .padding(.horizontal, 16).padding(.vertical, 10)
+    }
+
+    /// The glass stays constant; "all resolved" is a cheap tint laid over it. Swapping the glass tint
+    /// (or animating it) re-renders the glass and costs ~150ms per toggle.
+    private var statusCapsule: some View {
+        let n = model.totalUnresolved
+        let done = n == 0
+        return HStack(spacing: 8) {
+            Text(done ? "All Conflicts Resolved" : "\(n) Unresolved Conflict\(n == 1 ? "" : "s")")
+                .appFont(.body, .semibold)
+            Image(systemName: done ? "checkmark.circle.fill" : "exclamationmark.triangle.fill")
+                .foregroundStyle(done ? Palette.addition : Palette.conflict)
+        }
+        .padding(.horizontal, 16).padding(.vertical, 7)
+        .glassCapsule()
+        .overlay { Capsule().fill(Palette.addition.opacity(done ? 0.2 : 0)).allowsHitTesting(false) }
+    }
+}
+
+// MARK: - Bottom bar
+
+private struct BarWidthKey: PreferenceKey {
+    static let defaultValue: CGFloat = .infinity
+    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) { value = nextValue() }
+}
+
+private struct MergeBottomBar: View {
+    let model: MergeResolverModel
+    @Binding var showAbortConfirm: Bool
+    /// Below this width the file actions drop their text labels. (Replaces `ViewThatFits`, which re-measured two
+    /// copies of every glass button on each update — ~250ms per conflict action.)
+    @State private var compact = false
+    private static let compactBelow: CGFloat = 1160
+
+    var body: some View {
         let s = model.session
         let count = s?.hunks.count ?? 0
         let idx = (model.hunkIndex ?? 0) + 1
@@ -214,13 +244,19 @@ struct MergeConflictView: View {
 
             Spacer(minLength: 0)
 
-            ViewThatFits(in: .horizontal) {
-                fileActions.labelStyle(.titleAndIcon).fixedSize()
+            if compact {
                 fileActions.labelStyle(.iconOnly).fixedSize()
+            } else {
+                fileActions.labelStyle(.titleAndIcon).fixedSize()
             }
         }
         .padding(.horizontal, 14).padding(.vertical, 10)
         .background(Palette.surface)
+        .background(GeometryReader { Color.clear.preference(key: BarWidthKey.self, value: $0.size.width) })
+        .onPreferenceChange(BarWidthKey.self) { w in
+            let c = w < Self.compactBelow
+            if c != compact { compact = c }
+        }
     }
 
     @ViewBuilder
@@ -310,12 +346,6 @@ struct MergeConflictView: View {
     }
 }
 
-enum MergeMetrics {
-    static let connector: CGFloat = 44
-    static let rowHeight: CGFloat = 19
-    static let numberWidth: CGFloat = 44
-}
-
 // MARK: - File list
 
 private struct MergeFileList: View {
@@ -393,9 +423,9 @@ private struct MergeFileList: View {
 
 // MARK: - Header cards
 
-private struct MergeHeaderCards: View {
+private struct MergeHeaderCards: View, Equatable {
     let header: MergeHeaderInfo?
-    let session: MergeFileSession?
+    let fileLevelTitle: String?
 
     var body: some View {
         HStack(alignment: .top, spacing: 12) {
@@ -415,8 +445,8 @@ private struct MergeHeaderCards: View {
                     .appFont(.detail).foregroundStyle(.secondary)
                     .multilineTextAlignment(.center).lineLimit(2)
             }
-            if let fl = session?.fileLevel {
-                Text(fl.title).appFont(.caption, .medium).foregroundStyle(Palette.conflict)
+            if let title = fileLevelTitle {
+                Text(title).appFont(.caption, .medium).foregroundStyle(Palette.conflict)
             }
         }
         .frame(maxWidth: .infinity, minHeight: 52)

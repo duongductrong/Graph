@@ -53,6 +53,7 @@ final class DiffViewModel {
     @ObservationIgnored var hunkHandler: ((HunkAction, HunkEntry, String) -> Void)?
 
     private var loadTask: Task<Void, Never>?
+    private var reloadDebounce: Task<Void, Never>?
     private var generation = 0
 
     init(repo: GitRepository, source: DiffSource) {
@@ -147,8 +148,20 @@ final class DiffViewModel {
 
     func performHunk(_ action: HunkAction, _ entry: HunkEntry) { hunkHandler?(action, entry, source.path) }
 
+    /// Reloads shortly after the last call, so the several triggers a single stage / unstage fires
+    /// (status change, explicit refresh) result in one load instead of a cancelled one plus a real one.
+    func reloadSoon(keepPosition: Bool = true) {
+        reloadDebounce?.cancel()
+        reloadDebounce = Task { [weak self] in
+            try? await Task.sleep(for: .milliseconds(40))
+            guard !Task.isCancelled else { return }
+            self?.reload(keepPosition: keepPosition)
+        }
+    }
+
     /// Reloads the diff. `keepPosition` keeps the scroll offset and selected change (used after staging a hunk).
     func reload(keepPosition: Bool = false) {
+        reloadDebounce?.cancel()
         loadTask?.cancel()
         generation += 1
         let gen = generation
@@ -163,22 +176,41 @@ final class DiffViewModel {
                 guard gen == generation else { return }
                 sideA = a; sideB = b; sidesResolved = true
             }
-            let r = await DiffLoader.load(repo: repo, a: a, b: b, ignoreWhitespace: ws, highlight: highlight)
+            var published = false
             var entries: [Int: HunkEntry] = [:]
-            // Whitespace-insensitive blocks no longer line up with git's hunks, so don't offer buttons then.
-            if editing, !ws, case .document(let d, _, _) = r {
-                entries = await DiffLoader.hunkEntries(source: source, repo: repo, document: d)
+            // The un-highlighted diff goes on screen right away; colours follow when the highlighter is done.
+            let r = await DiffLoader.load(repo: repo, a: a, b: b, ignoreWhitespace: ws, highlight: highlight) { [weak self] early in
+                guard let self, gen == self.generation, !Task.isCancelled else { return }
+                entries = await Self.hunkEntries(for: early, source: source, repo: repo, editing: editing, ignoreWhitespace: ws)
+                guard gen == self.generation, !Task.isCancelled else { return }
+                self.publish(early, entries: entries, keepPosition: keepPosition, firstPublish: true)
+                published = true
+            }
+            if !published {
+                entries = await Self.hunkEntries(for: r, source: source, repo: repo, editing: editing, ignoreWhitespace: ws)
             }
             guard gen == generation, !Task.isCancelled else { return }
-            result = r
-            hunkEntries = entries
+            publish(r, entries: entries, keepPosition: keepPosition, firstPublish: !published)
             isLoading = false
             loadTask = nil
-            if let d = document, !d.blocks.isEmpty {
-                currentChange = min(currentChange, d.blocks.count - 1)
-                if !keepPosition { scrollRequest += 1 }
-            }
         }
+    }
+
+    private func publish(_ r: DiffLoadResult, entries: [Int: HunkEntry], keepPosition: Bool, firstPublish: Bool) {
+        result = r
+        hunkEntries = entries
+        if let d = document, !d.blocks.isEmpty {
+            currentChange = min(currentChange, d.blocks.count - 1)
+            if !keepPosition, firstPublish { scrollRequest += 1 }
+        }
+    }
+
+    /// Pairs git's hunks with the document's blocks. Whitespace-insensitive blocks no longer line up with git's
+    /// hunks, so no buttons are offered then.
+    private static func hunkEntries(for r: DiffLoadResult, source: DiffSource, repo: GitRepository,
+                                    editing: Bool, ignoreWhitespace: Bool) async -> [Int: HunkEntry] {
+        guard editing, !ignoreWhitespace, case .document(let d, _, _) = r else { return [:] }
+        return await DiffLoader.hunkEntries(source: source, repo: repo, document: d)
     }
 
     // MARK: Navigation

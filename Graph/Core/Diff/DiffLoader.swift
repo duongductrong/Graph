@@ -106,7 +106,13 @@ enum DiffLoader {
         return false
     }
 
-    static func load(repo: GitRepository, a: DiffSide, b: DiffSide, ignoreWhitespace: Bool, highlight: Bool = false) async -> DiffLoadResult {
+    /// Loads and diffs the two sides.
+    ///
+    /// Highlighting is the slowest step, so when part of it isn't cached and `preview` is given, the finished diff
+    /// is handed to `preview` first without (or with only the cached) syntax colours, and the fully highlighted
+    /// result is returned afterwards.
+    static func load(repo: GitRepository, a: DiffSide, b: DiffSide, ignoreWhitespace: Bool, highlight: Bool = false,
+                     preview: (@MainActor (DiffLoadResult) async -> Void)? = nil) async -> DiffLoadResult {
         do {
             async let ca = contents(a, repo: repo)
             async let cb = contents(b, repo: repo)
@@ -129,18 +135,33 @@ enum DiffLoader {
                 ops = LineDiff.diffLines(old, new, ignoreWhitespace: ignoreWhitespace)
             }
             try Task.checkCancellation()
-            var oldSyntax: [[SyntaxSpan]]?, newSyntax: [[SyntaxSpan]]?
-            if highlight, let language = SyntaxLanguage.detect(path: b.path) ?? SyntaxLanguage.detect(path: a.path) {
-                async let o = Self.spans(oldLines, language)
-                async let n = Self.spans(newLines, language)
-                (oldSyntax, newSyntax) = await (o, n)
+
+            let wordDiff = oldLines.count + newLines.count <= largeFileLineLimit * 2
+            func result(_ oldSyntax: [[SyntaxSpan]]?, _ newSyntax: [[SyntaxSpan]]?) -> DiffLoadResult {
+                let doc = DiffDocument.build(old: oldLines, new: newLines, ops: ops, wordDiff: wordDiff,
+                                             oldSyntax: oldSyntax, newSyntax: newSyntax)
+                return .document(doc, a: DiffSideInfo(exists: oldText != nil, lineCount: oldLines.count),
+                                 b: DiffSideInfo(exists: newText != nil, lineCount: newLines.count))
+            }
+
+            guard highlight, let language = SyntaxLanguage.detect(path: b.path) ?? SyntaxLanguage.detect(path: a.path) else {
+                return result(nil, nil)
+            }
+            let cache = SyntaxCache.shared
+            let oldKey = SyntaxCache.key(lines: oldLines, language: language)
+            let newKey = SyntaxCache.key(lines: newLines, language: language)
+            let cachedOld = cache.entry(for: oldKey), cachedNew = cache.entry(for: newKey)
+            if let cachedOld, let cachedNew { return result(cachedOld.spans, cachedNew.spans) }
+
+            if let preview {
+                await preview(result(cachedOld?.spans, cachedNew?.spans))
                 try Task.checkCancellation()
             }
-            let doc = DiffDocument.build(old: oldLines, new: newLines, ops: ops,
-                                         wordDiff: oldLines.count + newLines.count <= largeFileLineLimit * 2,
-                                         oldSyntax: oldSyntax, newSyntax: newSyntax)
-            return .document(doc, a: DiffSideInfo(exists: oldText != nil, lineCount: oldLines.count),
-                             b: DiffSideInfo(exists: newText != nil, lineCount: newLines.count))
+            async let o = Self.spans(oldLines, language, key: oldKey, cached: cachedOld)
+            async let n = Self.spans(newLines, language, key: newKey, cached: cachedNew)
+            let (oldSyntax, newSyntax) = await (o, n)
+            try Task.checkCancellation()
+            return result(oldSyntax, newSyntax)
         } catch is CancellationError {
             return .failed("Cancelled")
         } catch {
@@ -148,10 +169,14 @@ enum DiffLoader {
         }
     }
 
-    /// Highlights off the caller's executor so both sides run in parallel.
-    private static func spans(_ lines: [String], _ language: SyntaxLanguage) async -> [[SyntaxSpan]]? {
-        await Task.detached(priority: .userInitiated) {
-            TreeSitterHighlighter.shared.highlight(lines: lines, language: language)
+    /// Highlights off the caller's executor so both sides run in parallel (unless `cached` already has the answer).
+    private static func spans(_ lines: [String], _ language: SyntaxLanguage, key: SyntaxCache.Key,
+                              cached: SyntaxCache.Entry?) async -> [[SyntaxSpan]]? {
+        if let cached { return cached.spans }
+        return await Task.detached(priority: .userInitiated) {
+            let spans = TreeSitterHighlighter.shared.highlight(lines: lines, language: language)
+            SyntaxCache.shared.store(spans, for: key)
+            return spans
         }.value
     }
 

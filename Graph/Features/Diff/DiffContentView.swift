@@ -29,13 +29,13 @@ struct DiffContentView: View {
         DiffBody(model: model, embedded: true)
             .onChange(of: source) { _, s in model.setSource(s, repo: repo) }
             .onChange(of: repo.url) { _, _ in model.setSource(source, repo: repo) }
-            .onChange(of: refreshToken) { _, _ in model.reload(keepPosition: true) }
+            .onChange(of: refreshToken) { _, _ in model.reloadSoon() }
     }
 }
 
 // MARK: - Metrics
 
-struct DiffMetrics {
+struct DiffMetrics: Equatable {
     static let fontSize: CGFloat = CodeFont.size
     static let codeFont = CodeFont.line
     static let gutterFont = CodeFont.gutter
@@ -138,36 +138,44 @@ struct DiffRowsView: View {
         let layout = mode == .sideBySide ? document.sideBySide : document.unified
         let items = layout.displayItems(expanded: model.expanded)
         let metrics = DiffMetrics(document: document)
-        GeometryReader { geo in
-            ScrollViewReader { proxy in
-                ScrollView(.vertical) {
-                    LazyVStack(spacing: 0) {
-                        ForEach(items) { item in
-                            itemView(item, layout: layout, mode: mode, metrics: metrics, totalWidth: geo.size.width)
-                        }
+        // Rows are width-agnostic (they fill whatever they are given) and `Equatable`: there is no `GeometryReader`
+        // here, so resizing the pane (sidebar open / close, window drag) lays the visible rows out again but never
+        // re-runs the body of this view or of its rows.
+        ScrollViewReader { proxy in
+            ScrollView(.vertical) {
+                LazyVStack(spacing: 0) {
+                    ForEach(items) { item in
+                        itemView(item, layout: layout, mode: mode, metrics: metrics)
                     }
-                    .frame(width: geo.size.width)
-                    .padding(.bottom, 24)
                 }
-                .id(mode)
-                .background(HorizontalWheelReader { dx in
-                    guard !model.wrapLines else { return }
-                    let maxOffset = maxHorizontalOffset(viewportWidth: geo.size.width, mode: mode, metrics: metrics)
-                    model.horizontalOffset = min(maxOffset, max(0, model.horizontalOffset - dx))
-                })
-                .onChange(of: geo.size.width) { _, w in
-                    let maxOffset = maxHorizontalOffset(viewportWidth: w, mode: mode, metrics: metrics)
-                    if model.horizontalOffset > maxOffset { model.horizontalOffset = maxOffset }
-                }
-                .onChange(of: mode) { _, newMode in
-                    let maxOffset = maxHorizontalOffset(viewportWidth: geo.size.width, mode: newMode, metrics: metrics)
-                    if model.horizontalOffset > maxOffset { model.horizontalOffset = maxOffset }
-                }
-                .onChange(of: model.scrollRequest) { _, _ in scroll(proxy, layout: layout) }
-                .onAppear { scroll(proxy, layout: layout, animated: false) }
+                .padding(.bottom, 24)
             }
+            .id(mode)
+            .background(HorizontalWheelReader { dx in
+                guard !model.wrapLines else { return }
+                let maxOffset = maxHorizontalOffset(viewportWidth: viewport.width, mode: mode, metrics: metrics)
+                model.horizontalOffset = min(maxOffset, max(0, model.horizontalOffset - dx))
+            })
+            .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { w in
+                viewport.width = w
+                let maxOffset = maxHorizontalOffset(viewportWidth: w, mode: mode, metrics: metrics)
+                if model.horizontalOffset > maxOffset {
+                    // Hop out of the layout pass before touching observable state.
+                    Task { @MainActor in model.horizontalOffset = min(model.horizontalOffset, maxOffset) }
+                }
+            }
+            .onChange(of: mode) { _, newMode in
+                let maxOffset = maxHorizontalOffset(viewportWidth: viewport.width, mode: newMode, metrics: metrics)
+                if model.horizontalOffset > maxOffset { model.horizontalOffset = maxOffset }
+            }
+            .onChange(of: model.scrollRequest) { _, _ in scroll(proxy, layout: layout) }
+            .onAppear { scroll(proxy, layout: layout, animated: false) }
         }
     }
+
+    /// The scroll view's live width. A plain reference: updating it must not invalidate the body.
+    private final class Viewport { var width: CGFloat = 0 }
+    @State private var viewport = Viewport()
 
     private func maxHorizontalOffset(viewportWidth: CGFloat, mode: DiffViewMode, metrics: DiffMetrics) -> CGFloat {
         let codeWidth: CGFloat
@@ -180,16 +188,16 @@ struct DiffRowsView: View {
     }
 
     @ViewBuilder
-    private func itemView(_ item: DiffDisplayItem, layout: DiffLayout, mode: DiffViewMode, metrics: DiffMetrics, totalWidth: CGFloat) -> some View {
+    private func itemView(_ item: DiffDisplayItem, layout: DiffLayout, mode: DiffViewMode, metrics: DiffMetrics) -> some View {
         switch item {
         case .row(let i):
             let row = layout.rows[i]
             let block = row.block.map { document.blocks[$0] }
             Group {
                 if mode == .sideBySide {
-                    SideBySideRowView(row: row, block: block, model: model, metrics: metrics, totalWidth: totalWidth)
+                    SideBySideRowView(row: row, block: block, model: model, metrics: metrics).equatable()
                 } else {
-                    UnifiedRowView(row: row, block: block, model: model, metrics: metrics, blocksStyle: mode == .blocks, totalWidth: totalWidth)
+                    UnifiedRowView(row: row, block: block, model: model, metrics: metrics, blocksStyle: mode == .blocks).equatable()
                 }
             }
             .overlay(alignment: .topTrailing) {
@@ -327,13 +335,26 @@ private func codeText(_ cell: DiffCell, emphasisColor: Color) -> Text {
     return Text(out)
 }
 
+/// The attributed code of one cell. `Equatable` so SwiftUI never re-diffs (character by character) or rebuilds
+/// the attributed string unless the cell itself changed.
+private struct CodeText: View, Equatable {
+    let cell: DiffCell
+    let emphasisColor: Color
+
+    var body: some View { codeText(cell, emphasisColor: emphasisColor) }
+}
+
 /// Code text that is clipped and horizontally offset (no wrap) or wrapping.
+/// The horizontal offset is read here (not in the row) so a scroll tick only re-runs this tiny body;
+/// the `CodeText` inside is skipped.
 private struct CodeLine: View {
-    let text: Text
-    let offset: CGFloat
+    let cell: DiffCell
+    let emphasisColor: Color
+    let model: DiffViewModel
     let wrap: Bool
 
     var body: some View {
+        let text = CodeText(cell: cell, emphasisColor: emphasisColor).equatable()
         if wrap {
             text.font(DiffMetrics.codeFont)
                 .fixedSize(horizontal: false, vertical: true)
@@ -347,7 +368,7 @@ private struct CodeLine: View {
                     text.font(DiffMetrics.codeFont)
                         .lineLimit(1)
                         .fixedSize(horizontal: true, vertical: false)
-                        .offset(x: -offset)
+                        .offset(x: -model.horizontalOffset)
                 }
                 .clipped()
         }
@@ -359,27 +380,24 @@ struct SideBySideRowView: View {
     let block: DiffBlock?
     let model: DiffViewModel
     let metrics: DiffMetrics
-    let totalWidth: CGFloat
 
     var body: some View {
         let isCurrent = row.block != nil && row.block == model.currentChange
         let wrap = model.wrapLines
-        let offset = wrap ? 0 : model.horizontalOffset
-        let paneWidth = max(0, (totalWidth - metrics.connectorWidth) / 2)
         HStack(spacing: 0) {
-            pane(.a, cell: row.left, width: paneWidth, isCurrent: isCurrent, offset: offset, wrap: wrap)
+            pane(.a, cell: row.left, isCurrent: isCurrent, wrap: wrap)
             DiffConnectorCell(row: row, block: block, isCurrent: isCurrent, wrap: wrap, metrics: metrics)
                 .frame(width: metrics.connectorWidth)
                 .frame(maxHeight: .infinity)
-            pane(.b, cell: row.right, width: paneWidth, isCurrent: isCurrent, offset: offset, wrap: wrap)
+            pane(.b, cell: row.right, isCurrent: isCurrent, wrap: wrap)
         }
-        .frame(width: totalWidth)
+        .frame(maxWidth: .infinity)
         .frame(minHeight: metrics.rowHeight)
         .frame(height: wrap ? nil : metrics.rowHeight)
         .fixedSize(horizontal: false, vertical: wrap)
     }
 
-    private func pane(_ side: DiffPaneSide, cell: DiffCell?, width: CGFloat, isCurrent: Bool, offset: CGFloat, wrap: Bool) -> some View {
+    private func pane(_ side: DiffPaneSide, cell: DiffCell?, isCurrent: Bool, wrap: Bool) -> some View {
         let color = block.map { DiffMetrics.color($0.kind) }
         let sideCount = block.map { side == .a ? $0.leftCount : $0.rightCount } ?? 0
         let marker: String = {
@@ -401,13 +419,12 @@ struct SideBySideRowView: View {
                 .foregroundStyle(color ?? .secondary)
                 .frame(width: metrics.markerWidth)
             if let cell {
-                CodeLine(text: codeText(cell, emphasisColor: (color ?? .clear).opacity(0.30)), offset: offset, wrap: wrap)
+                CodeLine(cell: cell, emphasisColor: (color ?? .clear).opacity(0.30), model: model, wrap: wrap)
             } else {
                 Spacer(minLength: 0)
             }
         }
-        .frame(width: width, alignment: .topLeading)
-        .frame(maxHeight: .infinity, alignment: .topLeading)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .background {
             if let color, cell != nil {
                 color.opacity(isCurrent ? 0.24 : 0.12)
@@ -426,6 +443,14 @@ struct SideBySideRowView: View {
             }
         }
         .clipped()
+    }
+}
+
+/// A row only depends on its data and on the model properties it reads (tracked by Observation), never on
+/// the width, so `.equatable()` lets SwiftUI skip it while the pane is being resized.
+extension SideBySideRowView: Equatable {
+    static func == (l: Self, r: Self) -> Bool {
+        l.row == r.row && l.block == r.block && l.metrics == r.metrics && l.model === r.model
     }
 }
 
@@ -481,12 +506,10 @@ struct UnifiedRowView: View {
     let model: DiffViewModel
     let metrics: DiffMetrics
     let blocksStyle: Bool
-    let totalWidth: CGFloat
 
     var body: some View {
         let isCurrent = row.block != nil && row.block == model.currentChange
         let wrap = model.wrapLines
-        let offset = wrap ? 0 : model.horizontalOffset
         let lineColor: Color? = row.kind == .deleted ? Palette.deletion : (row.kind == .added ? Palette.addition : nil)
         let tint: Color? = blocksStyle ? block.map { DiffMetrics.color($0.kind) } : lineColor
         let cell = row.right ?? row.left
@@ -509,10 +532,10 @@ struct UnifiedRowView: View {
                 .foregroundStyle(lineColor ?? .secondary)
                 .frame(width: metrics.markerWidth)
             if let cell {
-                CodeLine(text: codeText(cell, emphasisColor: (lineColor ?? .clear).opacity(0.32)), offset: offset, wrap: wrap)
+                CodeLine(cell: cell, emphasisColor: (lineColor ?? .clear).opacity(0.32), model: model, wrap: wrap)
             }
         }
-        .frame(width: totalWidth, alignment: .leading)
+        .frame(maxWidth: .infinity, alignment: .leading)
         .frame(minHeight: metrics.rowHeight)
         .frame(height: wrap ? nil : metrics.rowHeight)
         .fixedSize(horizontal: false, vertical: wrap)
@@ -528,6 +551,12 @@ struct UnifiedRowView: View {
             }
         }
         .clipped()
+    }
+}
+
+extension UnifiedRowView: Equatable {
+    static func == (l: Self, r: Self) -> Bool {
+        l.row == r.row && l.block == r.block && l.metrics == r.metrics && l.model === r.model && l.blocksStyle == r.blocksStyle
     }
 }
 

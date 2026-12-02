@@ -175,12 +175,12 @@ final class RepositoryStore {
 
     func stageAllChanges() async {
         guard !status.unstaged.isEmpty else { return }
-        await perform("Staging…") { try await $0.stageAll() }
+        await perform("Staging…", reload: .workingTree) { try await $0.stageAll() }
     }
 
     func unstageAllChanges() async {
         guard !status.staged.isEmpty else { return }
-        await perform("Unstaging…") { try await $0.unstageAll() }
+        await perform("Unstaging…", reload: .workingTree) { try await $0.unstageAll() }
     }
 
     // MARK: - Loading
@@ -194,10 +194,12 @@ final class RepositoryStore {
             async let st = repo.stashes()
             async let h = repo.headSHA()
             let (refs, status, stashes, head) = try await (r, s, st, h)
-            self.refs = refs
-            self.status = status
-            self.stashes = stashes
-            self.headSHA = head
+            // `@Observable` notifies on every assignment, equal or not: skip no-ops so views that read these
+            // don't re-render (and the commit graph isn't rebuilt) when nothing changed.
+            if self.refs != refs { self.refs = refs }
+            if self.status != status { self.status = status }
+            if self.stashes != stashes { self.stashes = stashes }
+            if self.headSHA != head { self.headSHA = head }
             await reloadCommits()
             if !status.conflicted.isEmpty, sidebarSelection == .history || sidebarSelection == nil {
                 sidebarSelection = .conflicts
@@ -220,20 +222,33 @@ final class RepositoryStore {
                 byTarget[ref.target, default: []].append(ref)
             }
             for i in list.indices { list[i].refs = byTarget[list[i].id] ?? [] }
-            commits = list
+            if commits != list { commits = list }
         } catch {
             show(error)
         }
     }
 
     func refreshStatus() async {
-        do { status = try await repo.status() } catch { show(error) }
+        do {
+            let s = try await repo.status()
+            if s != status { status = s }
+        } catch { show(error) }
     }
 
     // MARK: - Actions
 
+    /// What `perform` refreshes afterwards.
+    enum ReloadScope {
+        /// Refs, status, stashes, HEAD and the commit list.
+        case full
+        /// Only the working-tree status. For stage / unstage / discard, which can't move refs or history:
+        /// skips `git log --all`, which dominates the cost on big repositories.
+        case workingTree
+    }
+
     /// Runs a mutating git operation, shows progress + errors, then reloads.
-    func perform(_ label: String, success: String? = nil, _ op: @escaping @Sendable (GitRepository) async throws -> Void) async {
+    func perform(_ label: String, success: String? = nil, reload scope: ReloadScope = .full,
+                 _ op: @escaping @Sendable (GitRepository) async throws -> Void) async {
         busyOperation = label
         defer { busyOperation = nil }
         var failed = false
@@ -244,7 +259,10 @@ final class RepositoryStore {
             failed = true
             show(error)
         }
-        await reload()
+        switch scope {
+        case .full: await reload()
+        case .workingTree: await refreshStatus()
+        }
         // A merge/rebase/cherry-pick that stops on conflicts is not a failure: point at the next step.
         if failed, let op = status.operation, !status.conflicted.isEmpty {
             toast = Toast(kind: .info, message: "\(op.title) stopped on conflicts. Resolve them, then continue or abort.")
