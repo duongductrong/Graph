@@ -61,8 +61,9 @@ System text styles map onto it: `caption`/`caption2` â†’ micro, `subheadline` â†
 | Lanes | `lanes`, `lane(i)` (wraps) |
 | Change | `addition`, `deletion`, `modification`, `conflict`, `mergeOurs`, `mergeTheirs`, `accent` |
 | Change tints | `additionBG`, `deletionBG`, `modificationBG`, `conflictBG`, `conflictBGStrong`, `mergeOursBG`, `mergeTheirsBG`, `mergeOursHeaderBG`, `mergeTheirsHeaderBG`, `resolvedBG` (adaptive: restrained in dark) |
-| Syntax | `syntax(_ token:)` (adaptive; `nil` for operators and punctuation = default text colour) |
+| Syntax | `syntaxNSColor(_ token:)` (adaptive; `nil` for operators and punctuation = default text colour) |
 | Status | `info`, `positive`, `warning`, `critical` |
+| Drawn cells | `additionNS`, `deletionNS`, `modificationNS`, `conflictNS`, `nsColor(for: FileStatusCode)`: the same colours for CoreGraphics code |
 | Other | `onFill` (text on a solid fill), `surface` (clear), `color(for: FileStatusCode)` |
 
 `accent` is the system accent colour (`Color.accentColor`); the app's AccentColor asset is empty on purpose, so never hard-code a brand hue.
@@ -108,7 +109,9 @@ shadow. Call these, never `.glassEffect` directly, so the look can change in one
 ## Shared components: `Components/`
 
 `AvatarView` (author initials, colour from the name), `FileStatusBadge` (M/A/D/R/U),
-`SideMarker` (A/B diff sides). A view goes in `Components/` only when two or more features use
+`SideMarker` (A/B diff sides), `CanvasText` (CoreText helpers for drawn table cells),
+`GlassBackgroundView` and `RowControlButton` (AppKit glass and buttons for controls inside table rows, where
+SwiftUI would re-render on every scroll frame). A view goes in `Components/` only when two or more features use
 it; until then it stays private to its feature (`RefBadgeView`, `ToastView`).
 
 ## Adding a token

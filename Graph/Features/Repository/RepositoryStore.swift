@@ -12,6 +12,18 @@ enum SidebarItem: Hashable {
     case stash(Stash)
 }
 
+extension SidebarItem {
+    /// ⌘-digit that opens a workspace row. The View menu and the sidebar's keycaps both read it.
+    var shortcutDigit: Character? {
+        switch self {
+        case .history: "1"
+        case .changes: "2"
+        case .conflicts: "3"
+        case .branch, .tag, .stash: nil
+        }
+    }
+}
+
 struct Toast: Identifiable, Equatable {
     enum Kind { case info, success, error }
     let id = UUID()

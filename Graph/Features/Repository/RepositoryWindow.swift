@@ -127,6 +127,8 @@ private struct WorkspaceWindowAccessor: NSViewRepresentable {
     final class WindowObserverView: NSView {
         private let workspace: WorkspaceStore
         private var keyMonitor: Any?
+        private var flagsMonitor: Any?
+        private var resignObserver: NSObjectProtocol?
 
         init(workspace: WorkspaceStore) {
             self.workspace = workspace
@@ -143,14 +145,36 @@ private struct WorkspaceWindowAccessor: NSViewRepresentable {
             workspace.window = window
             keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [workspace] event in
                 MainActor.assumeIsolated {
-                    GraphCommands.handleCloseShortcut(event, workspace: workspace) ? nil : event
+                    workspace.shortcutHints.hide()
+                    return GraphCommands.handleCloseShortcut(event, workspace: workspace) ? nil : event
                 }
+            }
+            // Local monitors are app-wide: only the key window reacts, the others stay clear.
+            flagsMonitor = NSEvent.addLocalMonitorForEvents(matching: .flagsChanged) { [workspace, weak window] event in
+                MainActor.assumeIsolated {
+                    if window?.isKeyWindow == true {
+                        workspace.shortcutHints.flagsChanged(event.modifierFlags)
+                    } else {
+                        workspace.shortcutHints.hide()
+                    }
+                    return event
+                }
+            }
+            resignObserver = NotificationCenter.default.addObserver(
+                forName: NSWindow.didResignKeyNotification, object: window, queue: .main
+            ) { [workspace] _ in
+                MainActor.assumeIsolated { workspace.shortcutHints.hide() }
             }
         }
 
         func removeKeyMonitor() {
             if let keyMonitor { NSEvent.removeMonitor(keyMonitor) }
             keyMonitor = nil
+            if let flagsMonitor { NSEvent.removeMonitor(flagsMonitor) }
+            flagsMonitor = nil
+            if let resignObserver { NotificationCenter.default.removeObserver(resignObserver) }
+            resignObserver = nil
+            workspace.shortcutHints.hide()
         }
     }
 }
@@ -168,6 +192,7 @@ struct RepositoryContentView: View {
             // One instance per recently used repository, kept mounted and only shown for the active one, so a
             // tab switch flips visibility instead of rebuilding the branch list.
             RetainedStoreViews(active: store, warm: warmStores, isLive: isOpenInWorkspace) { SidebarView(store: $0) }
+                .environment(workspace.shortcutHints)
                 .navigationSplitViewColumnWidth(min: Sizing.sidebarWidth.min, ideal: Sizing.sidebarWidth.ideal, max: Sizing.sidebarWidth.max)
         } detail: {
             VStack(spacing: 0) {

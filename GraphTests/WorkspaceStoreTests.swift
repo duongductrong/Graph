@@ -587,3 +587,36 @@ final class WorkspaceStoreTests: XCTestCase {
         XCTAssertEqual(workspace.tabs.map(\.url), [repoA])
     }
 }
+
+@MainActor
+final class ShortcutHintsTests: XCTestCase {
+    private func wait() async throws { try await Task.sleep(for: .milliseconds(120)) }
+
+    func testShowsOnlyAfterCommandIsHeldAlone() async throws {
+        let hints = ShortcutHints(delay: .milliseconds(30))
+        hints.flagsChanged([.command, .shift])
+        try await wait()
+        XCTAssertFalse(hints.isVisible)
+
+        hints.flagsChanged(.command)
+        XCTAssertFalse(hints.isVisible, "Not before the delay")
+        try await wait()
+        XCTAssertTrue(hints.isVisible)
+
+        hints.flagsChanged([])
+        XCTAssertFalse(hints.isVisible)
+    }
+
+    func testQuickShortcutOrFocusLossNeverLeavesHintsUp() async throws {
+        let hints = ShortcutHints(delay: .milliseconds(30))
+        hints.flagsChanged(.command)
+        hints.hide() // key pressed before the delay, e.g. ⌘C
+        try await wait()
+        XCTAssertFalse(hints.isVisible)
+
+        hints.flagsChanged(.command)
+        try await wait()
+        hints.hide() // window resigned key
+        XCTAssertFalse(hints.isVisible)
+    }
+}

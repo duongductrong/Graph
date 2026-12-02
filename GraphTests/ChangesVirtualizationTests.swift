@@ -1,0 +1,339 @@
+import XCTest
+import SwiftUI
+import AppKit
+@testable import Graph
+
+final class ChangeListModelTests: XCTestCase {
+    private func file(_ path: String, staged: Bool, additions: Int = 0) -> FileChange {
+        FileChange(path: path, oldPath: nil, status: .modified, staged: staged, additions: additions)
+    }
+
+    func testRowsAreFlattenedUnderSectionHeaders() {
+        let index = ChangeListIndex(staged: [file("a", staged: true)], unstaged: [file("b", staged: false), file("a", staged: false)])
+        XCTAssertEqual(index.rows.map(\.identity), ["header:staged", "S:a", "header:unstaged", "W:b", "W:a"])
+        XCTAssertEqual(index.row(of: "W:a"), 4)
+        XCTAssertNil(index.change(atRow: 0))
+        XCTAssertNil(index.change(atRow: 9))
+        XCTAssertEqual(index.changes(Set(["W:a", "S:a", "nope"])).map(\.id), ["S:a", "W:a"], "list order, unknown ids dropped")
+        XCTAssertEqual(index.firstFileID, "S:a")
+    }
+
+    func testEmptySectionsHaveNoHeader() {
+        XCTAssertEqual(ChangeListIndex(unstaged: [file("b", staged: false)]).rows.map(\.identity), ["header:unstaged", "W:b"])
+        XCTAssertTrue(ChangeListIndex().rows.isEmpty)
+    }
+
+    func testStructureIgnoresCountsButNotMembership() {
+        let a = ChangeListIndex(unstaged: [file("b", staged: false, additions: 1)])
+        XCTAssertTrue(a.hasSameStructure(as: ChangeListIndex(unstaged: [file("b", staged: false, additions: 2)])))
+        XCTAssertFalse(a.hasSameStructure(as: ChangeListIndex(unstaged: [file("c", staged: false)])))
+    }
+
+    func testSelectionFollowsAFileToTheOtherSection() {
+        let index = ChangeListIndex(staged: [file("a", staged: true)], unstaged: [file("b", staged: false)])
+        let next = index.reconciled(selection: ["W:a"], activeID: "W:a")
+        XCTAssertEqual(next.selection, ["S:a"])
+        XCTAssertEqual(next.activeID, "S:a")
+    }
+
+    func testVanishedSelectionFallsBackAndFirstFileIsPickedWhenNothingIsSelected() {
+        let index = ChangeListIndex(unstaged: [file("b", staged: false), file("c", staged: false)])
+        let first = index.reconciled(selection: [], activeID: nil)
+        XCTAssertEqual(first.selection, ["W:b"])
+        XCTAssertEqual(first.activeID, "W:b")
+        let kept = index.reconciled(selection: ["W:c", "W:gone"], activeID: "W:gone")
+        XCTAssertEqual(kept.selection, ["W:c"])
+        XCTAssertEqual(kept.activeID, "W:c")
+    }
+
+    @MainActor
+    func testCacheOnlyRebuildsWhenFilesChange() {
+        let cache = ChangeListCache()
+        let files = [file("b", staged: false)]
+        _ = cache.index(staged: [], unstaged: files)
+        let version = cache.version
+        _ = cache.index(staged: [], unstaged: files)
+        XCTAssertEqual(cache.version, version)
+        _ = cache.index(staged: [], unstaged: [file("b", staged: false, additions: 3)])
+        XCTAssertEqual(cache.version, version + 1)
+    }
+}
+
+final class DiffTableModelTests: XCTestCase {
+    private func document(lines: Int, changed: Set<Int>) -> DiffDocument {
+        let old = (0..<lines).map { "line \($0)" }
+        let new = old.enumerated().map { changed.contains($0.offset) ? "LINE \($0.offset)" : $0.element }
+        return DiffDocument.build(old: old, new: new, ops: LineDiff.diffLines(old, new, ignoreWhitespace: false))
+    }
+
+    func testItemListFindsRowsAndTheFoldsHidingThem() {
+        let layout = document(lines: 100, changed: [50]).sideBySide
+        let folded = DiffItemList(layout: layout, expanded: [])
+        XCTAssertEqual(folded[0], .collapsed(0))
+        XCTAssertEqual(folded.position(ofRow: 0), 0)
+        XCTAssertEqual(folded.position(ofRow: layout.collapsible[0].upperBound - 1), 0)
+        let change = folded.position(ofRow: 50)!
+        XCTAssertEqual(folded[change], .row(50))
+        XCTAssertEqual(folded.position(ofRow: 99), folded.count - 1)
+        XCTAssertNil(folded.position(ofRow: 100))
+        XCTAssertNil(folded.position(ofRow: -1))
+
+        let expanded = DiffItemList(layout: layout, expanded: [0, 1])
+        XCTAssertEqual(expanded.count, 100)
+        XCTAssertEqual(expanded.position(ofRow: 73), 73)
+    }
+
+    func testWrapBreaksAfterSpacesAndCutsLongWords() {
+        XCTAssertEqual(DiffWrap.lines("", width: 10), [0..<0])
+        XCTAssertEqual(DiffWrap.lines("short", width: 10), [0..<5])
+        XCTAssertEqual(DiffWrap.lines("aaaa bbbb cccc", width: 10), [0..<10, 10..<14])
+        XCTAssertEqual(DiffWrap.lines("abcdefghijklmnop", width: 10), [0..<10, 10..<16])
+        XCTAssertEqual(DiffWrap.lines("ab cdefghijklmnop", width: 10), [0..<3, 3..<13, 13..<17])
+        // A space just past the edge stays on its line instead of pushing the word down.
+        XCTAssertEqual(DiffWrap.lines("aaaa bbbbb cccc", width: 10), [0..<11, 11..<15])
+        XCTAssertEqual(DiffWrap.lines("aaaaaaaaaa ", width: 10), [0..<11])
+        XCTAssertEqual(DiffWrap.lineCount("aaaaaaaaaa ", width: 10), 1)
+        XCTAssertEqual(DiffWrap.lines("漢字 ab", width: 4), [0..<3, 3..<5])
+    }
+
+    func testWrapCountsWideCharactersAsTwoColumnsAndCoversTheWholeText() {
+        XCTAssertEqual(DiffWrap.lines("漢字漢字漢字", width: 4), [0..<2, 2..<4, 4..<6])
+        // Surrogate pairs are never split.
+        XCTAssertEqual(DiffWrap.lines("😀😀😀", width: 4), [0..<4, 4..<6])
+        for text in ["Tiến hành áp dụng ảo hóa cho phần git diff và danh sách tệp", "x = \"漢字 mixed 😀 text\" // trailing"] {
+            for width in [2, 5, 13, 40] {
+                let lines = DiffWrap.lines(text, width: width)
+                XCTAssertEqual(lines.first?.lowerBound, 0)
+                XCTAssertEqual(lines.last?.upperBound, text.utf16.count)
+                XCTAssertTrue(zip(lines, lines.dropFirst()).allSatisfy { $0.upperBound == $1.lowerBound })
+                XCTAssertEqual(lines.count, DiffWrap.lineCount(text, width: width))
+            }
+        }
+    }
+
+    func testOnlyVeryLongASCIILinesAreWindowed() {
+        XCTAssertNil(DiffTextLayout.window(for: String(repeating: "a", count: 500), offset: 3000))
+        XCTAssertNil(DiffTextLayout.window(for: String(repeating: "é", count: 5000), offset: 3000))
+        let long = String(repeating: "a", count: 100_000)
+        XCTAssertEqual(DiffTextLayout.window(for: long, offset: 0), 0)
+        let column = 50_000
+        let start = DiffTextLayout.window(for: long, offset: CGFloat(column) * DiffMetrics.charWidth)!
+        XCTAssertLessThan(start, column)
+        XCTAssertGreaterThan(start, column - 1_000)
+    }
+}
+
+/// Drives the real views in an offscreen window.
+@MainActor
+final class ChangesViewHostingTests: XCTestCase {
+    private func host<V: View>(_ view: V, size: CGSize = CGSize(width: 1200, height: 700)) -> (NSWindow, NSHostingView<V>) {
+        let hv = NSHostingView(rootView: view)
+        let w = NSWindow(contentRect: NSRect(origin: .zero, size: size), styleMask: [.titled, .resizable], backing: .buffered, defer: false)
+        w.isReleasedWhenClosed = false
+        w.animationBehavior = .none
+        w.contentView = hv
+        w.orderBack(nil)
+        return (w, hv)
+    }
+
+    private func settle(_ hv: NSView, until done: () -> Bool = { false }, seconds: TimeInterval = 0.6) async throws {
+        let end = Date().addingTimeInterval(seconds)
+        repeat {
+            RunLoop.main.run(mode: .default, before: Date().addingTimeInterval(0.004))
+            try await Task.sleep(nanoseconds: 5_000_000)
+            hv.layoutSubtreeIfNeeded()
+            hv.displayIfNeeded()
+        } while !done() && Date() < end
+    }
+
+    private func descendants<T: NSView>(_ type: T.Type, in view: NSView) -> [T] {
+        var out: [T] = []
+        if let v = view as? T { out.append(v) }
+        for sub in view.subviews { out += descendants(type, in: sub) }
+        return out
+    }
+
+    private func key(_ code: UInt16, _ characters: String, modifiers: NSEvent.ModifierFlags = [], window: NSWindow) -> NSEvent {
+        NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: modifiers, timestamp: 0,
+                         windowNumber: window.windowNumber, context: nil, characters: characters,
+                         charactersIgnoringModifiers: characters, isARepeat: false, keyCode: code)!
+    }
+
+    func testListSelectsFirstFileAndSpaceStagesTheSelection() async throws {
+        let r = try await TempRepo(initialFiles: ["a.txt": "1\n", "b.txt": "1\n"])
+        try r.write("a.txt", "2\n")
+        try r.write("b.txt", "2\n")
+        let store = RepositoryStore(repo: r.repo)
+        await store.reload()
+        let (w, hv) = host(ChangesView(store: store))
+        defer { w.close() }
+        try await settle(hv)
+        let table = try XCTUnwrap(descendants(ChangeTableView.self, in: hv).first)
+        XCTAssertEqual(table.numberOfRows, 3, "Unstaged header + 2 files")
+        XCTAssertEqual(table.selectedRowIndexes, IndexSet(integer: 1))
+
+        // A header is never part of a selection.
+        let proposed = table.delegate?.tableView?(table, selectionIndexesForProposedSelection: IndexSet(integersIn: 0..<3))
+        XCTAssertEqual(proposed, IndexSet(integersIn: 1..<3))
+
+        table.keyDown(with: key(49, " ", window: w))
+        try await settle(hv, until: { store.status.staged.count == 1 && table.numberOfRows == 4 }, seconds: 8)
+        XCTAssertEqual(store.status.staged.map(\.path), ["a.txt"])
+        try await settle(hv)
+        XCTAssertEqual(table.selectedRowIndexes, IndexSet(integer: 1), "selection follows the file into Staged")
+        let cell = try XCTUnwrap(table.view(atColumn: 0, row: 1, makeIfNecessary: false) as? ChangeCellView)
+        XCTAssertEqual(cell.change?.id, "S:a.txt")
+    }
+
+    func testListOnlyCreatesViewsForVisibleFiles() async throws {
+        let r = try await TempRepo(initialFiles: ["seed": "x\n"])
+        for i in 0..<400 { try r.write("dir/file\(i).txt", "x\n") }
+        let store = RepositoryStore(repo: r.repo)
+        await store.reload()
+        let (w, hv) = host(ChangesView(store: store))
+        defer { w.close() }
+        try await settle(hv)
+        let table = try XCTUnwrap(descendants(ChangeTableView.self, in: hv).first)
+        XCTAssertEqual(table.numberOfRows, 401)
+        table.scrollRowToVisible(400)
+        try await settle(hv)
+        XCTAssertLessThan(descendants(ChangeCellView.self, in: table).count, 60)
+    }
+
+    private func bigDiff(lines: Int = 600, changed: [Int] = [10, 300, 590]) async throws -> (TempRepo, DiffViewModel) {
+        let base = (0..<lines).map { "let value\($0) = \($0)" }
+        let r = try await TempRepo(initialFiles: ["big.swift": base.joined(separator: "\n") + "\n"])
+        var next = base
+        for i in changed { next[i] = "let value\(i) = changed" }
+        try r.write("big.swift", next.joined(separator: "\n") + "\n")
+        let model = DiffViewModel(repo: r.repo, source: .workingTree(path: "big.swift"))
+        model.hunkEditing = true
+        return (r, model)
+    }
+
+    private func visibleLineNumbers(_ table: NSTableView) -> [Int] {
+        let range = table.rows(in: table.visibleRect)
+        return (range.location..<NSMaxRange(range)).compactMap {
+            (table.view(atColumn: 0, row: $0, makeIfNecessary: false) as? DiffCodeCellView)?.content?.row.right?.number
+        }
+    }
+
+    func testDiffRecyclesRowsAndScrollsToTheCurrentChange() async throws {
+        let (r, model) = try await bigDiff()
+        defer { _ = r }
+        let (w, hv) = host(DiffBody(model: model, embedded: true))
+        defer { w.close() }
+        try await settle(hv, until: { model.document != nil && !model.isLoading }, seconds: 10)
+        try await settle(hv)
+        let table = try XCTUnwrap(descendants(DiffNSTableView.self, in: hv).first)
+        XCTAssertTrue(visibleLineNumbers(table).contains(11), "opens on the first change")
+
+        model.expandAll()
+        try await settle(hv)
+        XCTAssertEqual(table.numberOfRows, 600)
+        XCTAssertLessThan(descendants(DiffCodeCellView.self, in: table).count, 120)
+        XCTAssertTrue(visibleLineNumbers(table).contains(11), "expanding keeps the place")
+
+        model.go(to: 2)
+        try await settle(hv, until: { self.visibleLineNumbers(table).contains(591) }, seconds: 3)
+        XCTAssertTrue(visibleLineNumbers(table).contains(591))
+
+        model.mode = .unified
+        try await settle(hv)
+        XCTAssertTrue(visibleLineNumbers(table).contains(591), "a layout switch lands on the current change")
+
+        model.mode = .sideBySide
+        model.wrapLines = true
+        try await settle(hv)
+        w.setContentSize(CGSize(width: 420, height: 700))
+        try await settle(hv)
+        let tall = (0..<table.numberOfRows).contains { table.rect(ofRow: $0).height > 18 && table.rect(ofRow: $0).height != 28 }
+        XCTAssertTrue(tall, "narrow wrapped rows grow")
+    }
+
+    func testOpeningOneFoldInsertsItsRows() async throws {
+        let (r, model) = try await bigDiff()
+        defer { _ = r }
+        let (w, hv) = host(DiffBody(model: model, embedded: true))
+        defer { w.close() }
+        try await settle(hv, until: { model.document != nil && !model.isLoading }, seconds: 10)
+        try await settle(hv)
+        let table = try XCTUnwrap(descendants(DiffNSTableView.self, in: hv).first)
+        let layout = try XCTUnwrap(model.layout)
+        let before = table.numberOfRows
+        model.expanded.insert(1)
+        try await settle(hv)
+        XCTAssertEqual(table.numberOfRows, before + layout.collapsible[1].count - 1)
+        XCTAssertEqual(table.numberOfRows, layout.displayItems(expanded: [1]).count)
+    }
+
+    /// With GRAPH_UI_SNAPSHOT=<dir>: renders each layout, light and dark, for a visual check.
+    func testRenderDiffSnapshots() async throws {
+        guard let dir = ProcessInfo.processInfo.environment["GRAPH_UI_SNAPSHOT"] else { throw XCTSkip("GRAPH_UI_SNAPSHOT not set") }
+        let base = (0..<60).map { "func item\($0)(value: Int) -> String { return \"value \\(value) number \($0)\" } // trailing note" }
+        let r = try await TempRepo(initialFiles: ["Sources/App/View.swift": base.joined(separator: "\n") + "\n"])
+        var next = base
+        next[5] = "func item5(value: Double) -> String { return \"giá trị 漢字\" } // changed"
+        next.insert(contentsOf: ["// added one", "// added two", "// added three"], at: 9)
+        next.removeSubrange(16..<18)
+        try r.write("Sources/App/View.swift", next.joined(separator: "\n") + "\n")
+        try r.write("Sources/App/New.swift", "let a = 1\n")
+        try r.write("README.md", "hello\n")
+        try await r.g("add", "README.md")
+        let store = RepositoryStore(repo: r.repo)
+        await store.reload()
+        for (name, appearance) in [("dark", NSAppearance.Name.darkAqua), ("light", .aqua)] {
+            for (label, mode, wrap) in [("sbs", DiffViewMode.sideBySide, false), ("blocks", .blocks, false),
+                                        ("unified", .unified, false), ("wrap", .sideBySide, true)] {
+                let model = DiffViewModel(repo: r.repo, source: .workingTree(path: "Sources/App/View.swift"))
+                model.hunkEditing = true
+                model.mode = mode
+                model.wrapLines = wrap
+                let view = DiffBody(model: model, embedded: true).background(Color(nsColor: .windowBackgroundColor))
+                let (w, hv) = host(view, size: CGSize(width: 900, height: 520))
+                w.appearance = NSAppearance(named: appearance)
+                try await settle(hv, until: { model.document != nil && !model.isLoading }, seconds: 10)
+                try await settle(hv)
+                write(hv, "\(dir)/diff-\(label)-\(name).png")
+                w.close()
+            }
+            let view = ChangesView(store: store).background(Color(nsColor: .windowBackgroundColor))
+            let (w, hv) = host(view, size: CGSize(width: 900, height: 520))
+            w.appearance = NSAppearance(named: appearance)
+            try await settle(hv, seconds: 2)
+            write(hv, "\(dir)/changes-\(name).png")
+            w.close()
+        }
+    }
+
+    private func write(_ view: NSView, _ path: String) {
+        guard let rep = view.bitmapImageRepForCachingDisplay(in: view.bounds) else { return }
+        view.cacheDisplay(in: view.bounds, to: rep)
+        try? rep.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: path))
+    }
+
+    func testStagingAHunkReloadsInPlace() async throws {
+        let (r, model) = try await bigDiff()
+        var staged: [HunkEntry] = []
+        model.hunkHandler = { _, entry, _ in staged.append(entry) }
+        let (w, hv) = host(DiffBody(model: model, embedded: true))
+        defer { w.close() }
+        try await settle(hv, until: { model.document != nil && !model.isLoading && !model.hunkEntries.isEmpty }, seconds: 10)
+        model.expandAll()
+        try await settle(hv)
+        model.go(to: 1)
+        try await settle(hv, seconds: 1)
+        let table = try XCTUnwrap(descendants(DiffNSTableView.self, in: hv).first)
+        let offset = try XCTUnwrap(table.enclosingScrollView).contentView.bounds.minY
+        XCTAssertGreaterThan(offset, 1000)
+
+        let entry = try XCTUnwrap(model.hunkEntries[1])
+        try await r.repo.applyHunk(.stage, path: "big.swift", hunk: try XCTUnwrap(entry.hunk))
+        let version = model.resultVersion
+        model.reload(keepPosition: true)
+        try await settle(hv, until: { model.resultVersion > version && !model.isLoading }, seconds: 10)
+        try await settle(hv)
+        XCTAssertEqual(model.changeCount, 2)
+        XCTAssertEqual(table.enclosingScrollView!.contentView.bounds.minY, offset, accuracy: 1)
+    }
+}

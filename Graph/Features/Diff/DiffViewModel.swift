@@ -33,6 +33,8 @@ final class DiffViewModel {
     private(set) var sideA: DiffSide
     private(set) var sideB: DiffSide
     private(set) var result: DiffLoadResult?
+    /// Bumped every time `result` / `hunkEntries` are replaced, so views can tell without comparing documents.
+    private(set) var resultVersion = 0
     private(set) var isLoading = false
     private var sidesResolved = false
 
@@ -199,6 +201,7 @@ final class DiffViewModel {
     private func publish(_ r: DiffLoadResult, entries: [Int: HunkEntry], keepPosition: Bool, firstPublish: Bool) {
         result = r
         hunkEntries = entries
+        resultVersion += 1
         if let d = document, !d.blocks.isEmpty {
             currentChange = min(currentChange, d.blocks.count - 1)
             if !keepPosition, firstPublish { scrollRequest += 1 }

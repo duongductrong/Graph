@@ -450,8 +450,8 @@ struct SidebarView: View {
 
     private func moveSelection(_ delta: Int, proxy: ScrollViewProxy) {
         var selectable: [(id: String, item: SidebarItem)] = [
-            ("workspace:changes", .changes),
             ("workspace:history", .history),
+            ("workspace:changes", .changes),
         ]
         if !store.status.conflicted.isEmpty {
             selectable.append(("workspace:conflicts", .conflicts))
@@ -487,8 +487,14 @@ private struct WorkspaceSectionView: View {
     @Bindable var store: RepositoryStore
     let onFocus: () -> Void
     @Environment(\.controlActiveState) private var activeState
+    @Environment(ShortcutHints.self) private var shortcutHints: ShortcutHints?
 
     private var isWindowActive: Bool { activeState != .inactive }
+
+    private func hint(_ item: SidebarItem) -> String? {
+        guard shortcutHints?.isVisible == true, let digit = item.shortcutDigit else { return nil }
+        return "⌘\(digit)"
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: SidebarMetrics.rowSpacing) {
@@ -500,33 +506,35 @@ private struct WorkspaceSectionView: View {
                 .padding(.bottom, Spacing.xs)
 
             WorkspaceRow(
-                title: "Changes",
-                systemImage: "square.and.pencil",
-                iconTint: nil,
-                badge: store.status.staged.count + store.status.unstaged.count,
-                isSelected: store.sidebarSelection == .changes,
-                isWindowActive: isWindowActive
-            )
-            .equatable()
-            .id("workspace:changes")
-            .onTapGesture {
-                onFocus()
-                store.sidebarSelection = .changes
-            }
-
-            WorkspaceRow(
                 title: "History",
                 systemImage: "clock.arrow.circlepath",
                 iconTint: nil,
                 badge: 0,
                 isSelected: store.sidebarSelection == .history,
-                isWindowActive: isWindowActive
+                isWindowActive: isWindowActive,
+                shortcutHint: hint(.history)
             )
             .equatable()
             .id("workspace:history")
             .onTapGesture {
                 onFocus()
                 store.sidebarSelection = .history
+            }
+
+            WorkspaceRow(
+                title: "Changes",
+                systemImage: "square.and.pencil",
+                iconTint: nil,
+                badge: store.status.staged.count + store.status.unstaged.count,
+                isSelected: store.sidebarSelection == .changes,
+                isWindowActive: isWindowActive,
+                shortcutHint: hint(.changes)
+            )
+            .equatable()
+            .id("workspace:changes")
+            .onTapGesture {
+                onFocus()
+                store.sidebarSelection = .changes
             }
 
             if !store.status.conflicted.isEmpty {
@@ -536,7 +544,8 @@ private struct WorkspaceSectionView: View {
                     iconTint: Palette.conflict,
                     badge: store.status.conflicted.count,
                     isSelected: store.sidebarSelection == .conflicts,
-                    isWindowActive: isWindowActive
+                    isWindowActive: isWindowActive,
+                    shortcutHint: hint(.conflicts)
                 )
                 .equatable()
                 .id("workspace:conflicts")
@@ -556,12 +565,15 @@ private struct WorkspaceRow: View, Equatable {
     let badge: Int
     let isSelected: Bool
     let isWindowActive: Bool
+    /// Keycap shown in place of the count while ⌘ is held.
+    let shortcutHint: String?
 
     @State private var hovering = false
 
     static func == (a: WorkspaceRow, b: WorkspaceRow) -> Bool {
         a.title == b.title && a.systemImage == b.systemImage && a.iconTint == b.iconTint
             && a.badge == b.badge && a.isSelected == b.isSelected && a.isWindowActive == b.isWindowActive
+            && a.shortcutHint == b.shortcutHint
     }
 
     private var emphasized: Bool { isSelected && isWindowActive }
@@ -577,12 +589,24 @@ private struct WorkspaceRow: View, Equatable {
                 .foregroundStyle(emphasized ? Palette.onFill : .primary)
                 .lineLimit(1)
             Spacer(minLength: Spacing.xs)
-            if badge > 0 {
-                Text("\(badge)")
-                    .appFont(.caption, .medium)
-                    .monospacedDigit()
-                    .foregroundStyle(emphasized ? Palette.onFill.opacity(0.9) : .secondary)
+            ZStack(alignment: .trailing) {
+                if let shortcutHint {
+                    Text(shortcutHint)
+                        .appFont(.caption, .semibold, design: .monospaced)
+                        .foregroundStyle(emphasized ? Palette.onFill : .secondary)
+                        .padding(.horizontal, Spacing.s).padding(.vertical, 1)
+                        .background((emphasized ? Palette.onFill : Color.primary).opacity(0.14),
+                                    in: RoundedRectangle(cornerRadius: Radius.chip, style: .continuous))
+                        .fixedSize()
+                        .transition(.opacity)
+                } else if badge > 0 {
+                    Text("\(badge)")
+                        .appFont(.caption, .medium)
+                        .monospacedDigit()
+                        .foregroundStyle(emphasized ? Palette.onFill.opacity(0.9) : .secondary)
+                }
             }
+            .animation(.easeOut(duration: 0.12), value: shortcutHint)
         }
         .padding(.horizontal, Spacing.m)
         .frame(height: SidebarMetrics.workspaceRowHeight)

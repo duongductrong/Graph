@@ -3,6 +3,38 @@ import Foundation
 import Observation
 import SwiftUI
 
+/// Whether the shortcut keycaps are on screen: ⌘ held on its own for a moment. The delay keeps them from flashing
+/// during ordinary shortcuts such as ⌘C.
+@MainActor
+@Observable
+final class ShortcutHints {
+    private(set) var isVisible = false
+    @ObservationIgnored private var pending: Task<Void, Never>?
+    @ObservationIgnored private let delay: Duration
+
+    init(delay: Duration = .milliseconds(450)) {
+        self.delay = delay
+    }
+
+    func flagsChanged(_ flags: NSEvent.ModifierFlags) {
+        guard flags.intersection([.command, .shift, .option, .control]) == .command else { return hide() }
+        guard !isVisible, pending == nil else { return }
+        pending = Task { [weak self, delay] in
+            try? await Task.sleep(for: delay)
+            guard !Task.isCancelled else { return }
+            self?.pending = nil
+            self?.isVisible = true
+        }
+    }
+
+    /// Also called when a key is pressed or the window loses focus (the ⌘ release then goes to another app).
+    func hide() {
+        pending?.cancel()
+        pending = nil
+        if isVisible { isVisible = false }
+    }
+}
+
 /// A single tab in the workspace window: either an open Git repository or a New Tab picker.
 @MainActor
 @Observable
@@ -66,6 +98,9 @@ final class RepositoryTab: Identifiable {
 @MainActor
 @Observable
 final class WorkspaceStore {
+    /// Per window, so only the window that has focus shows hints.
+    let shortcutHints = ShortcutHints()
+
     static let shared = WorkspaceStore(recordsRecents: true)
 
     private let defaults: UserDefaults

@@ -19,11 +19,11 @@ struct ChangesView: View {
         let hunk: RawHunk
     }
 
-    private var allChanges: [FileChange] { store.status.staged + store.status.unstaged }
-    private var byID: [String: FileChange] {
-        Dictionary(allChanges.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
-    }
-    private var activeChange: FileChange? { activeID.flatMap { byID[$0] } }
+    @State private var listCache = ChangeListCache()
+
+    /// Rebuilt only when the staged / unstaged files change, so reading it from `body` and handlers is free.
+    private var index: ChangeListIndex { listCache.index(staged: store.status.staged, unstaged: store.status.unstaged) }
+    private var activeChange: FileChange? { activeID.flatMap { index.change($0) } }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -102,123 +102,40 @@ struct ChangesView: View {
     // MARK: Left
 
     private var leftColumn: some View {
-        VStack(spacing: 0) {
-            List(selection: $selection) {
-                if !store.status.staged.isEmpty {
-                    Section {
-                        ForEach(store.status.staged) { c in
-                            ChangeRow(change: c) { toggle(c) }
-                        }
-                    } header: {
-                        sectionHeader("Staged", count: store.status.staged.count, action: "Unstage All", help: "Unstage All (⇧⌘U)") {
-                            Task { await store.unstageAllChanges() }
-                        }
-                    }
-                }
-                if !store.status.unstaged.isEmpty {
-                    Section {
-                        ForEach(store.status.unstaged) { c in
-                            ChangeRow(change: c) { toggle(c) }
-                        }
-                    } header: {
-                        sectionHeader("Unstaged", count: store.status.unstaged.count, action: "Stage All", help: "Stage All (⇧⌘A)") {
-                            Task { await store.stageAllChanges() }
-                        }
-                    }
-                }
-            }
-            .listStyle(.inset)
-            .scrollContentBackground(.hidden)
-            .frame(maxHeight: .infinity)
-            .alternatingRowBackgrounds(.disabled)
-            .onKeyPress(.space) {
-                let items = selection.compactMap { byID[$0] }
-                guard !items.isEmpty else { return .ignored }
-                let unstaged = items.filter { !$0.staged }
-                let staged = items.filter { $0.staged }
-                if !unstaged.isEmpty {
-                    let paths = unstaged.map(\.path)
-                    Task { await store.perform("Staging…", reload: .workingTree) { try await $0.stage(paths) } }
-                } else if !staged.isEmpty {
-                    let paths = staged.map(\.path)
-                    Task { await store.perform("Unstaging…", reload: .workingTree) { try await $0.unstage(paths) } }
-                }
-                return .handled
-            }
-            .onKeyPress(keys: [.delete], phases: .down) { press in
-                guard press.modifiers == .command else { return .ignored }
-                let unstaged = selection.compactMap { byID[$0] }.filter { !$0.staged }
-                guard !unstaged.isEmpty else { return .ignored }
-                pendingDiscard = unstaged
-                return .handled
-            }
-            .contextMenu(forSelectionType: String.self) { ids in
-                contextMenu(for: ids.compactMap { byID[$0] })
-            } primaryAction: { ids in
-                if let c = ids.compactMap({ byID[$0] }).first { store.diffRequest = source(for: c) }
-            }
+        let index = index
+        return VStack(spacing: 0) {
+            ChangeListView(index: index, version: listCache.version, selection: $selection, actions: listActions)
+                .frame(maxHeight: .infinity)
 
             CommitComposer(store: store)
                 .padding(10)
         }
     }
 
-    private func sectionHeader(_ title: String, count: Int, action: String, help: String, perform: @escaping () -> Void) -> some View {
-        HStack(spacing: 6) {
-            Text(title).appFont(.caption, .semibold)
-            Text("\(count)").appFont(.micro, .medium).monospacedDigit()
-                .padding(.horizontal, 6).padding(.vertical, 1)
-                .background(.quaternary, in: Capsule())
-                .foregroundStyle(.secondary)
-            Spacer()
-            Button(action: perform) {
-                Text(action)
-                    .appFont(.micro, .medium)
+    private var listActions: ChangeListActions {
+        ChangeListActions(
+            toggle: { toggle($0) },
+            stage: { items in
+                let paths = items.map(\.path)
+                Task { await store.perform("Staging…", reload: .workingTree) { try await $0.stage(paths) } }
+            },
+            unstage: { items in
+                let paths = items.map(\.path)
+                Task { await store.perform("Unstaging…", reload: .workingTree) { try await $0.unstage(paths) } }
+            },
+            discard: { pendingDiscard = $0 },
+            activate: { store.diffRequest = source(for: $0) },
+            stageAll: { Task { await store.stageAllChanges() } },
+            unstageAll: { Task { await store.unstageAllChanges() } },
+            reveal: { items in
+                NSWorkspace.shared.activateFileViewerSelecting(items.map { store.repo.url.appendingPathComponent($0.path) })
+            },
+            open: { NSWorkspace.shared.open(store.repo.url.appendingPathComponent($0.path)) },
+            copyPaths: { items in
+                NSPasteboard.general.clearContents()
+                NSPasteboard.general.setString(items.map(\.path).joined(separator: "\n"), forType: .string)
             }
-            .glassButtonStyle()
-            .controlSize(.small)
-            .pointingHandCursor()
-            .help(help)
-        }
-        .textCase(nil)
-        .padding(.vertical, 3)
-    }
-
-    @ViewBuilder
-    private func contextMenu(for items: [FileChange]) -> some View {
-        if !items.isEmpty {
-            let unstaged = items.filter { !$0.staged }
-            let staged = items.filter { $0.staged }
-            if !unstaged.isEmpty {
-                Button("Stage") {
-                    let paths = unstaged.map(\.path)
-                    Task { await store.perform("Staging…", reload: .workingTree) { try await $0.stage(paths) } }
-                }
-            }
-            if !staged.isEmpty {
-                Button("Unstage") {
-                    let paths = staged.map(\.path)
-                    Task { await store.perform("Unstaging…", reload: .workingTree) { try await $0.unstage(paths) } }
-                }
-            }
-            if !unstaged.isEmpty {
-                Button("Discard…", role: .destructive) { pendingDiscard = unstaged }
-            }
-            Divider()
-            if let first = items.first {
-                Button("Reveal in Finder") {
-                    NSWorkspace.shared.activateFileViewerSelecting(items.map { store.repo.url.appendingPathComponent($0.path) })
-                }
-                Button("Open with Default App") {
-                    NSWorkspace.shared.open(store.repo.url.appendingPathComponent(first.path))
-                }
-                .disabled(first.status == .deleted)
-                Button("Copy Path") {
-                    NSPasteboard.general.clearContents()
-                    NSPasteboard.general.setString(items.map(\.path).joined(separator: "\n"), forType: .string)
-                }
-            }
-        }
+        )
     }
 
     // MARK: Right
@@ -294,72 +211,9 @@ struct ChangesView: View {
 
     /// Keep selection valid when files move between sections or disappear.
     private func reconcileSelection() {
-        let map = byID
-        var next = Set<String>()
-        for id in selection {
-            if map[id] != nil { next.insert(id); continue }
-            let path = String(id.dropFirst(2))
-            let flipped = (id.hasPrefix("S:") ? "W:" : "S:") + path
-            if map[flipped] != nil { next.insert(flipped) }
-        }
-        if next != selection { selection = next }
-        if let a = activeID, map[a] == nil {
-            let flipped = (a.hasPrefix("S:") ? "W:" : "S:") + a.dropFirst(2)
-            activeID = map[flipped] != nil ? flipped : next.first
-        }
-        // Show something useful by default: select the first changed file.
-        if selection.isEmpty, activeID == nil, let first = allChanges.first {
-            selection = [first.id]
-            activeID = first.id
-        }
-    }
-}
-
-// MARK: - Row
-
-private struct ChangeRow: View {
-    let change: FileChange
-    let toggle: () -> Void
-    @State private var hovering = false
-
-    var body: some View {
-        HStack(spacing: 8) {
-            FileStatusBadge(status: change.status)
-            VStack(alignment: .leading, spacing: 0) {
-                Text(change.fileName).lineLimit(1).truncationMode(.middle)
-                if !change.directory.isEmpty {
-                    Text(change.directory).appFont(.micro).foregroundStyle(.tertiary).lineLimit(1).truncationMode(.head)
-                }
-            }
-            Spacer(minLength: 4)
-            if hovering {
-                // Not `glassButtonStyle`: that is a capsule sized by its glyph, which squashes "minus" into a sliver.
-                Button(action: toggle) {
-                    Image(systemName: change.staged ? "minus" : "plus")
-                        .appFont(.body, .bold)
-                        .foregroundStyle(.primary)
-                        .frame(width: Sizing.rowButton, height: Sizing.rowButton)
-                        .contentShape(RoundedRectangle(cornerRadius: Radius.control, style: .continuous))
-                        .glassSquare()
-                }
-                .buttonStyle(.plain)
-                .pointingHandCursor()
-                .help(change.staged ? "Unstage" : "Stage")
-                .accessibilityLabel(change.staged ? "Unstage" : "Stage")
-                .transition(.opacity)
-            }
-            HStack(spacing: 4) {
-                if change.additions > 0 { Text("+\(change.additions)").foregroundStyle(Palette.addition) }
-                if change.deletions > 0 { Text("−\(change.deletions)").foregroundStyle(Palette.deletion) }
-            }
-            .appFont(.label, .medium, design: .monospaced)
-        }
-        // Reserve the hover button's height so single-line rows don't grow when it appears.
-        .frame(minHeight: Sizing.rowButton)
-        .padding(.vertical, 1)
-        .contentShape(Rectangle())
-        .onHover { h in withAnimation(.easeOut(duration: 0.12)) { hovering = h } }
-        .tag(change.id)
+        let next = index.reconciled(selection: selection, activeID: activeID)
+        if next.selection != selection { selection = next.selection }
+        if next.activeID != activeID { activeID = next.activeID }
     }
 }
 

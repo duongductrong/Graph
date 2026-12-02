@@ -148,6 +148,10 @@ struct ViewCommands: Commands {
     @FocusedValue(\.diffWindowActions) private var diffActions
     @AppStorage("graph.showTabBar") private var showTabBar = true
 
+    private static func key(_ item: SidebarItem) -> KeyEquivalent {
+        KeyEquivalent(item.shortcutDigit!)
+    }
+
     var body: some Commands {
         CommandGroup(replacing: .sidebar) {
             Button(showTabBar ? "Hide Tab Bar" : "Show Tab Bar") {
@@ -202,25 +206,25 @@ struct ViewCommands: Commands {
 
         CommandGroup(after: .sidebar) {
             Divider()
-            Button(diffActions != nil ? "Side by Side" : "Changes") {
+            Button(diffActions != nil ? "Side by Side" : "History") {
                 if let diffActions { diffActions.setMode(.sideBySide) }
-                else { store?.sidebarSelection = .changes }
-            }
-            .keyboardShortcut("1")
-            .disabled(diffActions == nil && store == nil)
-
-            Button(diffActions != nil ? "Blocks" : "History") {
-                if let diffActions { diffActions.setMode(.blocks) }
                 else { store?.sidebarSelection = .history }
             }
-            .keyboardShortcut("2")
+            .keyboardShortcut(diffActions != nil ? "1" : Self.key(.history))
+            .disabled(diffActions == nil && store == nil)
+
+            Button(diffActions != nil ? "Blocks" : "Changes") {
+                if let diffActions { diffActions.setMode(.blocks) }
+                else { store?.sidebarSelection = .changes }
+            }
+            .keyboardShortcut(diffActions != nil ? "2" : Self.key(.changes))
             .disabled(diffActions == nil && store == nil)
 
             Button(diffActions != nil ? "Unified" : "Conflicts") {
                 if let diffActions { diffActions.setMode(.unified) }
                 else { store?.sidebarSelection = .conflicts }
             }
-            .keyboardShortcut("3")
+            .keyboardShortcut(diffActions != nil ? "3" : Self.key(.conflicts))
             .disabled(diffActions == nil && (store?.status.conflicted.isEmpty ?? true))
 
             Divider()

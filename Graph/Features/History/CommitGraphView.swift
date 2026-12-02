@@ -436,6 +436,7 @@ struct CommitGraphView: View {
                 detachTarget = commit
                 showDetachConfirm = true
             },
+            onCheckoutBadge: { checkout($0, on: $1) },
             onCreateBranch: { prompt(.branch, $0) },
             onCreateTag: { prompt(.tag, $0) },
             onCherryPick: { commit in
@@ -459,6 +460,25 @@ struct CommitGraphView: View {
             },
             onCopy: { copy($0) }
         )
+    }
+
+    // MARK: Checkout
+
+    /// Double click on a ref badge. Tags detach HEAD, so they go through the same confirmation as the context menu.
+    private func checkout(_ badge: RefBadge, on commit: Commit) {
+        switch badge.kind {
+        case .local:
+            if !badge.isCurrent { Task { await store.checkout(.local(badge.label)) } }
+        case .remote:
+            if let ref = commit.refs.first(where: { $0.id == badge.id }) {
+                Task { await store.checkoutRemoteBranch(ref) }
+            }
+        case .tag:
+            detachTarget = commit
+            showDetachConfirm = true
+        case .head:
+            break
+        }
     }
 
     // MARK: Selection / navigation

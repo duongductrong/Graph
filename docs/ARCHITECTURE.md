@@ -11,7 +11,7 @@ a new file needs no project edit. Run `xcodegen generate` after adding or moving
 Graph/
   App/            Entry point: GraphApp (scenes), AppState (recent repos), menu commands
   DesignSystem/   Tokens and surfaces: Palette, Typography, Metrics, Surface
-  Components/     Views shared by 2+ features: AvatarView, FileStatusBadge, SideMarker
+  Components/     Views shared by 2+ features: AvatarView, FileStatusBadge, SideMarker, CanvasText
   Features/
     Repository/   Window shell, RepositoryStore, toolbar, toasts
     Welcome/      First window: recents, open folder, app mark
@@ -64,6 +64,19 @@ promote it to `Components/`; if they need the same logic, promote it to `Core/`.
 - `AppState.shared` is app-wide and small: recent repositories only.
 - Git and parsing logic is in `Core/` as pure functions or value types (`DiffParser`,
   `ConflictParser`, `GraphLayout`, `HunkPatch`) so tests do not need a UI.
+
+## Long lists
+
+Lists that grow with the repository (commit graph, changed files, diff rows) are an `NSTableView`
+behind `NSViewRepresentable`: recycled cells drawn with CoreGraphics, row heights that cost O(1)
+(a wrapped diff row counts its columns, it lays out no text), and no SwiftUI inside rows. A hosting
+view in scrolling content re-runs its view graph on every scroll frame because its window position
+changed (hunk action bars alone took ~8 ms a frame), so row controls are AppKit: `GlassBackgroundView`
+and `RowControlButton` in `Components/RowControls.swift`.
+
+`ChangesPerfTests` times the changed-file list and the diff, including trackpad-like scrolling
+(`smooth8pt` / `30pt` / `90pt` per frame, against the 8.3 ms budget of a 120 Hz display); run it with
+`TEST_RUNNER_GRAPH_UI_PERF=1`.
 
 ## Windows
 

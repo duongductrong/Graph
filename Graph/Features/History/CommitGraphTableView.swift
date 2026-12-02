@@ -106,6 +106,7 @@ struct CommitGraphTableActions {
     let onToggleInspectorOrSelectFirst: () -> Void
     let onEscape: () -> Bool
     let onCheckoutDetached: (Commit) -> Void
+    let onCheckoutBadge: (RefBadge, Commit) -> Void
     let onCreateBranch: (String) -> Void
     let onCreateTag: (String) -> Void
     let onCherryPick: (Commit) -> Void
@@ -164,7 +165,9 @@ struct CommitGraphTableView: NSViewRepresentable {
         coordinator.attach(scrollView: scrollView, tableView: tableView)
         tableView.dataSource = coordinator
         tableView.delegate = coordinator
-        tableView.onRowClick = { [weak coordinator] row in coordinator?.handleRowClick(row) }
+        tableView.onRowClick = { [weak coordinator] row, point, width, clickCount in
+            coordinator?.handleRowClick(row, at: point, rowWidth: width, clickCount: clickCount)
+        }
         tableView.onArrowMove = { [weak coordinator] delta in coordinator?.handleArrowMove(delta) }
         tableView.onReturnOrSpace = { [weak coordinator] in coordinator?.actions.onToggleInspectorOrSelectFirst() }
         tableView.onEscape = { [weak coordinator] in coordinator?.actions.onEscape() ?? false }
@@ -330,12 +333,22 @@ struct CommitGraphTableView: NSViewRepresentable {
 
         // MARK: Interaction
 
-        func handleRowClick(_ row: Int) {
+        /// Ref badges are their own target: a single click on one does nothing (so the inspector stays as it is) and a
+        /// double click checks the ref out. A click anywhere else on the row selects the commit.
+        func handleRowClick(_ row: Int, at pointInRow: CGPoint, rowWidth: CGFloat, clickCount: Int) {
             if snapshot.hasUncommitted && row == 0 {
                 actions.onSelectUncommitted()
                 return
             }
-            if let commitRow = snapshot.commit(atTableRow: row) {
+            guard let commitRow = snapshot.commit(atTableRow: row) else { return }
+            switch CommitGraphRowRenderer.badgeHit(at: pointInRow, row: commitRow, columns: snapshot.columns, rowWidth: rowWidth) {
+            case .badge(let badge):
+                if clickCount == 2 { actions.onCheckoutBadge(badge, commitRow.commit) }
+            case .remote(_, let badge):
+                if clickCount == 2 { actions.onCheckoutBadge(badge, commitRow.commit) }
+            case .overflow:
+                break
+            case nil:
                 actions.onClickCommit(commitRow.id)
             }
         }
@@ -524,7 +537,8 @@ struct CommitGraphTableView: NSViewRepresentable {
 // MARK: - AppKit TableView
 
 final class GraphTableView: NSTableView, NSViewToolTipOwner {
-    var onRowClick: ((Int) -> Void)?
+    /// Row, point in row coordinates, row width, click count.
+    var onRowClick: ((Int, CGPoint, CGFloat, Int) -> Void)?
     var onArrowMove: ((Int) -> Void)?
     var onReturnOrSpace: (() -> Void)?
     var onEscape: (() -> Bool)?
@@ -611,7 +625,7 @@ final class GraphTableView: NSTableView, NSViewToolTipOwner {
         let r = row(at: pt)
         window?.makeFirstResponder(self)
         if r >= 0 {
-            onRowClick?(r)
+            onRowClick?(r, point(pt, inRow: r), bounds.width, event.clickCount)
         }
     }
 
@@ -651,9 +665,12 @@ final class GraphTableView: NSTableView, NSViewToolTipOwner {
     func view(_ view: NSView, stringForToolTip tag: NSView.ToolTipTag, point: NSPoint, userData data: UnsafeMutableRawPointer?) -> String {
         let r = row(at: point)
         guard r >= 0 else { return "" }
-        let rowOrigin = rect(ofRow: r).origin
-        let local = CGPoint(x: point.x - rowOrigin.x, y: point.y - rowOrigin.y)
-        return onToolTip?(r, local, bounds.width) ?? ""
+        return onToolTip?(r, self.point(point, inRow: r), bounds.width) ?? ""
+    }
+
+    private func point(_ point: CGPoint, inRow row: Int) -> CGPoint {
+        let origin = rect(ofRow: row).origin
+        return CGPoint(x: point.x - origin.x, y: point.y - origin.y)
     }
 }
 
@@ -1224,7 +1241,17 @@ enum CommitGraphRowRenderer {
         return x
     }
 
-    static func toolTip(at point: CGPoint, row: CommitRowModel, columns: ColumnLayout, rowWidth: CGFloat) -> String? {
+    /// The part of a row's badge strip under a point.
+    enum BadgeHit: Equatable {
+        case badge(RefBadge)
+        /// A secondary remote pill (e.g. "origin") attached to a local branch badge.
+        case remote(String, of: RefBadge)
+        /// The "+N" counter for badges that didn't fit.
+        case overflow
+    }
+
+    /// Mirrors the horizontal layout of `drawBadges`.
+    static func badgeHit(at point: CGPoint, row: CommitRowModel, columns: ColumnLayout, rowWidth: CGFloat) -> BadgeHit? {
         guard !row.badges.isEmpty else { return nil }
         let frames = columnFrames(columns: columns, width: rowWidth)
         guard point.x >= frames.descX && point.x <= frames.descMaxX else { return nil }
@@ -1237,15 +1264,15 @@ enum CommitGraphRowRenderer {
             let textW = min(ceil(rawSize.width), Sizing.refBadgeMaxWidth)
             let iconW = baseSymbol(badgeIconName(for: badge), config: badgeIconConfig)?.size.width ?? 10
             let pillW = 7 + iconW + 4 + textW + 7
+            if point.x >= x && point.x <= x + pillW { return .badge(badge) }
             x += pillW
 
             for remote in badge.remotes {
                 x += 4
+                if x >= frames.descMaxX { break }
                 let rSize = (remote as NSString).size(withAttributes: [.font: microMediumFont])
                 let rw = ceil(rSize.width) + 10
-                if point.x >= x && point.x <= x + rw {
-                    return "Also on remote “\(remote)”"
-                }
+                if point.x >= x && point.x <= x + rw { return .remote(remote, of: badge) }
                 x += rw
             }
             x += 6
@@ -1254,11 +1281,22 @@ enum CommitGraphRowRenderer {
         if row.badges.count > maxBadges && x < frames.descMaxX {
             let overflow = "+\(row.badges.count - maxBadges)" as NSString
             let size = overflow.size(withAttributes: [.font: labelSemiboldFont])
-            if point.x >= x && point.x <= x + ceil(size.width) {
-                return row.badges.dropFirst(maxBadges).map(\.label).joined(separator: "\n")
-            }
+            if point.x >= x && point.x <= x + ceil(size.width) { return .overflow }
         }
         return nil
+    }
+
+    static func toolTip(at point: CGPoint, row: CommitRowModel, columns: ColumnLayout, rowWidth: CGFloat) -> String? {
+        switch badgeHit(at: point, row: row, columns: columns, rowWidth: rowWidth) {
+        case .badge(let badge):
+            badge.kind == .head || badge.isCurrent ? nil : "Double-click to check out “\(badge.label)”"
+        case .remote(let remote, _):
+            "Also on remote “\(remote)”"
+        case .overflow:
+            row.badges.dropFirst(maxBadges).map(\.label).joined(separator: "\n")
+        case nil:
+            nil
+        }
     }
 
     // MARK: Helpers

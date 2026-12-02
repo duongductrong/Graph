@@ -150,6 +150,7 @@ final class CommitGraphVirtualizationTests: XCTestCase {
         let cols = ColumnLayout(showGraph: true, graphWidth: 70, showDate: true, showAuthor: true)
         var selectedID: String? = history.rows[0].id
         var clickedUncommitted = false
+        var checkedOut: [String] = []
 
         let snapshot = CommitGraphTableSnapshot(
             commits: history.rows,
@@ -169,6 +170,7 @@ final class CommitGraphVirtualizationTests: XCTestCase {
             onToggleInspectorOrSelectFirst: {},
             onEscape: { false },
             onCheckoutDetached: { _ in },
+            onCheckoutBadge: { badge, _ in checkedOut.append(badge.label) },
             onCreateBranch: { _ in },
             onCreateTag: { _ in },
             onCherryPick: { _ in },
@@ -228,11 +230,23 @@ final class CommitGraphVirtualizationTests: XCTestCase {
         }
 
         // Verify uncommitted row click, commit row click, arrow navigation, and context menu.
-        tableView.onRowClick?(0)
+        let rowWidth = tableView.bounds.width
+        let subjectPoint = CGPoint(x: rowWidth * 0.5, y: 13)
+        tableView.onRowClick?(0, subjectPoint, rowWidth, 1)
         XCTAssertTrue(clickedUncommitted)
 
-        tableView.onRowClick?(3)
+        tableView.onRowClick?(3, subjectPoint, rowWidth, 1)
         XCTAssertEqual(selectedID, history.rows[2].id)
+
+        // Row 1 is HEAD and carries a badge at the start of the description column: clicking it neither selects
+        // the commit (which would open the inspector) nor checks out until the second click.
+        let badgePoint = CGPoint(x: cols.graphWidth + 4 + 8, y: 13)
+        tableView.onRowClick?(1, badgePoint, rowWidth, 1)
+        XCTAssertEqual(selectedID, history.rows[2].id)
+        XCTAssertTrue(checkedOut.isEmpty)
+        tableView.onRowClick?(1, badgePoint, rowWidth, 2)
+        XCTAssertEqual(selectedID, history.rows[2].id)
+        XCTAssertEqual(checkedOut, ["HEAD"])
 
         // Context menu exists for commit rows and is nil for the uncommitted row.
         XCTAssertNil(tableView.onBuildContextMenu?(0))

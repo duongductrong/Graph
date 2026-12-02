@@ -11,15 +11,15 @@ import AppKit
 
 extension Palette {
     /// Foreground for a syntax token; `nil` means "use the default text colour".
-    static func syntax(_ token: SyntaxToken) -> Color? { syntaxColors[token] }
+    static func syntaxNSColor(_ token: SyntaxToken) -> NSColor? { syntaxColors[token] }
 
-    private static let syntaxColors: [SyntaxToken: Color] = {
-        func c(_ light: (CGFloat, CGFloat, CGFloat), _ dark: (CGFloat, CGFloat, CGFloat)) -> Color {
-            Color(nsColor: NSColor(name: nil) { appearance in
+    private static let syntaxColors: [SyntaxToken: NSColor] = {
+        func c(_ light: (CGFloat, CGFloat, CGFloat), _ dark: (CGFloat, CGFloat, CGFloat)) -> NSColor {
+            NSColor(name: nil) { appearance in
                 let isDark = appearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
                 let v = isDark ? dark : light
                 return NSColor(srgbRed: v.0, green: v.1, blue: v.2, alpha: 1)
-            })
+            }
         }
         return [
             .keyword:   c((0.67, 0.05, 0.57), (1.00, 0.47, 0.69)),

@@ -46,10 +46,15 @@ enum Palette {
 
     // MARK: Change colours
 
-    static let addition = Color(red: 0.20, green: 0.70, blue: 0.35)
-    static let deletion = Color(red: 0.90, green: 0.30, blue: 0.30)
-    static let modification = Color(red: 0.25, green: 0.50, blue: 0.95)
-    static let conflict = Color(red: 0.95, green: 0.75, blue: 0.15)
+    /// The `NS` variants are for rows drawn with CoreGraphics (virtualized tables).
+    static let additionNS = NSColor(srgbRed: 0.20, green: 0.70, blue: 0.35, alpha: 1)
+    static let deletionNS = NSColor(srgbRed: 0.90, green: 0.30, blue: 0.30, alpha: 1)
+    static let modificationNS = NSColor(srgbRed: 0.25, green: 0.50, blue: 0.95, alpha: 1)
+    static let conflictNS = NSColor(srgbRed: 0.95, green: 0.75, blue: 0.15, alpha: 1)
+    static let addition = Color(nsColor: additionNS)
+    static let deletion = Color(nsColor: deletionNS)
+    static let modification = Color(nsColor: modificationNS)
+    static let conflict = Color(nsColor: conflictNS)
     /// Three-way merge sides: A (ours/current) is blue, B (theirs/incoming) is purple.
     static let mergeOurs = modification
     static let mergeTheirs = Color(red: 0.66, green: 0.34, blue: 0.94)
@@ -108,6 +113,16 @@ enum Palette {
         case .unmerged: conflict
         case .renamed, .copied: accent
         default: modification
+        }
+    }
+
+    static func nsColor(for status: FileStatusCode) -> NSColor {
+        switch status {
+        case .added, .untracked: additionNS
+        case .deleted: deletionNS
+        case .unmerged: conflictNS
+        case .renamed, .copied: .controlAccentColor
+        default: modificationNS
         }
     }
 }
