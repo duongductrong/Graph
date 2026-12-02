@@ -96,6 +96,16 @@ struct RepositoryCommands: Commands {
                 .disabled(store == nil)
             Button("Force Push (with Lease)…") { store?.confirmForcePush = true }
                 .disabled(store?.status.branch == nil)
+            Menu("Remotes") {
+                Button("Add Remote…") { store?.presentAddRemote() }
+                if let remotes = store?.remotes, !remotes.isEmpty {
+                    Divider()
+                    ForEach(remotes) { remote in
+                        Button("Edit “\(remote.name)”…") { store?.presentEditRemote(remote) }
+                    }
+                }
+            }
+            .disabled(store == nil)
             Divider()
             Button("New Branch…") { store?.showNewBranchPopover = true }
                 .keyboardShortcut("n")

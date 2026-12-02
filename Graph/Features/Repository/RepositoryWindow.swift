@@ -267,6 +267,9 @@ struct RepositoryContentView: View {
         } message: {
             Text("Undoing a pushed commit rewrites history. You'll need to force push afterwards, and anyone who pulled it will be affected.")
         }
+        .sheet(item: $store.remoteEditor) { mode in
+            RemoteEditorSheet(store: store, mode: mode)
+        }
         .onChange(of: store.diffRequest) { _, source in
             guard let source else { return }
             openWindow(id: "diff", value: DiffWindowRequest(repoPath: store.repo.url.path, source: source))

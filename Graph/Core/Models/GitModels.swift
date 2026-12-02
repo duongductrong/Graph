@@ -36,6 +36,17 @@ struct GitRef: Identifiable, Hashable, Sendable {
     }
 }
 
+struct GitRemote: Identifiable, Hashable, Sendable {
+    var id: String { name }
+    let name: String
+    let fetchURL: String
+    let pushURL: String
+
+    var hasDistinctPushURL: Bool {
+        !pushURL.isEmpty && pushURL != fetchURL
+    }
+}
+
 struct Stash: Identifiable, Hashable, Sendable {
     var id: String { ref }
     let ref: String             // stash@{0}

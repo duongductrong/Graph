@@ -178,6 +178,90 @@ struct GitRepository: Sendable {
         try await git.run(["remote"]).split(separator: "\n").map(String.init)
     }
 
+    func remoteInfos() async throws -> [GitRemote] {
+        let out = try await git.run(["remote", "-v"])
+        return Self.parseRemotes(out)
+    }
+
+    /// Parses `git remote -v` output into sorted `GitRemote` records (one entry per remote name).
+    static func parseRemotes(_ out: String) -> [GitRemote] {
+        var fetchByName: [String: String] = [:]
+        var pushByName: [String: String] = [:]
+        var names: Set<String> = []
+        for rawLine in out.split(whereSeparator: \.isNewline) {
+            let line = String(rawLine)
+            guard let tab = line.firstIndex(of: "\t") else { continue }
+            let name = String(line[..<tab]).trimmingCharacters(in: .whitespaces)
+            guard !name.isEmpty else { continue }
+            let rest = String(line[line.index(after: tab)...])
+            names.insert(name)
+            if rest.hasSuffix(" (fetch)") {
+                if fetchByName[name] == nil {
+                    fetchByName[name] = String(rest.dropLast(" (fetch)".count)).trimmingCharacters(in: .whitespaces)
+                }
+            } else if rest.hasSuffix(" (push)") {
+                if pushByName[name] == nil {
+                    pushByName[name] = String(rest.dropLast(" (push)".count)).trimmingCharacters(in: .whitespaces)
+                }
+            }
+        }
+        return names.sorted().map { name in
+            let fetch = fetchByName[name] ?? pushByName[name] ?? ""
+            let push = pushByName[name] ?? fetch
+            return GitRemote(name: name, fetchURL: fetch, pushURL: push)
+        }
+    }
+
+    func addRemote(name: String, url: String) async throws {
+        let trimmedName = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmedURL = url.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmedName.isEmpty, trimmedName.rangeOfCharacter(from: .whitespacesAndNewlines) == nil else {
+            throw GitError(command: "remote add", status: 1, stderr: "Remote name cannot be empty or contain spaces.")
+        }
+        guard !trimmedURL.isEmpty else {
+            throw GitError(command: "remote add", status: 1, stderr: "Remote URL cannot be empty.")
+        }
+        try await git.run(["remote", "add", "--", trimmedName, trimmedURL])
+    }
+
+    /// Updates a remote's fetch URL and optionally sets a distinct push URL (passing `nil` or matching `fetchURL` clears any separate pushurl).
+    func setRemoteURL(name: String, fetchURL: String, pushURL: String? = nil) async throws {
+        let trimmedName = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmedFetch = fetchURL.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmedName.isEmpty else {
+            throw GitError(command: "remote set-url", status: 1, stderr: "Remote name cannot be empty.")
+        }
+        guard !trimmedFetch.isEmpty else {
+            throw GitError(command: "remote set-url", status: 1, stderr: "Remote URL cannot be empty.")
+        }
+        try await git.run(["remote", "set-url", "--", trimmedName, trimmedFetch])
+        let trimmedPush = pushURL?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        if !trimmedPush.isEmpty && trimmedPush != trimmedFetch {
+            try await git.run(["remote", "set-url", "--push", "--", trimmedName, trimmedPush])
+        } else {
+            // Exit code 5 means the key did not exist, which is expected when no distinct pushurl was configured.
+            try await git.run(["config", "--unset-all", "remote.\(trimmedName).pushurl"], allowedExitCodes: [0, 5])
+        }
+    }
+
+    func renameRemote(_ old: String, to new: String) async throws {
+        let trimmedOld = old.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmedNew = new.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmedNew.isEmpty, trimmedNew.rangeOfCharacter(from: .whitespacesAndNewlines) == nil else {
+            throw GitError(command: "remote rename", status: 1, stderr: "Remote name cannot be empty or contain spaces.")
+        }
+        guard trimmedOld != trimmedNew else { return }
+        try await git.run(["remote", "rename", "--", trimmedOld, trimmedNew])
+    }
+
+    func removeRemote(_ name: String) async throws {
+        let trimmedName = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmedName.isEmpty else {
+            throw GitError(command: "remote remove", status: 1, stderr: "Remote name cannot be empty.")
+        }
+        try await git.run(["remote", "remove", "--", trimmedName])
+    }
+
     func stashes() async throws -> [Stash] {
         let out = try await git.run(["stash", "list", "--format=%gd\u{1f}%H\u{1f}%at\u{1f}%s"])
         return out.split(separator: "\n").compactMap { line in
@@ -422,6 +506,8 @@ struct GitRepository: Sendable {
 
     func fetch() async throws { try await git.run(["fetch", "--all", "--prune"]) }
 
+    func fetch(remote: String) async throws { try await git.run(["fetch", "--prune", "--", remote]) }
+
     func pull(mode: PullMode = .merge) async throws {
         var args = ["pull", mode.flag]
         if mode == .merge { args.append("--no-edit") }
@@ -444,7 +530,7 @@ struct GitRepository: Sendable {
         }
         let remotes = try await self.remotes()
         guard !remotes.isEmpty else {
-            throw GitError(command: "push", status: 1, stderr: "No remote is configured. Add one with `git remote add origin <url>`.")
+            throw GitError(command: "push", status: 1, stderr: "No remote is configured. Add a remote from the Remotes section or Repository › Remotes › Add Remote.")
         }
         if let branch {
             if let r = try await config("branch.\(branch).pushRemote"), remotes.contains(r) { return r }

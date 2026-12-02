@@ -1039,4 +1039,75 @@ final class RepositoryStoreShortcutTests: XCTestCase {
         XCTAssertEqual(commits.first?.subject, "initial")
         XCTAssertTrue(FileManager.default.fileExists(atPath: cloneDest.appendingPathComponent("hello.txt").path))
     }
+
+    func testParseRemotesHandlesFetchPushAndSpaces() {
+        XCTAssertTrue(GitRepository.parseRemotes("").isEmpty)
+
+        let raw = """
+        upstream\thttps://github.com/org/repo.git (fetch)
+        upstream\tgit@github.com:org/repo.git (push)
+        origin\t/Users/dev/My Repos/app.git (fetch)
+        origin\t/Users/dev/My Repos/app.git (push)
+        """
+        let remotes = GitRepository.parseRemotes(raw)
+        XCTAssertEqual(remotes.map(\.name), ["origin", "upstream"])
+        XCTAssertEqual(remotes[0], GitRemote(name: "origin", fetchURL: "/Users/dev/My Repos/app.git", pushURL: "/Users/dev/My Repos/app.git"))
+        XCTAssertFalse(remotes[0].hasDistinctPushURL)
+        XCTAssertEqual(remotes[1], GitRemote(name: "upstream", fetchURL: "https://github.com/org/repo.git", pushURL: "git@github.com:org/repo.git"))
+        XCTAssertTrue(remotes[1].hasDistinctPushURL)
+    }
+
+    func testRemoteCRUDAndFetchRemote() async throws {
+        let t = try await TempRepo(initialFiles: ["a.txt": "one\n"])
+        let bareA = t.root.appendingPathComponent("bare-a.git")
+        let bareB = t.root.appendingPathComponent("bare-b.git")
+        try await GitRunner(workingDirectory: t.root).run(["init", "-q", "--bare", "-b", "main", bareA.path])
+        try await GitRunner(workingDirectory: t.root).run(["init", "-q", "--bare", "-b", "main", bareB.path])
+
+        // Add remote
+        try await t.repo.addRemote(name: "origin", url: bareA.path)
+        var infos = try await t.repo.remoteInfos()
+        XCTAssertEqual(infos, [GitRemote(name: "origin", fetchURL: bareA.path, pushURL: bareA.path)])
+
+        // Push a branch so fetching later brings in remote-tracking refs
+        try await t.g("push", "-q", "-u", "origin", "main")
+
+        // Update fetch URL + distinct push URL
+        try await t.repo.setRemoteURL(name: "origin", fetchURL: bareA.path, pushURL: bareB.path)
+        infos = try await t.repo.remoteInfos()
+        XCTAssertEqual(infos, [GitRemote(name: "origin", fetchURL: bareA.path, pushURL: bareB.path)])
+        XCTAssertTrue(infos[0].hasDistinctPushURL)
+
+        // Clear distinct push URL and switch fetch URL to bareB
+        try await t.repo.setRemoteURL(name: "origin", fetchURL: bareB.path, pushURL: nil)
+        infos = try await t.repo.remoteInfos()
+        XCTAssertEqual(infos, [GitRemote(name: "origin", fetchURL: bareB.path, pushURL: bareB.path)])
+        XCTAssertFalse(infos[0].hasDistinctPushURL)
+
+        // Rename remote and fetch it
+        try await t.repo.renameRemote("origin", to: "upstream")
+        try await t.repo.fetch(remote: "upstream")
+        infos = try await t.repo.remoteInfos()
+        XCTAssertEqual(infos.map(\.name), ["upstream"])
+
+        // Remove remote
+        try await t.repo.removeRemote("upstream")
+        infos = try await t.repo.remoteInfos()
+        XCTAssertTrue(infos.isEmpty)
+    }
+
+    @MainActor
+    func testPushWithoutRemotesOpensAddRemoteSheet() async throws {
+        let t = try await TempRepo(initialFiles: ["a.txt": "one\n"])
+        let store = RepositoryStore(repo: t.repo)
+        await store.reload()
+
+        XCTAssertTrue(store.remotes.isEmpty)
+        XCTAssertNil(store.remoteEditor)
+
+        await store.push()
+
+        XCTAssertEqual(store.remoteEditor, .add(suggestedName: "origin"))
+        XCTAssertEqual(store.toast?.kind, .info)
+    }
 }

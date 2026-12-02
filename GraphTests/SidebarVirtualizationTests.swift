@@ -158,4 +158,32 @@ final class SidebarVirtualizationTests: XCTestCase {
         XCTAssertEqual(rows.count, 2457)
         XCTAssertEqual(Set(rows.map(\.id)).count, rows.count)
     }
+
+    func testConfiguredRemotesWithoutBranchesStillRenderAndFilter() {
+        let origin = GitRemote(name: "origin", fetchURL: "https://github.com/org/app.git", pushURL: "https://github.com/org/app.git")
+        let upstream = GitRemote(name: "upstream", fetchURL: "https://github.com/org/upstream.git", pushURL: "https://github.com/org/upstream.git")
+        let refs = [
+            makeRef(.localBranch, "main", current: true),
+            makeRef(.remoteBranch, "upstream/main"),
+        ]
+
+        let index = SidebarRefIndex.build(refs: refs, remotes: [origin, upstream])
+        XCTAssertEqual(index.remoteGroups.map(\.name), ["origin", "upstream"])
+        XCTAssertEqual(index.remoteGroups[0].remote, origin)
+        XCTAssertTrue(index.remoteGroups[0].entries.isEmpty)
+        XCTAssertEqual(index.remoteGroups[1].remote, upstream)
+        XCTAssertEqual(index.remoteGroups[1].entries.map(\.shortName), ["main"])
+
+        var expansion = SidebarExpansionState()
+        expansion.expandedRemotes = ["origin"]
+        let rows = SidebarRowsBuilder.build(index: index, stashes: [], filter: "", expansion: expansion)
+        XCTAssertTrue(rows.contains(.remoteGroup(remote: origin, isExpanded: true)))
+        XCTAssertTrue(rows.contains(.remoteEmptyHint(remoteName: "origin")))
+        XCTAssertTrue(rows.contains(.remoteGroup(remote: upstream, isExpanded: false)))
+        XCTAssertEqual(Set(rows.map(\.id)).count, rows.count)
+
+        let filtered = SidebarRowsBuilder.build(index: index, stashes: [], filter: "orig", expansion: expansion)
+        XCTAssertTrue(filtered.contains(.remoteGroup(remote: origin, isExpanded: false)))
+        XCTAssertFalse(filtered.contains(.remoteGroup(remote: upstream, isExpanded: true)))
+    }
 }

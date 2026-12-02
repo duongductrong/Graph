@@ -23,6 +23,7 @@ struct SidebarRefIndex: Equatable, Sendable {
 
     struct RemoteGroupEntry: Equatable, Sendable {
         let name: String
+        let remote: GitRemote
         let entries: [RemoteBranchEntry]
     }
 
@@ -37,7 +38,7 @@ struct SidebarRefIndex: Equatable, Sendable {
 
     static let empty = SidebarRefIndex(locals: [], remoteGroups: [], tags: [])
 
-    static func build(refs: [GitRef]) -> SidebarRefIndex {
+    static func build(refs: [GitRef], remotes: [GitRemote] = []) -> SidebarRefIndex {
         var locals: [BranchEntry] = []
         var remotesByName: [String: [GitRef]] = [:]
         var rawTags: [GitRef] = []
@@ -57,14 +58,19 @@ struct SidebarRefIndex: Equatable, Sendable {
 
         locals.sort { ($0.ref.isCurrent ? 0 : 1, $0.searchKey) < ($1.ref.isCurrent ? 0 : 1, $1.searchKey) }
 
-        let remoteGroups: [RemoteGroupEntry] = remotesByName.keys.sorted().map { remote in
-            let prefix = remote + "/"
-            let sorted = remotesByName[remote]!.sorted { $0.name < $1.name }
+        var remoteInfoByName: [String: GitRemote] = [:]
+        for remote in remotes { remoteInfoByName[remote.name] = remote }
+        let allRemoteNames = Set(remotesByName.keys).union(remoteInfoByName.keys).sorted()
+
+        let remoteGroups: [RemoteGroupEntry] = allRemoteNames.map { remoteName in
+            let prefix = remoteName + "/"
+            let sorted = (remotesByName[remoteName] ?? []).sorted { $0.name < $1.name }
             let entries = sorted.map { ref in
                 let short = ref.name.hasPrefix(prefix) ? String(ref.name.dropFirst(prefix.count)) : ref.name
                 return RemoteBranchEntry(ref: ref, shortName: short, searchKey: ref.name.lowercased())
             }
-            return RemoteGroupEntry(name: remote, entries: entries)
+            let info = remoteInfoByName[remoteName] ?? GitRemote(name: remoteName, fetchURL: "", pushURL: "")
+            return RemoteGroupEntry(name: remoteName, remote: info, entries: entries)
         }
 
         rawTags.sort { $0.name.localizedStandardCompare($1.name) == .orderedDescending }
@@ -109,8 +115,9 @@ struct SidebarExpansionState: Equatable, Sendable {
 enum SidebarRow: Identifiable, Equatable, Sendable {
     case sectionHeader(SidebarSection, title: String, isExpanded: Bool)
     case localBranch(GitRef)
-    case remoteGroup(name: String, isExpanded: Bool)
+    case remoteGroup(remote: GitRemote, isExpanded: Bool)
     case remoteBranch(ref: GitRef, shortName: String)
+    case remoteEmptyHint(remoteName: String)
     case tag(GitRef)
     case stash(Stash)
     case emptyHint(SidebarSection, String)
@@ -119,8 +126,9 @@ enum SidebarRow: Identifiable, Equatable, Sendable {
         switch self {
         case .sectionHeader(let section, _, _): "section:\(section.rawValue)"
         case .localBranch(let ref): "local:\(ref.id)"
-        case .remoteGroup(let name, _): "remote-group:\(name)"
+        case .remoteGroup(let remote, _): "remote-group:\(remote.name)"
         case .remoteBranch(let ref, _): "remote:\(ref.id)"
+        case .remoteEmptyHint(let remoteName): "empty-remote:\(remoteName)"
         case .tag(let ref): "tag:\(ref.id)"
         case .stash(let stash): "stash:\(stash.id)"
         case .emptyHint(let section, _): "empty:\(section.rawValue)"
@@ -132,7 +140,7 @@ enum SidebarRow: Identifiable, Equatable, Sendable {
         case .localBranch(let ref), .remoteBranch(let ref, _): .branch(ref)
         case .tag(let ref): .tag(ref)
         case .stash(let stash): .stash(stash)
-        case .sectionHeader, .remoteGroup, .emptyHint: nil
+        case .sectionHeader, .remoteGroup, .remoteEmptyHint, .emptyHint: nil
         }
     }
 }
@@ -173,19 +181,28 @@ enum SidebarRowsBuilder {
             for group in index.remoteGroups {
                 if isFiltering {
                     let matches = group.entries.filter { $0.searchKey.contains(query) }
-                    guard !matches.isEmpty else { continue }
-                    emittedGroup = true
-                    rows.append(.remoteGroup(name: group.name, isExpanded: true))
-                    for entry in matches {
-                        rows.append(.remoteBranch(ref: entry.ref, shortName: entry.shortName))
+                    if matches.isEmpty {
+                        guard group.entries.isEmpty && group.name.lowercased().contains(query) else { continue }
+                        emittedGroup = true
+                        rows.append(.remoteGroup(remote: group.remote, isExpanded: false))
+                    } else {
+                        emittedGroup = true
+                        rows.append(.remoteGroup(remote: group.remote, isExpanded: true))
+                        for entry in matches {
+                            rows.append(.remoteBranch(ref: entry.ref, shortName: entry.shortName))
+                        }
                     }
                 } else {
                     emittedGroup = true
                     let isOpen = expansion.expandedRemotes.contains(group.name)
-                    rows.append(.remoteGroup(name: group.name, isExpanded: isOpen))
+                    rows.append(.remoteGroup(remote: group.remote, isExpanded: isOpen))
                     if isOpen {
-                        for entry in group.entries {
-                            rows.append(.remoteBranch(ref: entry.ref, shortName: entry.shortName))
+                        if group.entries.isEmpty {
+                            rows.append(.remoteEmptyHint(remoteName: group.name))
+                        } else {
+                            for entry in group.entries {
+                                rows.append(.remoteBranch(ref: entry.ref, shortName: entry.shortName))
+                            }
                         }
                     }
                 }
@@ -250,6 +267,7 @@ struct SidebarView: View {
     @State private var renaming: GitRef?
     @State private var renameInput = ""
     @State private var remoteBranchToDelete: GitRef?
+    @State private var remoteToRemove: GitRemote?
     @State private var tagToDelete: GitRef?
     @FocusState private var filterFocused: Bool
     @FocusState private var listFocused: Bool
@@ -286,6 +304,7 @@ struct SidebarView: View {
             renameBranch: { renameInput = $0.name; renaming = $0 },
             deleteBranch: { branchToDelete = $0 },
             deleteRemoteBranch: { remoteBranchToDelete = $0 },
+            removeRemote: { remoteToRemove = $0 },
             deleteTag: { tagToDelete = $0 },
             dropStash: { stashAction = StashAction(kind: .drop, stash: $0) },
             run: { label, success, op in run(label, success: success, op) },
@@ -371,6 +390,20 @@ struct SidebarView: View {
             Button("Cancel", role: .cancel) { remoteBranchToDelete = nil }
         } message: {
             Text("The branch is removed from the server for everyone. Local branches are not affected.")
+        }
+        .confirmationDialog("Remove remote “\(remoteToRemove?.name ?? "")”?",
+                            isPresented: Binding(get: { remoteToRemove != nil }, set: { if !$0 { remoteToRemove = nil } }),
+                            titleVisibility: .visible) {
+            Button("Remove Remote", role: .destructive) {
+                if let r = remoteToRemove {
+                    let name = r.name
+                    run("Removing remote…", success: "Removed remote \(name)") { try await $0.removeRemote(name) }
+                }
+                remoteToRemove = nil
+            }
+            Button("Cancel", role: .cancel) { remoteToRemove = nil }
+        } message: {
+            Text("Local branches are kept, but remote-tracking branches and upstream links for “\(remoteToRemove?.name ?? "")” will be removed.")
         }
         .confirmationDialog("Delete tag “\(tagToDelete?.name ?? "")”?",
                             isPresented: Binding(get: { tagToDelete != nil }, set: { if !$0 { tagToDelete = nil } }),
@@ -628,6 +661,7 @@ private struct SidebarRowActions {
     let renameBranch: (GitRef) -> Void
     let deleteBranch: (GitRef) -> Void
     let deleteRemoteBranch: (GitRef) -> Void
+    let removeRemote: (GitRemote) -> Void
     let deleteTag: (GitRef) -> Void
     let dropStash: (Stash) -> Void
     let run: (String, String, @escaping @Sendable (GitRepository) async throws -> Void) -> Void
@@ -647,9 +681,21 @@ private struct SidebarRowHost: View {
     var body: some View {
         switch row {
         case .sectionHeader(let section, let title, let isExpanded):
-            SidebarSectionHeaderRow(title: title, isExpanded: isExpanded)
-                .equatable()
-                .onTapGesture { actions.toggleSection(section) }
+            let isRemotes = section == .remotes
+            SidebarSectionHeaderRow(
+                title: title,
+                isExpanded: isExpanded,
+                addHelp: isRemotes ? "Add Remote…" : nil,
+                alwaysShowAdd: isRemotes && store.remotes.isEmpty,
+                onToggle: { actions.toggleSection(section) },
+                onAdd: isRemotes ? { store.presentAddRemote() } : nil
+            )
+            .equatable()
+            .contextMenu {
+                if isRemotes {
+                    Button("Add Remote…") { store.presentAddRemote() }
+                }
+            }
 
         case .localBranch(let ref):
             let item = SidebarItem.branch(ref)
@@ -664,10 +710,12 @@ private struct SidebarRowHost: View {
                 })
                 .contextMenu { branchMenu(ref) }
 
-        case .remoteGroup(let name, let isExpanded):
-            RemoteGroupRow(name: name, isExpanded: isExpanded)
+        case .remoteGroup(let remote, let isExpanded):
+            RemoteGroupRow(remote: remote, isExpanded: isExpanded)
                 .equatable()
-                .onTapGesture { actions.toggleRemote(name) }
+                .help(remote.fetchURL.isEmpty ? remote.name : remote.fetchURL)
+                .onTapGesture { actions.toggleRemote(remote.name) }
+                .contextMenu { remoteGroupMenu(remote) }
 
         case .remoteBranch(let ref, let shortName):
             let item = SidebarItem.branch(ref)
@@ -681,6 +729,15 @@ private struct SidebarRowHost: View {
                     store.sidebarSelection = item
                 })
                 .contextMenu { remoteMenu(ref) }
+
+        case .remoteEmptyHint:
+            Text("No fetched branches")
+                .appFont(.micro)
+                .foregroundStyle(.tertiary)
+                .padding(.leading, SidebarMetrics.remoteChildIndent)
+                .padding(.trailing, Spacing.m)
+                .frame(height: SidebarMetrics.emptyHintHeight)
+                .frame(maxWidth: .infinity, alignment: .leading)
 
         case .tag(let ref):
             let item = SidebarItem.tag(ref)
@@ -712,13 +769,31 @@ private struct SidebarRowHost: View {
             }
             .contextMenu { stashMenu(stash) }
 
-        case .emptyHint(_, let text):
-            Text(text)
-                .appFont(.micro)
-                .foregroundStyle(.tertiary)
-                .padding(.horizontal, Spacing.m)
-                .frame(height: SidebarMetrics.emptyHintHeight)
-                .frame(maxWidth: .infinity, alignment: .leading)
+        case .emptyHint(let section, let text):
+            if section == .remotes && store.remotes.isEmpty {
+                Button { store.presentAddRemote() } label: {
+                    HStack(spacing: Spacing.xs) {
+                        Image(systemName: "plus")
+                            .appFont(.mini, .semibold)
+                        Text("Add Remote…")
+                            .appFont(.micro, .medium)
+                    }
+                    .foregroundStyle(.secondary)
+                    .padding(.horizontal, Spacing.m)
+                    .frame(height: SidebarMetrics.emptyHintHeight)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .pointingHandCursor()
+            } else {
+                Text(text)
+                    .appFont(.micro)
+                    .foregroundStyle(.tertiary)
+                    .padding(.horizontal, Spacing.m)
+                    .frame(height: SidebarMetrics.emptyHintHeight)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
         }
     }
 
@@ -740,6 +815,20 @@ private struct SidebarRowHost: View {
         Button("Copy Name") { actions.copy(name) }
         Button("Delete…", role: .destructive) { actions.deleteBranch(ref) }
             .disabled(ref.isCurrent)
+    }
+
+    @ViewBuilder
+    private func remoteGroupMenu(_ remote: GitRemote) -> some View {
+        Button("Fetch \(remote.name)") { Task { await store.fetch(remote: remote.name) } }
+        Button("Edit Remote…") { store.presentEditRemote(remote) }
+        if !remote.fetchURL.isEmpty {
+            Button("Copy URL") {
+                actions.copy(remote.fetchURL)
+                store.info("Copied URL")
+            }
+        }
+        Divider()
+        Button("Remove Remote…", role: .destructive) { actions.removeRemote(remote) }
     }
 
     @ViewBuilder
@@ -778,42 +867,70 @@ private struct SidebarRowHost: View {
 private struct SidebarSectionHeaderRow: View, Equatable {
     let title: String
     let isExpanded: Bool
+    let addHelp: String?
+    let alwaysShowAdd: Bool
+    let onToggle: () -> Void
+    let onAdd: (() -> Void)?
     @State private var hovering = false
 
     static func == (a: SidebarSectionHeaderRow, b: SidebarSectionHeaderRow) -> Bool {
-        a.title == b.title && a.isExpanded == b.isExpanded
+        a.title == b.title
+            && a.isExpanded == b.isExpanded
+            && a.addHelp == b.addHelp
+            && a.alwaysShowAdd == b.alwaysShowAdd
+            && (a.onAdd != nil) == (b.onAdd != nil)
     }
 
     var body: some View {
         HStack(spacing: Spacing.xs) {
-            Text(title)
-                .appFont(.caption, .semibold)
-                .foregroundStyle(.secondary)
-            Spacer(minLength: Spacing.xs)
+            HStack(spacing: Spacing.xs) {
+                Text(title)
+                    .appFont(.caption, .semibold)
+                    .foregroundStyle(.secondary)
+                Spacer(minLength: Spacing.xs)
+            }
+            .contentShape(Rectangle())
+            .onTapGesture(perform: onToggle)
+
+            if let onAdd {
+                Button(action: onAdd) {
+                    Image(systemName: "plus")
+                        .appFont(.mini, .semibold)
+                        .foregroundStyle(hovering ? .primary : .secondary)
+                        .frame(width: SidebarMetrics.iconSlot, height: SidebarMetrics.iconSlot)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .opacity(hovering || alwaysShowAdd ? 1 : 0)
+                .help(addHelp ?? "Add")
+                .pointingHandCursor()
+            }
+
             Image(systemName: "chevron.right")
                 .appFont(.mini, .semibold)
                 .foregroundStyle(hovering ? .secondary : .tertiary)
                 .rotationEffect(.degrees(isExpanded ? 90 : 0))
                 .opacity(hovering || !isExpanded ? 1 : 0)
+                .contentShape(Rectangle())
+                .onTapGesture(perform: onToggle)
         }
         .padding(.horizontal, Spacing.m)
         .padding(.top, Spacing.l)
         .padding(.bottom, Spacing.xs)
         .frame(height: SidebarMetrics.sectionHeaderHeight, alignment: .bottom)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .contentShape(Rectangle())
         .onHover { hovering = $0 }
         .accessibilityAddTraits(.isHeader)
     }
 }
 
 private struct RemoteGroupRow: View, Equatable {
-    let name: String
+    let remote: GitRemote
     let isExpanded: Bool
     @State private var hovering = false
 
     static func == (a: RemoteGroupRow, b: RemoteGroupRow) -> Bool {
-        a.name == b.name && a.isExpanded == b.isExpanded
+        a.remote == b.remote && a.isExpanded == b.isExpanded
     }
 
     var body: some View {
@@ -827,7 +944,7 @@ private struct RemoteGroupRow: View, Equatable {
                 .appFont(.row)
                 .foregroundStyle(.primary)
                 .frame(width: SidebarMetrics.iconSlot, alignment: .center)
-            Text(name)
+            Text(remote.name)
                 .appFont(.row)
                 .foregroundStyle(.primary)
                 .lineLimit(1)

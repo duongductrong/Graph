@@ -57,6 +57,18 @@ enum RepoActionSheet: String, Identifiable {
     var id: String { rawValue }
 }
 
+enum RemoteEditorMode: Identifiable, Equatable {
+    case add(suggestedName: String)
+    case edit(GitRemote)
+
+    var id: String {
+        switch self {
+        case .add(let name): "add:\(name)"
+        case .edit(let remote): "edit:\(remote.name)"
+        }
+    }
+}
+
 /// Main state for one open repository window.
 @MainActor
 @Observable
@@ -80,7 +92,15 @@ final class RepositoryStore {
     var refs: [GitRef] = [] {
         didSet {
             if !skipNextSidebarIndexBuild {
-                sidebarRefs = SidebarRefIndex.build(refs: refs)
+                sidebarRefs = SidebarRefIndex.build(refs: refs, remotes: remotes)
+            }
+            sidebarRefsVersion &+= 1
+        }
+    }
+    var remotes: [GitRemote] = [] {
+        didSet {
+            if !skipNextSidebarIndexBuild {
+                sidebarRefs = SidebarRefIndex.build(refs: refs, remotes: remotes)
             }
             sidebarRefsVersion &+= 1
         }
@@ -102,6 +122,7 @@ final class RepositoryStore {
     var showRepoSwitcher = false
     var showBranchSwitcher = false
     var activeRepoSheet: RepoActionSheet? = nil
+    var remoteEditor: RemoteEditorMode? = nil
     var focusSearchToken = 0
     var focusSidebarFilterToken = 0
     var focusCommitSummaryToken = 0
@@ -253,19 +274,23 @@ final class RepositoryStore {
         defer { isLoading = false }
         do {
             async let r = repo.refs()
+            async let rem = repo.remoteInfos()
             async let s = repo.status()
             async let st = repo.stashes()
             async let h = repo.headSHA()
-            let (refs, status, stashes, head) = try await (r, s, st, h)
+            let (refs, remotes, status, stashes, head) = try await (r, rem, s, st, h)
             // `@Observable` notifies on every assignment, equal or not: skip no-ops so views that read these
             // don't re-render (and the commit graph isn't rebuilt) when nothing changed.
-            if self.refs != refs {
+            let refsChanged = self.refs != refs
+            let remotesChanged = self.remotes != remotes
+            if refsChanged || remotesChanged {
                 let index = await Task.detached(priority: .userInitiated) {
-                    SidebarRefIndex.build(refs: refs)
+                    SidebarRefIndex.build(refs: refs, remotes: remotes)
                 }.value
                 sidebarRefs = index
                 skipNextSidebarIndexBuild = true
-                self.refs = refs
+                if refsChanged { self.refs = refs }
+                if remotesChanged { self.remotes = remotes }
                 skipNextSidebarIndexBuild = false
             }
             if self.status != status { self.status = status }
@@ -424,7 +449,20 @@ final class RepositoryStore {
         set { UserDefaults.standard.set(newValue.rawValue, forKey: "graph.pullMode") }
     }
 
+    func presentAddRemote() {
+        let suggested = remotes.contains(where: { $0.name == "origin" }) ? "" : "origin"
+        remoteEditor = .add(suggestedName: suggested)
+    }
+
+    func presentEditRemote(_ remote: GitRemote) {
+        remoteEditor = .edit(remote)
+    }
+
     func fetch() async { await perform("Fetching…", success: "Fetched all remotes") { try await $0.fetch() } }
+
+    func fetch(remote name: String) async {
+        await perform("Fetching \(name)…", success: "Fetched \(name)") { try await $0.fetch(remote: name) }
+    }
 
     func pull(_ mode: GitRepository.PullMode? = nil) async {
         let mode = mode ?? pullMode
@@ -432,6 +470,15 @@ final class RepositoryStore {
     }
 
     func push(forceWithLease: Bool = false) async {
+        if remotes.isEmpty {
+            let liveRemotes = (try? await repo.remoteInfos()) ?? []
+            if liveRemotes.isEmpty {
+                presentAddRemote()
+                info("Add a remote before pushing.")
+                return
+            }
+            remotes = liveRemotes
+        }
         let publishing = status.upstream == nil
         await perform(forceWithLease ? "Force pushing…" : "Pushing…",
                       success: forceWithLease ? "Force pushed" : (publishing ? "Pushed and set upstream" : "Pushed")) {
