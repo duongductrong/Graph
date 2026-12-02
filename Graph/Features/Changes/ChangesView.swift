@@ -333,15 +333,19 @@ private struct ChangeRow: View {
             }
             Spacer(minLength: 4)
             if hovering {
+                // Not `glassButtonStyle`: that is a capsule sized by its glyph, which squashes "minus" into a sliver.
                 Button(action: toggle) {
                     Image(systemName: change.staged ? "minus" : "plus")
-                        .appFont(.micro, .semibold)
-                        .foregroundStyle(change.staged ? Color.secondary : Palette.addition)
+                        .appFont(.body, .bold)
+                        .foregroundStyle(.primary)
+                        .frame(width: Sizing.rowButton, height: Sizing.rowButton)
+                        .contentShape(RoundedRectangle(cornerRadius: Radius.control, style: .continuous))
+                        .glassSquare()
                 }
-                .glassButtonStyle()
-                .controlSize(.mini)
+                .buttonStyle(.plain)
                 .pointingHandCursor()
                 .help(change.staged ? "Unstage" : "Stage")
+                .accessibilityLabel(change.staged ? "Unstage" : "Stage")
                 .transition(.opacity)
             }
             HStack(spacing: 4) {
@@ -350,6 +354,8 @@ private struct ChangeRow: View {
             }
             .appFont(.label, .medium, design: .monospaced)
         }
+        // Reserve the hover button's height so single-line rows don't grow when it appears.
+        .frame(minHeight: Sizing.rowButton)
         .padding(.vertical, 1)
         .contentShape(Rectangle())
         .onHover { h in withAnimation(.easeOut(duration: 0.12)) { hovering = h } }

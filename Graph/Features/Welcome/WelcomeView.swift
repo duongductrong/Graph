@@ -3,6 +3,7 @@ import SwiftUI
 
 struct WelcomeView: View {
     @Environment(AppState.self) private var appState
+    @Environment(WorkspaceStore.self) private var workspace
     @Environment(\.openWindow) private var openWindow
     @Environment(\.dismissWindow) private var dismissWindow
     @State private var hovered: URL?
@@ -231,7 +232,8 @@ struct WelcomeView: View {
     }
 
     private func open(_ url: URL) {
-        openWindow(id: "repo", value: url.path)
+        workspace.openRepository(url)
+        openWindow(id: "workspace")
         dismissWindow(id: "welcome")
     }
 }

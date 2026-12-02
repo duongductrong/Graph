@@ -77,8 +77,19 @@ Roughly concentric: **sheet 22** → **panel 14** → **card 12** → **row 10**
 ## Spacing and layout: `Spacing`, `Sizing`
 
 Spacing is a 2 pt grid, because a dense tool needs 6 and 10: xxs 2 · xs 4 · s 6 · m 8 · l 10 ·
-xl 12 · xxl 14 · huge 16. `Sizing` holds window minimums, sidebar and list column widths, and the
-toast and badge maximums. (`Layout` is taken by SwiftUI's protocol.)
+xl 12 · xxl 14 · huge 16. `Sizing` holds window minimums, sidebar and list column widths, tab strip
+dimensions, and the toast and badge maximums.
+
+Tab strip: `tabBarHeight` 44 holds a `tabHeight` 32 capsule (above the toolbar's 28 pt controls, because tabs are
+primary navigation) in `.body` text. Tabs share the strip equally between `tabMinWidth` 128 and `tabMaxWidth` 220.
+The leading glyph and the close button each keep a fixed `tabSlot` (16 pt) and only fade, so selecting, hovering or
+a background refresh never changes a tab's size. Selection animates only the glass capsule (`.animation(value:)` on
+the strip, never `withAnimation` around the state change); the repository content swaps in a single frame.
+(`Layout` is taken by SwiftUI's protocol.)
+
+Row actions: the stage / unstage button on a hovered change row is a `rowButton` (24 pt) glass square with
+`Radius.control` corners and a bold `.body` glyph. It is not a `glassButtonStyle` capsule, which sizes itself to the glyph
+and turns "minus" into a sliver. Rows reserve that height, so hovering never moves the list.
 
 ## Surfaces: `Surface.swift`
 
@@ -87,6 +98,7 @@ toast and badge maximums. (`Layout` is taken by SwiftUI's protocol.)
 | `.glassCard(cornerRadius:tint:interactive:)` | inline cards, inspectors, composers; `tint` carries meaning (conflict) |
 | `.glassCapsule(tint:interactive:)` | toasts, status chips |
 | `.glassButtonStyle(prominent:)` | `.glass` / `.glassProminent` on macOS 26, bordered before; enforces `.buttonBorderShape(.capsule)` |
+| `.glassSquare(cornerRadius:)` | square icon buttons on list rows; no shadow in the fallback |
 | `GlassMenuLabel` | capsule glass label for `Menu` controls (pair with `.menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden)`) |
 | `GlassGroup` | wraps neighbouring glass so it blends on macOS 26 |
 

@@ -50,6 +50,12 @@ final class RepositoryStore {
     let repo: GitRepository
 
     var commits: [Commit] = []
+    /// Row models for `commits`, derived off the main thread by `reloadCommits()`. Lives here, not in the view,
+    /// so switching tabs never recomputes lane layout or date strings.
+    private(set) var history = HistoryModel.empty
+    /// Bumped whenever `history` is replaced; views key `onChange` on it instead of comparing the model.
+    private(set) var historyVersion = 0
+    private var commitsReloadGeneration = 0
     var refs: [GitRef] = []
     var stashes: [Stash] = []
     var status = WorkingTreeStatus()
@@ -59,7 +65,11 @@ final class RepositoryStore {
     var selectedCommitID: String?
     var columnVisibility: NavigationSplitViewVisibility = .all
     var showCommitInspector = false
+    /// Lane colour of the selected commit, published by the history view for the inspector.
+    var selectedCommitAccent: Color = Palette.accent
     var showNewBranchPopover = false
+    /// Lives on the store (not the toolbar's `@State`) so a half-typed name doesn't follow you to another tab.
+    var newBranchDraft = ""
     var showRepoSwitcher = false
     var showBranchSwitcher = false
     var activeRepoSheet: RepoActionSheet? = nil
@@ -73,6 +83,12 @@ final class RepositoryStore {
     var searchText = ""
 
     var isLoading = false
+    /// False until the first `reload()` finishes, so a store created ahead of its first visit shows a loading
+    /// state (not "No Commits") and the workspace knows it still owes the tab a load.
+    private(set) var hasLoadedOnce = false
+    /// Set when something outside the app may have changed the repository while this tab was in the background.
+    var needsRefresh = false
+    private(set) var lastLoadedAt: Date?
     var busyOperation: String?             // "Fetching…" etc.
     var toast: Toast?
 
@@ -194,6 +210,21 @@ final class RepositoryStore {
 
     // MARK: - Loading
 
+    /// How long loaded data counts as fresh when a tab is re-selected.
+    static let staleInterval: TimeInterval = 10
+
+    /// Whether re-selecting this tab should reload it: never loaded, flagged by `needsRefresh`, or older than `staleInterval`.
+    func needsReload(now: Date = .now) -> Bool {
+        guard hasLoadedOnce, let lastLoadedAt else { return true }
+        return needsRefresh || now.timeIntervalSince(lastLoadedAt) > Self.staleInterval
+    }
+
+    func markLoaded(at date: Date = .now) {
+        hasLoadedOnce = true
+        needsRefresh = false
+        lastLoadedAt = date
+    }
+
     func reload() async {
         isLoading = true
         defer { isLoading = false }
@@ -210,6 +241,7 @@ final class RepositoryStore {
             if self.stashes != stashes { self.stashes = stashes }
             if self.headSHA != head { self.headSHA = head }
             await reloadCommits()
+            markLoaded()
             if !status.conflicted.isEmpty, sidebarSelection == .history || sidebarSelection == nil {
                 sidebarSelection = .conflicts
             }
@@ -219,22 +251,46 @@ final class RepositoryStore {
     }
 
     func reloadCommits() async {
+        commitsReloadGeneration += 1
+        let generation = commitsReloadGeneration
         do {
-            var list: [Commit]
+            let list: [Commit]
             if let filter = branchFilter {
                 list = try await repo.log(all: false, ref: filter)
             } else {
                 list = try await repo.log(all: true, includeRemotes: showRemoteBranches)
             }
-            var byTarget: [String: [GitRef]] = [:]
-            for ref in refs where showRemoteBranches || ref.kind != .remoteBranch {
-                byTarget[ref.target, default: []].append(ref)
-            }
-            for i in list.indices { list[i].refs = byTarget[list[i].id] ?? [] }
-            if commits != list { commits = list }
+            // Everything below that scales with the history runs off the main thread, on value-type snapshots.
+            let refs = self.refs, showRemote = showRemoteBranches, head = headSHA
+            let previous = commits, previousHead = history.head
+            let paletteSize = Palette.lanes.count
+            let derived = await Task.detached(priority: .userInitiated) {
+                Self.deriveHistory(list: list, refs: refs, showRemote: showRemote, head: head,
+                                   previous: previous, previousHead: previousHead, paletteSize: paletteSize)
+            }.value
+            // A newer reload started while this one was deriving: its result wins.
+            guard generation == commitsReloadGeneration, let derived else { return }
+            // `@Observable` notifies on every assignment, equal or not.
+            if commits != derived.commits { commits = derived.commits }
+            history = derived.history
+            historyVersion += 1
         } catch {
             show(error)
         }
+    }
+
+    /// Attaches refs to commits and builds the row models. Returns nil when nothing changed since `previous`.
+    nonisolated static func deriveHistory(list: [Commit], refs: [GitRef], showRemote: Bool, head: String?,
+                                          previous: [Commit], previousHead: String?,
+                                          paletteSize: Int) -> (commits: [Commit], history: HistoryModel)? {
+        var list = list
+        var byTarget: [String: [GitRef]] = [:]
+        for ref in refs where showRemote || ref.kind != .remoteBranch {
+            byTarget[ref.target, default: []].append(ref)
+        }
+        for i in list.indices { list[i].refs = byTarget[list[i].id] ?? [] }
+        if list == previous, previousHead == head, !previous.isEmpty { return nil }
+        return (list, HistoryModel.build(commits: list, head: head, paletteSize: paletteSize))
     }
 
     func refreshStatus() async {

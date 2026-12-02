@@ -4,6 +4,10 @@ private struct RepositoryStoreKey: FocusedValueKey {
     typealias Value = RepositoryStore
 }
 
+private struct WorkspaceStoreKey: FocusedValueKey {
+    typealias Value = WorkspaceStore
+}
+
 private struct DiffWindowActionsKey: FocusedValueKey {
     typealias Value = DiffWindowCommandActions
 }
@@ -17,10 +21,16 @@ struct DiffWindowCommandActions {
 }
 
 extension FocusedValues {
-    /// The store of the focused repository window.
+    /// The store of the focused repository tab.
     var repositoryStore: RepositoryStore? {
         get { self[RepositoryStoreKey.self] }
         set { self[RepositoryStoreKey.self] = newValue }
+    }
+
+    /// The workspace store of the focused tabbed workspace window.
+    var workspaceStore: WorkspaceStore? {
+        get { self[WorkspaceStoreKey.self] }
+        set { self[WorkspaceStoreKey.self] = newValue }
     }
 
     /// Actions of the focused standalone diff window.
@@ -134,10 +144,48 @@ struct RepositoryCommands: Commands {
 /// "View" menu: sidebar, inspector, workspace/diff tabs, search, and navigation shortcuts.
 struct ViewCommands: Commands {
     @FocusedValue(\.repositoryStore) private var store
+    @FocusedValue(\.workspaceStore) private var workspace
     @FocusedValue(\.diffWindowActions) private var diffActions
+    @AppStorage("graph.showTabBar") private var showTabBar = true
 
     var body: some Commands {
         CommandGroup(replacing: .sidebar) {
+            Button(showTabBar ? "Hide Tab Bar" : "Show Tab Bar") {
+                showTabBar.toggle()
+            }
+            .disabled(workspace == nil)
+
+            Button("Show Previous Tab") {
+                workspace?.selectPreviousTab()
+            }
+            .keyboardShortcut("[", modifiers: [.command, .shift])
+            .disabled((workspace?.tabs.count ?? 0) < 2)
+
+            Button("Show Next Tab") {
+                workspace?.selectNextTab()
+            }
+            .keyboardShortcut("]", modifiers: [.command, .shift])
+            .disabled((workspace?.tabs.count ?? 0) < 2)
+
+            Button("Next Tab") {
+                workspace?.selectNextTab()
+            }
+            .keyboardShortcut(.tab, modifiers: [.control])
+            .disabled((workspace?.tabs.count ?? 0) < 2)
+
+            Menu("Select Tab") {
+                ForEach(0..<9, id: \.self) { index in
+                    Button("Tab \(index + 1)") {
+                        workspace?.selectTab(at: index)
+                    }
+                    .keyboardShortcut(KeyEquivalent(Character("\(index + 1)")), modifiers: [.command, .option])
+                    .disabled(!(workspace?.tabs.indices.contains(index) ?? false))
+                }
+            }
+            .disabled((workspace?.tabs.count ?? 0) < 2)
+
+            Divider()
+
             Button("Toggle Sidebar") { store?.toggleLeftSidebar() }
                 .keyboardShortcut("b")
                 .disabled(store == nil)

@@ -1,7 +1,7 @@
 import SwiftUI
 
 /// Display model for a branch/tag label attached to a commit.
-struct RefBadge: Identifiable, Hashable {
+struct RefBadge: Identifiable, Hashable, Sendable {
     enum Kind { case local, remote, tag, head }
     let id: String
     let label: String

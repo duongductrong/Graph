@@ -28,6 +28,18 @@ extension View {
         }
     }
 
+    /// Rounded-square glass behind a row's icon button. Unlike `glassCard`, the fallback casts no shadow,
+    /// which would smudge at this size.
+    @ViewBuilder
+    func glassSquare(cornerRadius: CGFloat = Radius.control) -> some View {
+        if #available(macOS 26.0, *) {
+            self.glassEffect(.regular.interactive(), in: .rect(cornerRadius: cornerRadius))
+        } else {
+            self.background(.regularMaterial, in: RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
+                .overlay(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous).strokeBorder(.white.opacity(0.12)))
+        }
+    }
+
     /// Capsule glass button style on macOS 26, capsule bordered elsewhere.
     @ViewBuilder
     func glassButtonStyle(prominent: Bool = false) -> some View {
@@ -41,6 +53,31 @@ extension View {
                 if prominent { self.buttonStyle(.borderedProminent) } else { self.buttonStyle(.bordered) }
             }
             .buttonBorderShape(.capsule)
+        }
+    }
+
+    /// Tab capsule: glass on the view itself (so its content stays above the glass) when `isActive`, and an
+    /// identity glass otherwise, so activating a tab changes no view identity and the glass morphs between tabs.
+    @ViewBuilder
+    func tabGlass<ID: Hashable & Sendable>(isActive: Bool, id: ID, in namespace: Namespace.ID) -> some View {
+        if #available(macOS 26.0, *) {
+            self.glassEffect(isActive ? Glass.regular.interactive() : Glass.identity, in: .capsule)
+                .glassEffectID(id, in: namespace)
+        } else if isActive {
+            self.background(.regularMaterial, in: Capsule())
+                .overlay(Capsule().strokeBorder(.white.opacity(0.12)))
+        } else {
+            self
+        }
+    }
+
+    /// Applies `.glassEffectID(_:in:)` on macOS 26+ and no-ops on earlier macOS versions.
+    @ViewBuilder
+    func glassEffectIDIfAvailable<ID: Hashable & Sendable>(_ id: ID, in namespace: Namespace.ID) -> some View {
+        if #available(macOS 26.0, *) {
+            self.glassEffectID(id, in: namespace)
+        } else {
+            self
         }
     }
 

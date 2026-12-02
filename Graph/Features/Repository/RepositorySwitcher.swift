@@ -1,11 +1,11 @@
 import AppKit
 import SwiftUI
 
-/// Center toolbar pill: shows the active repository, dirty marker, branch switcher,
-/// and ahead/behind counts, and opens the repository switcher popover.
+/// Center toolbar pill: shows the active branch, dirty marker, and ahead/behind counts,
+/// opening the branch switcher on click (and hosting the ⇧⌘O repository switcher popover).
 struct RepositorySwitcherPill: View {
     @Bindable var store: RepositoryStore
-    let onSwitchRepository: (URL) -> Void
+    @Bindable var workspace: WorkspaceStore
 
     @State private var isHovered = false
 
@@ -13,121 +13,34 @@ struct RepositorySwitcherPill: View {
         store.status.branch ?? store.headSHA.map { "detached @ \($0.prefix(8))" } ?? "Detached HEAD"
     }
 
-    private var pillMinWidth: CGFloat { store.isCompactWindow ? 190 : 240 }
+    private var pillMinWidth: CGFloat { store.isCompactWindow ? 150 : 190 }
 
     var body: some View {
-        HStack(spacing: Spacing.m) {
-            leadingTrigger
-            centerContent
-            trailingTrigger
-        }
-        .padding(.horizontal, Spacing.l)
-        .padding(.vertical, Spacing.xs)
-        .frame(minWidth: pillMinWidth, maxWidth: 320, minHeight: 32)
-        .background { pillBackground }
-        .contentShape(RoundedRectangle(cornerRadius: Radius.control, style: .continuous))
-        .onHover { isHovered = $0 }
-        .pointingHandCursor()
-        .help("Switch repository (⇧⌘O)")
-        .popover(isPresented: $store.showRepoSwitcher, arrowEdge: .bottom) {
-            RepositorySwitcherPopover(
-                store: store,
-                onSwitchRepository: onSwitchRepository
-            )
-        }
-    }
-
-    private var leadingTrigger: some View {
-        Button {
-            store.showBranchSwitcher = false
-            store.showRepoSwitcher.toggle()
-        } label: {
-            Group {
-                if store.busyOperation != nil {
-                    ProgressView().controlSize(.mini)
-                } else {
-                    Image(systemName: "line.3.horizontal")
-                        .appFont(.caption)
-                        .foregroundStyle(.secondary)
-                }
-            }
-            .frame(width: 16, height: 22)
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .pointingHandCursor()
-    }
-
-    private var centerContent: some View {
-        VStack(spacing: 1) {
-            Button {
-                store.showBranchSwitcher = false
-                store.showRepoSwitcher.toggle()
-            } label: {
-                HStack(spacing: Spacing.xxs) {
-                    Text(store.name)
-                        .appFont(.control, .semibold)
-                        .foregroundStyle(.primary)
-                        .lineLimit(1)
-                    if !store.status.isClean {
-                        Text("*")
-                            .appFont(.control, .semibold)
-                            .foregroundStyle(Palette.warning)
-                    }
-                }
-                .frame(maxWidth: .infinity)
-                .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .pointingHandCursor()
-
-            if let op = store.busyOperation {
-                Text(op)
-                    .appFont(.label)
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
-            } else {
-                branchMenu
-            }
-        }
-        .frame(maxWidth: .infinity)
-    }
-
-    private var branchMenu: some View {
         Button {
             store.showRepoSwitcher = false
             store.showBranchSwitcher.toggle()
         } label: {
-            HStack(spacing: Spacing.xs) {
-                Image(systemName: "arrow.triangle.branch")
-                    .appFont(.micro)
-                    .foregroundStyle(.secondary)
-                Text(branchLabel)
-                    .appFont(.label)
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
-                Image(systemName: "chevron.down")
-                    .appFont(.nano, .semibold)
-                    .foregroundStyle(.tertiary)
-            }
-            .padding(.horizontal, Spacing.xs)
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .fixedSize(horizontal: true, vertical: false)
-        .pointingHandCursor()
-        .help("Switch branch")
-        .popover(isPresented: $store.showBranchSwitcher, arrowEdge: .bottom) {
-            BranchSwitcherPopover(store: store)
-        }
-    }
+            HStack(spacing: Spacing.s) {
+                if store.busyOperation != nil {
+                    ProgressView().controlSize(.mini)
+                } else {
+                    Image(systemName: "arrow.triangle.branch")
+                        .appFont(.caption)
+                        .foregroundStyle(.secondary)
+                }
 
-    private var trailingTrigger: some View {
-        Button {
-            store.showBranchSwitcher = false
-            store.showRepoSwitcher.toggle()
-        } label: {
-            HStack(spacing: Spacing.xs) {
+                Text(store.busyOperation ?? branchLabel)
+                    .appFont(.control, .semibold)
+                    .foregroundStyle(.primary)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+
+                if !store.status.isClean {
+                    Circle()
+                        .fill(Palette.warning)
+                        .frame(width: 6, height: 6)
+                }
+
                 if store.status.ahead > 0 {
                     Text("↑\(store.status.ahead)")
                         .font(Font.app(.label, .semibold).monospacedDigit())
@@ -138,45 +51,58 @@ struct RepositorySwitcherPill: View {
                         .font(Font.app(.label, .semibold).monospacedDigit())
                         .foregroundStyle(.secondary)
                 }
-                if store.status.ahead == 0 && store.status.behind == 0 {
-                    Image(systemName: "chevron.up.chevron.down")
-                        .appFont(.micro, .semibold)
-                        .foregroundStyle(.tertiary)
-                }
+
+                Image(systemName: "chevron.down")
+                    .appFont(.nano, .semibold)
+                    .foregroundStyle(.tertiary)
             }
-            .frame(minWidth: 16, minHeight: 22)
-            .contentShape(Rectangle())
+            .padding(.horizontal, Spacing.l)
+            .padding(.vertical, Spacing.xs)
+            .frame(minWidth: pillMinWidth, maxWidth: 300, minHeight: 28)
+            .background { pillBackground }
+            .contentShape(Capsule())
         }
         .buttonStyle(.plain)
+        .onHover { isHovered = $0 }
         .pointingHandCursor()
+        .help("Switch branch (⇧⌘O to switch repository)")
+        .popover(isPresented: $store.showBranchSwitcher, arrowEdge: .bottom) {
+            BranchSwitcherPopover(store: store)
+        }
+        .popover(isPresented: $store.showRepoSwitcher, arrowEdge: .bottom) {
+            RepositorySwitcherPopover(store: store, workspace: workspace)
+        }
     }
 
     @ViewBuilder
     private var pillBackground: some View {
         if #available(macOS 26.0, *) {
             if isHovered || store.showRepoSwitcher || store.showBranchSwitcher {
-                RoundedRectangle(cornerRadius: Radius.control, style: .continuous)
+                Capsule()
                     .fill(Color.primary.opacity(0.06))
             }
         } else {
-            RoundedRectangle(cornerRadius: Radius.control, style: .continuous)
+            Capsule()
                 .fill(.quaternary.opacity(isHovered || store.showRepoSwitcher || store.showBranchSwitcher ? 0.65 : 0.45))
         }
     }
 }
 
-/// Popover for switching between recent repositories or opening, cloning, or creating one.
+/// Popover for switching between recent repositories or opening, cloning, or creating one in a tab.
 struct RepositorySwitcherPopover: View {
     @Bindable var store: RepositoryStore
-    let onSwitchRepository: (URL) -> Void
+    @Bindable var workspace: WorkspaceStore
 
     @Environment(AppState.self) private var appState
-    @Environment(\.openWindow) private var openWindow
 
     @State private var filter = ""
     @State private var selectedURL: URL?
     @State private var hoveredURL: URL?
     @FocusState private var searchFocused: Bool
+
+    private var openURLs: Set<URL> {
+        Set(workspace.tabs.compactMap { $0.url?.standardizedFileURL })
+    }
 
     private var query: String { filter.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() }
 
@@ -290,6 +216,7 @@ struct RepositorySwitcherPopover: View {
 
     private func repositoryRow(_ url: URL) -> some View {
         let isCurrent = url.standardizedFileURL == store.repo.url.standardizedFileURL
+        let isOpenInTab = !isCurrent && openURLs.contains(url.standardizedFileURL)
         let isSelected = selectedURL == url
         let isHovered = hoveredURL == url && !isSelected
 
@@ -319,25 +246,19 @@ struct RepositorySwitcherPopover: View {
                         Image(systemName: "checkmark")
                             .appFont(.caption, .semibold)
                             .foregroundStyle(Palette.accent)
+                    } else if isOpenInTab {
+                        Text("Open")
+                            .appFont(.micro, .medium)
+                            .foregroundStyle(.secondary)
+                            .padding(.horizontal, Spacing.s)
+                            .padding(.vertical, Spacing.xxs)
+                            .background(Capsule().fill(Color.primary.opacity(0.08)))
                     }
                 }
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
             .pointingHandCursor()
-
-            if !isCurrent && (hoveredURL == url || isSelected) {
-                Button { openInNewWindow(url) } label: {
-                    Image(systemName: "macwindow.badge.plus")
-                        .appFont(.caption)
-                        .foregroundStyle(.secondary)
-                        .frame(width: 22, height: 22)
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .pointingHandCursor()
-                .help("Open in New Window")
-            }
         }
         .padding(.horizontal, Spacing.m)
         .padding(.vertical, Spacing.s)
@@ -355,8 +276,7 @@ struct RepositorySwitcherPopover: View {
             hoveredURL = inside ? url : (hoveredURL == url ? nil : hoveredURL)
         }
         .contextMenu {
-            Button("Switch to Repository") { switchTo(url) }
-            Button("Open in New Window") { openInNewWindow(url) }
+            Button(isOpenInTab ? "Switch to Tab" : "Open in Tab") { switchTo(url) }
             Button("Show in Finder") { NSWorkspace.shared.activateFileViewerSelecting([url]) }
             Button("Copy Path") {
                 NSPasteboard.general.clearContents()
@@ -372,17 +292,16 @@ struct RepositorySwitcherPopover: View {
             actionRow(title: "Open Existing Repository…", symbol: "folder") {
                 store.showRepoSwitcher = false
                 if let chosen = appState.chooseFolder() {
-                    appState.noteOpened(chosen)
-                    onSwitchRepository(chosen)
+                    workspace.openRepository(chosen)
                 }
             }
             actionRow(title: "Clone Repository…", symbol: "square.and.arrow.down") {
                 store.showRepoSwitcher = false
-                store.activeRepoSheet = .clone
+                workspace.activeSheet = .clone
             }
             actionRow(title: "Create New Repository…", symbol: "plus.rectangle.on.folder") {
                 store.showRepoSwitcher = false
-                store.activeRepoSheet = .create
+                workspace.activeSheet = .create
             }
         }
     }
@@ -409,13 +328,7 @@ struct RepositorySwitcherPopover: View {
     private func switchTo(_ url: URL) {
         store.showRepoSwitcher = false
         guard url.standardizedFileURL != store.repo.url.standardizedFileURL else { return }
-        appState.noteOpened(url)
-        onSwitchRepository(url)
-    }
-
-    private func openInNewWindow(_ url: URL) {
-        store.showRepoSwitcher = false
-        openWindow(id: "repo", value: url.path)
+        workspace.openRepository(url)
     }
 }
 

@@ -1,25 +1,25 @@
+import AppKit
 import SwiftUI
 
 @main
 struct GraphApp: App {
     @State private var appState = AppState.shared
+    @State private var workspace = WorkspaceStore.shared
 
     var body: some Scene {
         Window("Welcome to Graph", id: "welcome") {
             WelcomeView()
                 .environment(appState)
+                .environment(workspace)
         }
         .windowStyle(.hiddenTitleBar)
         .windowResizability(.contentSize)
         .defaultPosition(.center)
 
-        WindowGroup("Repository", id: "repo", for: String.self) { $path in
-            if let path {
-                RepositoryWindow(url: URL(fileURLWithPath: path)) { newURL in
-                    $path.wrappedValue = newURL.path
-                }
+        Window("Graph", id: "workspace") {
+            WorkspaceWindow()
                 .environment(appState)
-            }
+                .environment(workspace)
         }
         .defaultSize(width: 1440, height: 900)
         .windowToolbarStyle(.unified(showsTitle: false))
@@ -51,15 +51,40 @@ struct GraphApp: App {
 
 struct GraphCommands: Commands {
     @Environment(\.openWindow) private var openWindow
+    @Environment(\.dismissWindow) private var dismissWindow
+    @FocusedValue(\.workspaceStore) private var workspace
 
     var body: some Commands {
         CommandGroup(replacing: .newItem) {
+            Button("New Tab") {
+                WorkspaceStore.shared.openNewTab()
+                openWindow(id: "workspace")
+            }
+            .keyboardShortcut("t")
+
             Button("Open Repository…") {
                 if let url = AppState.shared.chooseFolder() {
-                    openWindow(id: "repo", value: url.path)
+                    WorkspaceStore.shared.openRepository(url)
+                    openWindow(id: "workspace")
                 }
             }
             .keyboardShortcut("o")
+
+            Divider()
+
+            Button(workspace != nil ? "Close Tab" : "Close Window") {
+                if let workspace, let activeID = workspace.activeTab?.id {
+                    if !workspace.closeTab(activeID) {
+                        dismissWindow(id: "workspace")
+                    }
+                } else {
+                    NSApp.keyWindow?.performClose(nil)
+                }
+            }
+            .keyboardShortcut("w")
+
+            Divider()
+
             Button("Welcome Window") { openWindow(id: "welcome") }
                 .keyboardShortcut("1", modifiers: [.command, .shift])
         }

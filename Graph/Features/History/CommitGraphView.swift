@@ -19,7 +19,7 @@ enum GraphMetrics {
 }
 
 /// Everything a row needs, computed once per history reload (no per-row formatting or filtering at scroll time).
-struct CommitRowModel: Identifiable, Equatable {
+struct CommitRowModel: Identifiable, Equatable, Sendable {
     var id: String { commit.id }
     let commit: Commit
     let layout: GraphRow
@@ -69,20 +69,46 @@ private struct NamePrompt {
     var message: String { "At commit \(sha.prefix(8))" }
 }
 
-private let rowDateFormatter: DateFormatter = {
-    let f = DateFormatter()
-    f.dateFormat = "d MMM yyyy HH:mm"
-    return f
-}()
+/// Display-ready history of one repository (row models, lane layout, id index). Built off the main thread and
+/// cached on `RepositoryStore`, so a tab that is switched back to shows its rows in the first frame.
+struct HistoryModel: Sendable {
+    var rows: [CommitRowModel] = []
+    var maxLanes = 1
+    var indexByID: [String: Int] = [:]
+    /// HEAD the rows were built for (it decides which row carries the HEAD badge).
+    var head: String?
+
+    static let empty = HistoryModel()
+
+    static func build(commits: [Commit], head: String?, paletteSize: Int) -> HistoryModel {
+        let layout = GraphLayout.compute(commits, paletteSize: paletteSize)
+        // A local formatter: `DateFormatter` is not thread-safe to share, and this runs off the main thread.
+        let formatter = DateFormatter()
+        formatter.dateFormat = "d MMM yyyy HH:mm"
+        var models: [CommitRowModel] = []
+        models.reserveCapacity(commits.count)
+        var index: [String: Int] = [:]
+        index.reserveCapacity(commits.count)
+        for (i, c) in commits.enumerated() {
+            let isHead = c.id == head
+            models.append(CommitRowModel(
+                commit: c,
+                layout: layout.rows[i],
+                dateText: formatter.string(from: c.date),
+                badges: RefBadge.make(from: c.refs, isHead: isHead),
+                isHead: isHead,
+                searchKey: "\(c.subject) \(c.authorName) \(c.authorEmail) \(c.id)".lowercased()))
+            index[c.id] = i
+        }
+        return HistoryModel(rows: models, maxLanes: layout.maxLanes, indexByID: index, head: head)
+    }
+}
 
 // MARK: - Main view
 
 struct CommitGraphView: View {
     @Bindable var store: RepositoryStore
 
-    @State private var rows: [CommitRowModel] = []
-    @State private var maxLanes = 1
-    @State private var indexByID: [String: Int] = [:]
     @State private var scrollRequest: ScrollRequest?
     @State private var internalSelection: String?
     @State private var pendingTarget: String?
@@ -101,6 +127,10 @@ struct CommitGraphView: View {
 
     @FocusState private var listFocused: Bool
     @FocusState private var searchFocused: Bool
+
+    private var rows: [CommitRowModel] { store.history.rows }
+    private var maxLanes: Int { store.history.maxLanes }
+    private var indexByID: [String: Int] { store.history.indexByID }
 
     private var query: String { store.searchText.trimmingCharacters(in: .whitespaces).lowercased() }
     private var isSearching: Bool { !query.isEmpty }
@@ -142,22 +172,12 @@ struct CommitGraphView: View {
             }
         }
         .background(Palette.surface)
-        .inspector(isPresented: inspectorBinding) {
-            if let commit = store.selectedCommit {
-                CommitDetailView(store: store, commit: commit, accent: accent(for: commit.id))
-                    .inspectorColumnWidth(
-                        min: Sizing.commitInspectorWidth.min,
-                        ideal: Sizing.commitInspectorWidth.ideal,
-                        max: Sizing.commitInspectorWidth.max
-                    )
-            }
-        }
         .task {
-            rebuild()
+            historyDidChange()
             handleSidebar(store.sidebarSelection)
         }
-        .onChange(of: store.commits) { _, _ in rebuild() }
-        .onChange(of: store.headSHA) { _, _ in rebuild() }
+        .onChange(of: store.historyVersion) { _, _ in historyDidChange() }
+        .onChange(of: store.selectedCommitID) { _, _ in syncInspectorAccent() }
         .onChange(of: store.sidebarSelection) { _, sel in handleSidebar(sel) }
         .onChange(of: store.selectedCommitID) { _, id in
             guard let id else { return }
@@ -232,7 +252,7 @@ struct CommitGraphView: View {
 
             Spacer(minLength: Spacing.m)
 
-            if store.isLoading && rows.isEmpty {
+            if (store.isLoading || !store.hasLoadedOnce) && rows.isEmpty {
                 ProgressView().controlSize(.small)
             } else if showCount {
                 Text(countLabel)
@@ -365,7 +385,7 @@ struct CommitGraphView: View {
     private func content(_ cols: ColumnLayout) -> some View {
         let list = displayed
         if rows.isEmpty {
-            if store.isLoading {
+            if store.isLoading || !store.hasLoadedOnce {
                 ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
                 ContentUnavailableView("No Commits", systemImage: "point.topleft.down.to.point.bottomright.curvepath",
@@ -452,13 +472,12 @@ struct CommitGraphView: View {
         proxy.scrollTo(id, anchor: nil)
     }
 
-    private var inspectorBinding: Binding<Bool> {
-        Binding(get: { store.showCommitInspector && store.selectedCommit != nil },
-                set: { store.showCommitInspector = $0 })
-    }
-
-    private func accent(for id: String) -> Color {
-        indexByID[id].map { rows[$0].laneColor } ?? Palette.accent
+    /// The inspector lives in `RepositoryContentView` (so it spans the full height up to the toolbar, beside the tab
+    /// strip); the lane colour only this view knows is handed over through the store.
+    private func syncInspectorAccent() {
+        store.selectedCommitAccent = store.selectedCommitID
+            .flatMap { indexByID[$0] }
+            .map { rows[$0].laneColor } ?? Palette.accent
     }
 
     private func handleSidebar(_ sel: SidebarItem?) {
@@ -482,29 +501,10 @@ struct CommitGraphView: View {
 
     // MARK: Data
 
-    private func rebuild() {
-        let commits = store.commits
-        let layout = GraphLayout.compute(commits, paletteSize: Palette.lanes.count)
-        let head = store.headSHA
-        var models: [CommitRowModel] = []
-        models.reserveCapacity(commits.count)
-        var index: [String: Int] = [:]
-        index.reserveCapacity(commits.count)
-        for (i, c) in commits.enumerated() {
-            let isHead = c.id == head
-            models.append(CommitRowModel(
-                commit: c,
-                layout: layout.rows[i],
-                dateText: rowDateFormatter.string(from: c.date),
-                badges: RefBadge.make(from: c.refs, isHead: isHead),
-                isHead: isHead,
-                searchKey: "\(c.subject) \(c.authorName) \(c.authorEmail) \(c.id)".lowercased()))
-            index[c.id] = i
-        }
-        rows = models
-        maxLanes = layout.maxLanes
-        indexByID = index
-        if let target = pendingTarget, index[target] != nil { reveal(target) }
+    /// The rows themselves are built by the store; this only reacts to a fresh set arriving.
+    private func historyDidChange() {
+        syncInspectorAccent()
+        if let target = pendingTarget, indexByID[target] != nil { reveal(target) }
     }
 
     // MARK: Context menu & actions

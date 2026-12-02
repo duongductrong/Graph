@@ -36,6 +36,17 @@ final class UIPerfTests: XCTestCase {
         }
     }
 
+    /// Like `settle`, but lets main-actor continuations (`.task` bodies, `Task.yield`) run between passes. A plain
+    /// `RunLoop.run` inside this `@MainActor` test never gives the actor up, so those would starve forever.
+    private func settleAsync(_ hv: NSView, passes: Int = 3) async {
+        for _ in 0..<passes {
+            RunLoop.main.run(mode: .default, before: Date().addingTimeInterval(0.004))
+            await Task.yield()
+            hv.layoutSubtreeIfNeeded()
+            hv.displayIfNeeded()
+        }
+    }
+
     private func waitFor(_ cond: () -> Bool, timeout: TimeInterval = 20) async {
         let end = Date().addingTimeInterval(timeout)
         while !cond(), Date() < end { try? await Task.sleep(nanoseconds: 20_000_000) }
@@ -246,7 +257,7 @@ final class UIPerfTests: XCTestCase {
         await store.reload()
         let variant = ProcessInfo.processInfo.environment["GRAPH_UI_VARIANT"] ?? "changes"
         store.sidebarSelection = variant == "history" ? .history : .changes
-        let (w, hv) = host(RepositoryContentView(store: store), size: CGSize(width: 1500, height: 900))
+        let (w, hv) = host(RepositoryContentView(store: store, workspace: .shared), size: CGSize(width: 1500, height: 900))
         defer { w.close() }
         RunLoop.main.run(mode: .default, before: Date().addingTimeInterval(2.0))
         settle(hv, passes: 6)
@@ -293,6 +304,196 @@ final class UIPerfTests: XCTestCase {
         print("PERF sidebar-toggle[\(variant)] slices=\(slices.count) busy=\(busy.count) median-busy \(String(format: "%.1f", busy.sorted()[busy.count / 2])) p90 \(String(format: "%.1f", sorted[Int(Double(sorted.count) * 0.9)])) max \(String(format: "%.1f", sorted.last!)) total-busy \(String(format: "%.0f", busy.reduce(0, +)))ms over>8ms=\(slices.filter { $0 > 8 }.count) over>16ms=\(slices.filter { $0 > 16 }.count)")
     }
 
+    /// Switching between two loaded repository tabs: one persistent `RepositoryContentView` (split view, toolbar,
+    /// tab strip) whose store is swapped, as `WorkspaceWindow` does. Times the swap plus the layout passes that follow.
+    func testTabSwitch() async throws {
+        try requirePerfRun()
+        var base: [String] = []
+        for i in 0..<400 { base.append("line \(i)") }
+        let a = try await TempRepo(initialFiles: ["a.txt": base.joined(separator: "\n") + "\n"])
+        let b = try await TempRepo(initialFiles: ["b.txt": base.joined(separator: "\n") + "\n"])
+        let storeA = RepositoryStore(repo: a.repo)
+        let storeB = RepositoryStore(repo: b.repo)
+        await storeA.reload()
+        await storeB.reload()
+
+        let defaults = UserDefaults(suiteName: "graph.perf.tabswitch.\(UUID().uuidString)")!
+        let workspace = WorkspaceStore(defaults: defaults)
+        let tabA = RepositoryTab(content: .repository(url: a.dir, store: storeA, error: nil))
+        let tabB = RepositoryTab(content: .repository(url: b.dir, store: storeB, error: nil))
+        workspace.adoptTabsForTesting([tabA, tabB], active: tabA.id)
+        let box = ActiveStoreBox(storeA)
+        let (w, hv) = host(TabSwitchHarness(box: box, workspace: workspace), size: CGSize(width: 1500, height: 900))
+        defer { w.close() }
+        await settleAsync(hv, passes: 200)
+        await settleAsync(hv, passes: 6)
+
+        var swaps: [Double] = []
+        startSampling("tab-switch", seconds: 5)
+        for round in 0..<24 {
+            let t = CFAbsoluteTimeGetCurrent()
+            box.store = round % 2 == 0 ? storeB : storeA
+            await settleAsync(hv, passes: 2)
+            if round > 1 { swaps.append(ms(t)) }
+        }
+        let sorted = swaps.sorted()
+        print("PERF tab-switch median \(String(format: "%.1f", sorted[sorted.count / 2])) max \(String(format: "%.1f", sorted.last!)) over>16ms=\(swaps.filter { $0 > 16 }.count)/\(swaps.count)")
+    }
+
+    /// A history of `commits` commits with a side branch merged back every 15 commits, written with one
+    /// `git fast-import` (a loop of `git commit` would take minutes).
+    private func manyCommitRepo(commits: Int) async throws -> TempRepo {
+        let r = try await TempRepo(initialFiles: [:])
+        var s = ""
+        var mark = 0
+        var ts = 1_700_000_000
+        func emit(_ ref: String, from: Int?, merge: Int? = nil, _ msg: String) -> Int {
+            mark += 1; ts += 60
+            s += "commit \(ref)\nmark :\(mark)\ncommitter Tester <tester@example.com> \(ts) +0000\ndata \(msg.utf8.count)\n\(msg)\n"
+            if let from { s += "from :\(from)\n" }
+            if let merge { s += "merge :\(merge)\n" }
+            let body = "content \(mark)\n"
+            s += "M 644 inline f.txt\ndata \(body.utf8.count)\n\(body)\n"
+            return mark
+        }
+        var head = emit("refs/heads/main", from: nil, "root")
+        var made = 1
+        var branch = 0
+        while made < commits {
+            if made % 15 == 0 {
+                branch += 1
+                var tip = head
+                for k in 0..<3 { tip = emit("refs/heads/feature-\(branch)", from: tip, "feature \(branch).\(k): change something useful") }
+                made += 3
+                head = emit("refs/heads/main", from: head, merge: tip, "Merge feature-\(branch)")
+            } else {
+                head = emit("refs/heads/main", from: head, "commit \(made): update the renderer and fix the thing")
+            }
+            made += 1
+        }
+        let p = Process()
+        p.executableURL = URL(fileURLWithPath: "/usr/bin/git")
+        p.arguments = ["-C", r.dir.path, "fast-import", "--quiet"]
+        let pipe = Pipe()
+        p.standardInput = pipe
+        try p.run()
+        pipe.fileHandleForWriting.write(s.data(using: .utf8)!)
+        try pipe.fileHandleForWriting.close()
+        p.waitUntilExit()
+        try await r.g("reset", "-q", "--hard", "main")
+        return r
+    }
+
+    /// Tab switch on realistic histories (2000-commit cap, merges, branches) with both tabs already loaded.
+    /// Reports the first frame after the swap and every main-thread slice while the new content settles.
+    func testTabSwitchLargeHistory() async throws {
+        try requirePerfRun()
+        // GRAPH_PROBE_TABS=n cycles through n repositories in order. With more tabs than retained layers every visit
+        // is an eviction miss; with 2 it alternates between two retained tabs.
+        let tabCount = max(2, Int(ProcessInfo.processInfo.environment["GRAPH_PROBE_TABS"] ?? "") ?? 2)
+        var repos: [TempRepo] = []
+        var stores: [RepositoryStore] = []
+        for _ in 0..<tabCount {
+            let r = try await manyCommitRepo(commits: 2400)
+            let st = RepositoryStore(repo: r.repo)
+            await st.reload()
+            repos.append(r); stores.append(st)
+        }
+        let storeA = stores[0]
+        print("PERF large-history tabs=\(tabCount) commits=\(storeA.commits.count) refs=\(storeA.refs.count)")
+
+        let defaults = UserDefaults(suiteName: "graph.perf.tabswitch.\(UUID().uuidString)")!
+        let workspace = WorkspaceStore(defaults: defaults)
+        let tabs = zip(repos, stores).map { RepositoryTab(content: .repository(url: $0.dir, store: $1, error: nil)) }
+        workspace.adoptTabsForTesting(tabs, active: tabs[0].id)
+        let box = ActiveStoreBox(storeA)
+        let (w, hv) = host(TabSwitchHarness(box: box, workspace: workspace), size: CGSize(width: 1500, height: 900))
+        defer { w.close() }
+        await settleAsync(hv, passes: 6)
+        // The visible tab mounts one run-loop turn after the first frame; neighbouring tabs mount in the background
+        // after ~0.5 s, one every 0.25 s (skipped with GRAPH_PROBE_COLD, so the first visit to a tab is measured).
+        let warmUntil = Date().addingTimeInterval(ProcessInfo.processInfo.environment["GRAPH_PROBE_COLD"] == nil ? 3.5 : 0.8)
+        while Date() < warmUntil { await settleAsync(hv, passes: 1) }
+
+        var firstFrames: [Double] = [], settleTotals: [Double] = [], slices: [Double] = []
+        startSampling("tab-switch-large", seconds: 8)
+        for round in 0..<(tabCount > 2 ? 3 * tabCount + 2 : 14) {
+            let target = stores[(round + 1) % tabCount]
+            let t0 = CFAbsoluteTimeGetCurrent()
+            box.store = target
+            RunLoop.main.run(mode: .default, before: Date().addingTimeInterval(0.001))
+            hv.layoutSubtreeIfNeeded(); hv.displayIfNeeded()
+            let first = ms(t0)
+            await Task.yield()
+            var cpu = first
+            var roundSlices: [Double] = [first]
+            let end = Date().addingTimeInterval(0.6)
+            while Date() < end {
+                let t = CFAbsoluteTimeGetCurrent()
+                RunLoop.main.run(mode: .default, before: Date().addingTimeInterval(0.004))
+                await Task.yield()
+                hv.layoutSubtreeIfNeeded(); hv.displayIfNeeded()
+                let busy = max(0, ms(t) - 4)
+                roundSlices.append(busy)
+                if busy > 1 { cpu += busy }
+            }
+            if ProcessInfo.processInfo.environment["GRAPH_PROBE_VERBOSE"] != nil { print("PERF round \(round) busy-slices \(roundSlices.enumerated().filter { $0.element > 2 }.map { String(format: "#%d:%.0f", $0.offset, $0.element) })") }
+            if round > 1 { firstFrames.append(first); settleTotals.append(cpu); slices += roundSlices }
+        }
+        func q(_ a: [Double], _ p: Double) -> String {
+            let s = a.sorted(); return String(format: "%.1f", s[min(s.count - 1, Int(Double(s.count) * p))])
+        }
+        if let dir = ProcessInfo.processInfo.environment["GRAPH_UI_SNAPSHOT"] {
+            // Visual check of a retained layer after switching away and back (sidebar edges, header, tab strip).
+            for (name, store) in [("tab-retained-a", stores[0]), ("tab-retained-b", stores[1 % tabCount])] {
+                box.store = store
+                for _ in 0..<80 { await settleAsync(hv, passes: 1) }
+                if let rep = hv.bitmapImageRepForCachingDisplay(in: hv.bounds) {
+                    hv.cacheDisplay(in: hv.bounds, to: rep)
+                    try? rep.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: "\(dir)/\(name).png"))
+                }
+            }
+        }
+        // Window resize with every retained layer mounted: the price of keeping tabs alive.
+        var resize: [Double] = []
+        for k in 0..<60 {
+            let p = Double(k % 30) / 29
+            let eased = 0.5 - 0.5 * cos(p * .pi)
+            let width = k < 30 ? 1500 - 260 * eased : 1240 + 260 * eased
+            let t = CFAbsoluteTimeGetCurrent()
+            w.setContentSize(CGSize(width: width, height: 900))
+            RunLoop.main.run(mode: .default, before: Date().addingTimeInterval(0.002))
+            await Task.yield()
+            hv.layoutSubtreeIfNeeded(); hv.displayIfNeeded()
+            resize.append(ms(t) - 2)
+        }
+        print("PERF tab-switch-large resize-frame p50 \(q(resize, 0.5)) p90 \(q(resize, 0.9)) max \(q(resize, 1))")
+        print("PERF tab-switch-large first-frame p50 \(q(firstFrames, 0.5)) p90 \(q(firstFrames, 0.9)) max \(q(firstFrames, 1))")
+        print("PERF tab-switch-large cpu-per-switch p50 \(q(settleTotals, 0.5)) p90 \(q(settleTotals, 0.9)) max \(q(settleTotals, 1))")
+        print("PERF tab-switch-large slices max \(q(slices, 1)) over>8ms=\(slices.filter { $0 > 8 }.count) over>16ms=\(slices.filter { $0 > 16 }.count) total-busy \(String(format: "%.0f", slices.filter { $0 > 1 }.reduce(0, +)))ms")
+    }
+
     func testDiffMedium() async throws { try await runDiff(label: "medium", lines: 2000, changes: 40) }
     func testDiffLarge() async throws { try await runDiff(label: "large", lines: 15000, changes: 150) }
+}
+
+
+@MainActor @Observable
+private final class ActiveStoreBox {
+    var store: RepositoryStore
+    init(_ store: RepositoryStore) { self.store = store }
+}
+
+private struct TabSwitchHarness: View {
+    let box: ActiveStoreBox
+    let workspace: WorkspaceStore
+
+    var body: some View {
+        if ProcessInfo.processInfo.environment["GRAPH_TAB_SWITCH_REBUILD"] != nil {
+            // The pre-change behaviour: the whole window body is torn down per switch.
+            RepositoryContentView(store: box.store, workspace: workspace).id(ObjectIdentifier(box.store))
+        } else {
+            RepositoryContentView(store: box.store, workspace: workspace)
+        }
+    }
 }

@@ -1,79 +1,144 @@
 import SwiftUI
 
-/// Root of a repository window: resolves the repo, then shows the split view.
-struct RepositoryWindow: View {
-    let url: URL
-    var onSwitchRepository: (URL) -> Void = { _ in }
+/// Root of the multi-tab workspace window: renders the Liquid Glass tab bar and the active tab's content.
+struct WorkspaceWindow: View {
     @Environment(AppState.self) private var appState
-    @State private var store: RepositoryStore?
-    @State private var error: String?
+    @Environment(WorkspaceStore.self) private var workspace
+    @Environment(\.controlActiveState) private var activeState
 
     var body: some View {
-        Group {
-            if let store {
-                RepositoryContentView(store: store, onSwitchRepository: onSwitchRepository)
-            } else if let error {
-                ContentUnavailableView("Not a Git Repository", systemImage: "exclamationmark.triangle", description: Text(error))
-                    .frame(minWidth: Sizing.repositoryLoading.width, minHeight: Sizing.repositoryLoading.height)
+        @Bindable var workspace = workspace
+
+        activeTabContent
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .openDesignSystemOnLaunch()
+        .focusedSceneValue(\.repositoryStore, workspace.activeStore)
+        .focusedSceneValue(\.workspaceStore, workspace)
+        .onAppear {
+            if workspace.tabs.isEmpty {
+                workspace.openNewTab()
             } else {
-                ProgressView().frame(minWidth: Sizing.repositoryLoading.width, minHeight: Sizing.repositoryLoading.height)
+                // Every restored tab gets its store now (cheap); only the visible one loads history.
+                workspace.hydrateStores()
             }
         }
-        .openDesignSystemOnLaunch()
-        .task(id: url) {
-            error = nil
-            do {
-                let repo = try await GitRepository.open(url)
-                appState.noteOpened(repo.url)
-                let s = RepositoryStore(repo: repo)
-                store = s
-                await s.reload()
-            } catch {
-                store = nil
-                self.error = error.localizedDescription
+        .onChange(of: activeState) { _, state in
+            // Pick up changes made outside the app when the window becomes key again: reload the visible tab
+            // now and flag the others, which refresh on their next selection.
+            if state == .key {
+                workspace.markBackgroundTabsStale()
+                if let store = workspace.activeStore {
+                    Task { await store.reload() }
+                }
             }
+        }
+        .sheet(item: $workspace.activeSheet) { sheet in
+            let defaultParent = workspace.activeStore?.repo.url.deletingLastPathComponent()
+                ?? appState.recentRepositories.first?.deletingLastPathComponent()
+                ?? FileManager.default.homeDirectoryForCurrentUser
+            let replacingID = workspace.activeTab?.isNewTab == true ? workspace.activeTabID : nil
+
+            switch sheet {
+            case .clone:
+                CloneRepositorySheet(defaultParentDirectory: defaultParent) { newURL in
+                    workspace.openRepository(newURL, replacingTabID: replacingID)
+                }
+            case .create:
+                CreateRepositorySheet(defaultParentDirectory: defaultParent) { newURL in
+                    workspace.openRepository(newURL, replacingTabID: replacingID)
+                }
+            }
+        }
+    }
+
+    /// Repository tabs all render the same `RepositoryContentView`, so switching between them keeps the split view,
+    /// toolbar and tab strip alive and only swaps the per-repository content. The other states carry the strip too.
+    @ViewBuilder
+    private var activeTabContent: some View {
+        if let tab = workspace.activeTab {
+            switch tab.content {
+            case .newTab:
+                VStack(spacing: 0) {
+                    WorkspaceTabBar(workspace: workspace)
+                    NewTabView(workspace: workspace, tabID: tab.id)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                }
+                .frame(minWidth: Sizing.repositoryLoading.width, minHeight: Sizing.repositoryLoading.height)
+            case .repository(_, let store, let error):
+                if let store {
+                    RepositoryContentView(store: store, workspace: workspace)
+                } else {
+                    VStack(spacing: 0) {
+                        WorkspaceTabBar(workspace: workspace)
+                        if let error {
+                            ContentUnavailableView("Not a Git Repository", systemImage: "exclamationmark.triangle", description: Text(error))
+                                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        } else {
+                            ProgressView()
+                                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        }
+                    }
+                    .frame(minWidth: Sizing.repositoryLoading.width, minHeight: Sizing.repositoryLoading.height)
+                }
+            }
+        } else {
+            ProgressView()
+                .frame(minWidth: Sizing.repositoryLoading.width, minHeight: Sizing.repositoryLoading.height)
         }
     }
 }
 
 struct RepositoryContentView: View {
     @Bindable var store: RepositoryStore
-    var onSwitchRepository: (URL) -> Void = { _ in }
-    @Environment(AppState.self) private var appState
+    @Bindable var workspace: WorkspaceStore
     @Environment(\.openWindow) private var openWindow
-    @Environment(\.controlActiveState) private var activeState
+    /// Last measured compact state. `onGeometryChange` only fires when it flips, so a store that takes over this
+    /// view on a tab switch is told explicitly.
+    @State private var isCompact = false
 
     var body: some View {
         NavigationSplitView(columnVisibility: $store.columnVisibility) {
-            SidebarView(store: store)
+            // One instance per recently used repository, kept mounted and only shown for the active one, so a
+            // tab switch flips visibility instead of rebuilding the branch list.
+            RetainedStoreViews(active: store, warm: warmStores, isLive: isOpenInWorkspace) { SidebarView(store: $0) }
                 .navigationSplitViewColumnWidth(min: Sizing.sidebarWidth.min, ideal: Sizing.sidebarWidth.ideal, max: Sizing.sidebarWidth.max)
         } detail: {
-            detail
-                .frame(minWidth: Sizing.repositoryMin.width,
-                       minHeight: Sizing.repositoryMin.height)
+            VStack(spacing: 0) {
+                WorkspaceTabBar(workspace: workspace)
+                RetainedStoreViews(active: store, warm: warmStores, isLive: isOpenInWorkspace) { detail(for: $0) }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+            }
+            // Attached to the whole detail column (tab strip included) so the panel runs up to the toolbar
+            // and the tab strip only spans the content beside it.
+            .inspector(isPresented: inspectorBinding) {
+                if let commit = store.selectedCommit {
+                    CommitDetailView(store: store, commit: commit, accent: store.selectedCommitAccent)
+                        .inspectorColumnWidth(
+                            min: Sizing.commitInspectorWidth.min,
+                            ideal: Sizing.commitInspectorWidth.ideal,
+                            max: Sizing.commitInspectorWidth.max
+                        )
+                }
+            }
+            // The minimum goes on the column *including* the inspector. Put before `.inspector`, it would apply to
+            // the content beside the panel only, so the window minimum became sidebar + 780 + inspector width: a
+            // wide sidebar and inspector pushed the window past the screen edge and it could not be shrunk back.
+            .frame(minWidth: Sizing.repositoryMin.width,
+                   minHeight: Sizing.repositoryMin.height)
         }
         .onGeometryChange(for: Bool.self) { $0.size.width < Sizing.compactToolbarBelow } action: { compact in
             // Hop out of the layout pass before touching observable state.
-            Task { @MainActor in store.isCompactWindow = compact }
+            Task { @MainActor in
+                isCompact = compact
+                store.isCompactWindow = compact
+            }
+        }
+        .onChange(of: ObjectIdentifier(store), initial: true) {
+            if store.isCompactWindow != isCompact { store.isCompactWindow = isCompact }
         }
         .navigationTitle(store.name)
         .navigationSubtitle(subtitle)
-        .toolbar { RepositoryToolbar(store: store, onSwitchRepository: onSwitchRepository) }
-        .sheet(item: $store.activeRepoSheet) { sheet in
-            let defaultParent = store.repo.url.deletingLastPathComponent()
-            switch sheet {
-            case .clone:
-                CloneRepositorySheet(defaultParentDirectory: defaultParent) { newURL in
-                    appState.noteOpened(newURL)
-                    onSwitchRepository(newURL)
-                }
-            case .create:
-                CreateRepositorySheet(defaultParentDirectory: defaultParent) { newURL in
-                    appState.noteOpened(newURL)
-                    onSwitchRepository(newURL)
-                }
-            }
-        }
+        .toolbar { RepositoryToolbar(store: store, workspace: workspace) }
         .overlay(alignment: .bottom) {
             if let toast = store.toast {
                 ToastView(toast: toast)
@@ -87,7 +152,6 @@ struct RepositoryContentView: View {
             }
         }
         .animation(.spring(duration: 0.35), value: store.toast)
-        .focusedSceneValue(\.repositoryStore, store)
         .confirmationDialog("Local changes would be overwritten",
                             isPresented: Binding(get: { store.pendingStashCheckout != nil },
                                                  set: { if !$0 { store.pendingStashCheckout = nil } }),
@@ -116,10 +180,11 @@ struct RepositoryContentView: View {
             openWindow(id: "diff", value: DiffWindowRequest(repoPath: store.repo.url.path, source: source))
             store.diffRequest = nil
         }
-        .onChange(of: activeState) { _, state in
-            // Pick up changes made outside the app when the window becomes key again.
-            if state == .key { Task { await store.reload() } }
-        }
+    }
+
+    private var inspectorBinding: Binding<Bool> {
+        Binding(get: { store.isShowingHistory && store.showCommitInspector && store.selectedCommit != nil },
+                set: { store.showCommitInspector = $0 })
     }
 
     private var subtitle: String {
@@ -130,8 +195,25 @@ struct RepositoryContentView: View {
         return parts.joined(separator: "  ")
     }
 
+    private func isOpenInWorkspace(_ candidate: RepositoryStore) -> Bool {
+        workspace.tabs.contains { $0.store === candidate }
+    }
+
+    /// Stores of the tabs nearest the active one, in the order they are likely to be visited next.
+    private var warmStores: [RepositoryStore] {
+        let tabs = workspace.tabs
+        guard let index = tabs.firstIndex(where: { $0.store === store }) else { return [] }
+        var result: [RepositoryStore] = []
+        for distance in 1..<max(tabs.count, 1) {
+            for candidate in [index + distance, index - distance] where tabs.indices.contains(candidate) {
+                if let other = tabs[candidate].store { result.append(other) }
+            }
+        }
+        return result
+    }
+
     @ViewBuilder
-    private var detail: some View {
+    private func detail(for store: RepositoryStore) -> some View {
         switch store.sidebarSelection {
         case .changes:
             ChangesView(store: store)
@@ -141,6 +223,95 @@ struct RepositoryContentView: View {
             CommitGraphView(store: store)
         case .stash(let stash):
             StashDetailView(store: store, stash: stash)
+        }
+    }
+}
+
+extension RepositoryStore: Identifiable {
+    nonisolated var id: ObjectIdentifier { ObjectIdentifier(self) }
+}
+
+/// Keeps the views built for the most recently used repositories mounted and shows only the active one.
+///
+/// Building the sidebar, history and toolbar of a repository costs far more than a 90 fps frame, so rebuilding them
+/// on every tab switch is what made switching feel slow. Here a switch to a recently used tab only moves layers: the
+/// active one into view, the others out of it, and each layer keeps its scroll position and view state. A repository
+/// that is not mounted yet shows an empty surface for the first frame and mounts on the next run-loop turn, so the tab
+/// strip animates unblocked. Neighbouring tabs (`warm`) are mounted one at a time in the background once the active
+/// tab has settled. Keyboard focus is dropped on every switch, so keys never reach a layer that is out of view.
+struct RetainedStoreViews<Content: View>: View {
+    let active: RepositoryStore
+    var warm: [RepositoryStore] = []
+    var isLive: (RepositoryStore) -> Bool = { _ in true }
+    @ViewBuilder var content: (RepositoryStore) -> Content
+
+    private static var hiddenOffset: CGFloat { 100_000 }
+
+    /// How many repositories keep a mounted layer; the rest are rebuilt when visited.
+    static var limit: Int {
+        #if DEBUG
+        if let raw = ProcessInfo.processInfo.environment["GRAPH_RETAINED_TABS"], let n = Int(raw) { return max(1, n) }
+        #endif
+        return 3
+    }
+
+    @State private var ready: Set<ObjectIdentifier> = []
+    /// Most recently used first.
+    @State private var recent: [RepositoryStore] = []
+
+    private var mounted: [RepositoryStore] {
+        var result: [RepositoryStore] = []
+        if ready.contains(active.id) { result.append(active) }
+        for store in recent where store !== active && ready.contains(store.id) && isLive(store) {
+            result.append(store)
+        }
+        return Array(result.prefix(Self.limit))
+    }
+
+    var body: some View {
+        // Hiding a layer must not touch anything its subtree reads: `.opacity(0)`, `.disabled`, `.allowsHitTesting`
+        // and `.accessibilityHidden` each re-evaluate the whole tree when flipped, which cost more than rebuilding
+        // it did. Moving the layer out of the visible area is a pure geometry change. Trade-off: VoiceOver can still
+        // reach hidden layers.
+        ZStack {
+            ForEach(mounted) { store in
+                let isActive = store === active
+                content(store)
+                    .offset(x: isActive ? 0 : Self.hiddenOffset)
+                    .zIndex(isActive ? 1 : 0)
+            }
+            if !ready.contains(active.id) {
+                Palette.surface
+            }
+        }
+        .clipped()
+        .onChange(of: active.id) {
+            // The previous layer is only moved away, not destroyed, so a focused list or search field in it would
+            // keep receiving keys. Resigning is what `.id` used to do implicitly by destroying that layer.
+            NSApp.keyWindow?.makeFirstResponder(nil)
+        }
+        .task(id: active.id) {
+            // Let the tab strip and chrome paint first, then mount this repository's content.
+            await Task.yield()
+            ready.insert(active.id)
+            recent.removeAll { $0 === active }
+            recent.insert(active, at: 0)
+            recent = recent.filter(isLive)
+            if recent.count > Self.limit { recent.removeLast(recent.count - Self.limit) }
+            // Forget stores that lost their layer, so visiting one again gets the staged mount instead of a
+            // synchronous rebuild inside the switch frame.
+            let kept = Set(recent.map(\.id))
+            ready.formIntersection(kept)
+
+            // Background mounts only when someone can still use them, and one per turn so none stalls a frame.
+            try? await Task.sleep(for: .milliseconds(500))
+            // Only into free slots: a warm layer beyond `limit` would be marked ready without being mounted, and the
+            // later visit would then rebuild it inside the switch frame.
+            for store in warm where !Task.isCancelled && recent.count < Self.limit && !ready.contains(store.id) {
+                ready.insert(store.id)
+                if !recent.contains(where: { $0 === store }) { recent.append(store) }
+                try? await Task.sleep(for: .milliseconds(250))
+            }
         }
     }
 }

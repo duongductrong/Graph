@@ -1,0 +1,262 @@
+import XCTest
+@testable import Graph
+
+@MainActor
+final class WorkspaceStoreTests: XCTestCase {
+    private var suiteName: String!
+    private var defaults: UserDefaults!
+    private var tempRoot: URL!
+
+    override func setUp() {
+        super.setUp()
+        suiteName = "com.trongduong.graph.tests.workspace.\(UUID().uuidString)"
+        defaults = UserDefaults(suiteName: suiteName)!
+        tempRoot = FileManager.default.temporaryDirectory
+            .appendingPathComponent("GraphWorkspaceTests-\(UUID().uuidString)", isDirectory: true)
+        try? FileManager.default.createDirectory(at: tempRoot, withIntermediateDirectories: true)
+    }
+
+    override func tearDown() {
+        if let suiteName {
+            defaults?.removePersistentDomain(forName: suiteName)
+        }
+        if let tempRoot {
+            try? FileManager.default.removeItem(at: tempRoot)
+        }
+        defaults = nil
+        suiteName = nil
+        tempRoot = nil
+        super.tearDown()
+    }
+
+    private func makeStore() -> WorkspaceStore {
+        WorkspaceStore(defaults: defaults)
+    }
+
+    private func makeRepoDir(_ relativePath: String) throws -> URL {
+        let url = tempRoot.appendingPathComponent(relativePath, isDirectory: true)
+        try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
+        return url.standardizedFileURL
+    }
+
+    func testOpenRepositoryDeduplicatesExistingTab() throws {
+        let store = makeStore()
+        let repoA = try makeRepoDir("repoA")
+        let repoB = try makeRepoDir("repoB")
+
+        store.openRepository(repoA)
+        store.openRepository(repoB)
+        XCTAssertEqual(store.tabs.count, 2)
+        XCTAssertEqual(store.activeTab?.url, repoB)
+
+        store.openRepository(repoA)
+        XCTAssertEqual(store.tabs.count, 2)
+        XCTAssertEqual(store.activeTab?.url, repoA)
+    }
+
+    func testOpenRepositoryFromNewTabReplacesOrRemovesNewTab() throws {
+        let store = makeStore()
+        let repoA = try makeRepoDir("repoA")
+        let repoB = try makeRepoDir("repoB")
+
+        store.openNewTab()
+        let firstNewTabID = try XCTUnwrap(store.activeTabID)
+        XCTAssertTrue(store.activeTab?.isNewTab == true)
+
+        store.openRepository(repoA, replacingTabID: firstNewTabID)
+        XCTAssertEqual(store.tabs.count, 1)
+        XCTAssertEqual(store.tabs.first?.id, firstNewTabID)
+        XCTAssertEqual(store.tabs.first?.url, repoA)
+
+        store.openNewTab()
+        let secondNewTabID = try XCTUnwrap(store.activeTabID)
+        XCTAssertEqual(store.tabs.count, 2)
+
+        // Opening an already-open repo from a New Tab focuses the existing tab and removes the New Tab.
+        store.openRepository(repoA, replacingTabID: secondNewTabID)
+        XCTAssertEqual(store.tabs.count, 1)
+        XCTAssertEqual(store.activeTab?.url, repoA)
+
+        // Opening a distinct repo from a New Tab replaces it in place.
+        store.openNewTab()
+        let thirdNewTabID = try XCTUnwrap(store.activeTabID)
+        store.openRepository(repoB, replacingTabID: thirdNewTabID)
+        XCTAssertEqual(store.tabs.count, 2)
+        XCTAssertEqual(store.activeTab?.url, repoB)
+    }
+
+    func testCloseTabSelectsAdjacentAndReturnsFalseOnLast() throws {
+        let store = makeStore()
+        let repoA = try makeRepoDir("repoA")
+        let repoB = try makeRepoDir("repoB")
+        let repoC = try makeRepoDir("repoC")
+
+        store.openRepository(repoA)
+        store.openRepository(repoB)
+        store.openRepository(repoC)
+
+        let idA = store.tabs[0].id
+        let idB = store.tabs[1].id
+        let idC = store.tabs[2].id
+
+        store.selectTab(idB)
+        XCTAssertTrue(store.closeTab(idB))
+        XCTAssertEqual(store.activeTabID, idC)
+
+        XCTAssertTrue(store.closeTab(idC))
+        XCTAssertEqual(store.activeTabID, idA)
+
+        XCTAssertFalse(store.closeTab(idA))
+        XCTAssertTrue(store.tabs.isEmpty)
+        XCTAssertNil(store.activeTabID)
+    }
+
+    func testSelectPreviousAndNextTabWrapAround() throws {
+        let store = makeStore()
+        let repoA = try makeRepoDir("repoA")
+        let repoB = try makeRepoDir("repoB")
+        let repoC = try makeRepoDir("repoC")
+
+        store.openRepository(repoA)
+        store.openRepository(repoB)
+        store.openRepository(repoC)
+
+        XCTAssertEqual(store.activeTab?.url, repoC)
+
+        store.selectNextTab()
+        XCTAssertEqual(store.activeTab?.url, repoA)
+
+        store.selectPreviousTab()
+        XCTAssertEqual(store.activeTab?.url, repoC)
+
+        store.selectTab(at: 1)
+        XCTAssertEqual(store.activeTab?.url, repoB)
+    }
+
+    func testTogglePinKeepsPinnedTabsAtLeadingEdge() throws {
+        let store = makeStore()
+        let repoA = try makeRepoDir("repoA")
+        let repoB = try makeRepoDir("repoB")
+        let repoC = try makeRepoDir("repoC")
+
+        store.openRepository(repoA)
+        store.openRepository(repoB)
+        store.openRepository(repoC)
+
+        let idC = store.tabs[2].id
+        store.togglePin(idC)
+
+        XCTAssertEqual(store.tabs.map(\.url), [repoC, repoA, repoB])
+        XCTAssertTrue(store.tabs[0].isPinned)
+
+        let idB = store.tabs[2].id
+        store.togglePin(idB)
+        XCTAssertEqual(store.tabs.map(\.url), [repoC, repoB, repoA])
+
+        store.togglePin(idC)
+        XCTAssertEqual(store.tabs.map(\.url), [repoB, repoC, repoA])
+        XCTAssertFalse(store.tabs[1].isPinned)
+    }
+
+    func testDisambiguatedTitleAddsParentOnlyOnNameCollision() throws {
+        let store = makeStore()
+        let workGraph = try makeRepoDir("work/Graph")
+        let personalGraph = try makeRepoDir("personal/Graph")
+        let uniqueRepo = try makeRepoDir("tools/Unique")
+
+        store.openRepository(workGraph)
+        store.openRepository(uniqueRepo)
+
+        XCTAssertEqual(store.disambiguatedTitle(for: store.tabs[0]), "Graph")
+        XCTAssertEqual(store.disambiguatedTitle(for: store.tabs[1]), "Unique")
+
+        store.openRepository(personalGraph)
+        XCTAssertEqual(store.disambiguatedTitle(for: store.tabs[0]), "work/Graph")
+        XCTAssertEqual(store.disambiguatedTitle(for: store.tabs[1]), "Unique")
+        XCTAssertEqual(store.disambiguatedTitle(for: store.tabs[2]), "personal/Graph")
+    }
+
+    func testPersistenceAndRestoreWithIsolatedDefaults() throws {
+        let repoA = try makeRepoDir("repoA")
+        let repoB = try makeRepoDir("repoB")
+
+        let writer = makeStore()
+        writer.openRepository(repoA)
+        writer.openRepository(repoB)
+        writer.togglePin(writer.tabs[1].id) // pin repoB -> moves to index 0
+        writer.selectTab(writer.tabs[1].id) // select repoA
+
+        let reader = makeStore()
+        XCTAssertEqual(reader.tabs.map(\.url), [repoB, repoA])
+        XCTAssertTrue(reader.tabs[0].isPinned)
+        XCTAssertFalse(reader.tabs[1].isPinned)
+        XCTAssertEqual(reader.activeTab?.url, repoA)
+        // Restored tabs should be lazy-loaded (store is nil until activated).
+        XCTAssertNil(reader.tabs[0].store)
+    }
+
+    // MARK: - Tab switching cost
+
+    private func makeRepoStore(_ name: String) throws -> RepositoryStore {
+        RepositoryStore(repo: GitRepository(url: try makeRepoDir(name)))
+    }
+
+    func testUnloadedStoreAlwaysNeedsReload() throws {
+        let store = try makeRepoStore("repoA")
+        XCTAssertFalse(store.hasLoadedOnce)
+        XCTAssertTrue(store.needsReload())
+    }
+
+    func testFreshStoreSkipsReloadUntilStaleOrFlagged() throws {
+        let store = try makeRepoStore("repoA")
+        let loadedAt = Date()
+        store.markLoaded(at: loadedAt)
+
+        XCTAssertTrue(store.hasLoadedOnce)
+        XCTAssertFalse(store.needsReload(now: loadedAt.addingTimeInterval(RepositoryStore.staleInterval - 1)))
+        XCTAssertTrue(store.needsReload(now: loadedAt.addingTimeInterval(RepositoryStore.staleInterval + 1)))
+
+        store.needsRefresh = true
+        XCTAssertTrue(store.needsReload(now: loadedAt), "A flagged store reloads even when recently loaded")
+
+        store.markLoaded(at: loadedAt)
+        XCTAssertFalse(store.needsRefresh, "Loading clears the flag")
+    }
+
+    func testMarkBackgroundTabsStaleLeavesActiveTabAlone() throws {
+        let workspace = makeStore()
+        let storeA = try makeRepoStore("repoA")
+        let storeB = try makeRepoStore("repoB")
+        let tabA = RepositoryTab(content: .repository(url: storeA.repo.url, store: storeA, error: nil))
+        let tabB = RepositoryTab(content: .repository(url: storeB.repo.url, store: storeB, error: nil))
+        workspace.adoptTabsForTesting([tabA, tabB], active: tabA.id)
+        storeA.markLoaded()
+        storeB.markLoaded()
+
+        workspace.markBackgroundTabsStale()
+
+        XCTAssertFalse(storeA.needsRefresh)
+        XCTAssertTrue(storeB.needsRefresh)
+    }
+
+    func testSelectTabCarriesSidebarVisibilityAndDoesNotFlashBusy() throws {
+        let workspace = makeStore()
+        let storeA = try makeRepoStore("repoA")
+        let storeB = try makeRepoStore("repoB")
+        let tabA = RepositoryTab(content: .repository(url: storeA.repo.url, store: storeA, error: nil))
+        let tabB = RepositoryTab(content: .repository(url: storeB.repo.url, store: storeB, error: nil))
+        workspace.adoptTabsForTesting([tabA, tabB], active: tabA.id)
+        storeA.columnVisibility = .detailOnly
+        storeA.markLoaded()
+        storeB.markLoaded()
+
+        workspace.selectTab(tabB.id)
+
+        XCTAssertEqual(storeB.columnVisibility, .detailOnly)
+        storeB.isLoading = true
+        XCTAssertFalse(tabB.isBusy, "Background reloads must not show a spinner in the tab strip")
+        storeB.isLoading = false
+        storeB.busyOperation = "Fetching…"
+        XCTAssertTrue(tabB.isBusy)
+    }
+}

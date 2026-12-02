@@ -2,16 +2,15 @@ import SwiftUI
 
 struct RepositoryToolbar: ToolbarContent {
     @Bindable var store: RepositoryStore
-    let onSwitchRepository: (URL) -> Void
+    @Bindable var workspace: WorkspaceStore
     @AppStorage("graph.pullMode") private var pullModeRaw = GitRepository.PullMode.merge.rawValue
-    @State private var newBranchName = ""
     @FocusState private var branchNameFocused: Bool
 
     var body: some ToolbarContent {
         QuickLaunchToolbar(store: store)
 
         ToolbarItem(placement: .principal) {
-            RepositorySwitcherPill(store: store, onSwitchRepository: onSwitchRepository)
+            RepositorySwitcherPill(store: store, workspace: workspace)
         }
 
         ToolbarItemGroup(placement: .primaryAction) {
@@ -117,7 +116,7 @@ struct RepositoryToolbar: ToolbarContent {
     private var newBranchPopover: some View {
         VStack(alignment: .leading, spacing: 10) {
             Text("New Branch").appFont(.body, .bold)
-            TextField("branch-name", text: $newBranchName)
+            TextField("branch-name", text: $store.newBranchDraft)
                 .textFieldStyle(.roundedBorder)
                 .frame(width: 240)
                 .focused($branchNameFocused)
@@ -134,8 +133,8 @@ struct RepositoryToolbar: ToolbarContent {
                         Button("Create", action: createBranch)
                             .glassButtonStyle(prominent: true)
                             .keyboardShortcut(.defaultAction)
-                            .disabled(newBranchName.trimmingCharacters(in: .whitespaces).isEmpty)
-                            .pointingHandCursor(!newBranchName.trimmingCharacters(in: .whitespaces).isEmpty)
+                            .disabled(store.newBranchDraft.trimmingCharacters(in: .whitespaces).isEmpty)
+                            .pointingHandCursor(!store.newBranchDraft.trimmingCharacters(in: .whitespaces).isEmpty)
                     }
                 }
             }
@@ -144,10 +143,10 @@ struct RepositoryToolbar: ToolbarContent {
     }
 
     private func createBranch() {
-        let name = newBranchName.trimmingCharacters(in: .whitespaces).replacingOccurrences(of: " ", with: "-")
+        let name = store.newBranchDraft.trimmingCharacters(in: .whitespaces).replacingOccurrences(of: " ", with: "-")
         guard !name.isEmpty else { return }
         store.showNewBranchPopover = false
-        newBranchName = ""
+        store.newBranchDraft = ""
         Task { await store.perform("Creating \(name)…", success: "Created and switched to \(name)") { try await $0.createBranch(name) } }
     }
 }

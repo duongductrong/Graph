@@ -30,11 +30,17 @@ struct QuickLaunchApp: Identifiable, Hashable, Sendable {
     /// SwiftUI Menu on macOS renders `Image(nsImage:)` at `NSImage.size` rather than `.frame(...)`.
     @MainActor
     func menuIcon(size: CGFloat = 16) -> NSImage {
+        let key = "\(url.path)@\(Int(size))"
+        if let cached = Self.iconCache[key] { return cached }
         let icon = NSWorkspace.shared.icon(forFile: url.path)
         let copy = (icon.copy() as? NSImage) ?? icon
         copy.size = NSSize(width: size, height: size)
+        Self.iconCache[key] = copy
         return copy
     }
+
+    /// The toolbar rebuilds its menu on every tab switch; `NSWorkspace.icon(forFile:)` hits the disk each time.
+    @MainActor private static var iconCache: [String: NSImage] = [:]
 
     static func displayName(for url: URL) -> String {
         if let bundle = Bundle(url: url) {

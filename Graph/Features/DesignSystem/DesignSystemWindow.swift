@@ -169,6 +169,16 @@ struct DesignSystemView: View {
                     Text("glassCapsule").appFont(.control).padding(.horizontal, Spacing.xxl).padding(.vertical, Spacing.m).glassCapsule()
                     Button("Secondary") {}.glassButtonStyle()
                     Button("Prominent") {}.glassButtonStyle(prominent: true)
+                    ForEach(["plus", "minus"], id: \.self) { symbol in
+                        Button {} label: {
+                            Image(systemName: symbol)
+                                .appFont(.body, .bold)
+                                .frame(width: Sizing.rowButton, height: Sizing.rowButton)
+                                .contentShape(RoundedRectangle(cornerRadius: Radius.control, style: .continuous))
+                                .glassSquare()
+                        }
+                        .buttonStyle(.plain)
+                    }
                     Menu {
                         Button("Action 1") {}
                         Button("Action 2") {}

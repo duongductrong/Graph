@@ -1,0 +1,400 @@
+import Foundation
+import Observation
+
+/// A single tab in the workspace window: either an open Git repository or a New Tab picker.
+@MainActor
+@Observable
+final class RepositoryTab: Identifiable {
+    enum Content {
+        case repository(url: URL, store: RepositoryStore?, error: String?)
+        case newTab
+    }
+
+    let id: UUID
+    var content: Content
+    var isPinned: Bool
+
+    init(id: UUID = UUID(), content: Content, isPinned: Bool = false) {
+        self.id = id
+        self.content = content
+        self.isPinned = isPinned
+    }
+
+    var url: URL? {
+        if case .repository(let url, _, _) = content { return url }
+        return nil
+    }
+
+    var store: RepositoryStore? {
+        if case .repository(_, let store, _) = content { return store }
+        return nil
+    }
+
+    var error: String? {
+        if case .repository(_, _, let error) = content { return error }
+        return nil
+    }
+
+    var isNewTab: Bool {
+        if case .newTab = content { return true }
+        return false
+    }
+
+    var repoName: String {
+        url?.lastPathComponent ?? "New Tab"
+    }
+
+    var branchLabel: String? {
+        guard let store else { return nil }
+        return store.status.branch ?? store.headSHA.map { "detached @ \($0.prefix(8))" }
+    }
+
+    var isDirty: Bool {
+        !(store?.status.isClean ?? true)
+    }
+
+    /// Only user-initiated operations (fetch, pull, checkout…). Background refreshes stay silent so a tab
+    /// switch never pops a spinner into the strip.
+    var isBusy: Bool {
+        store?.busyOperation != nil
+    }
+}
+
+/// Manages open repository tabs, active selection, lazy loading, and session persistence.
+@MainActor
+@Observable
+final class WorkspaceStore {
+    static let shared = WorkspaceStore()
+
+    private let defaults: UserDefaults
+    private let storageKey: String
+    private let pinnedKey: String
+    private let activeKey: String
+
+    private(set) var tabs: [RepositoryTab] = []
+    var activeTabID: UUID?
+    var showRepoSwitcherPopover = false
+    var activeSheet: RepoActionSheet? = nil
+
+    private var loadingTabIDs: Set<UUID> = []
+
+    init(defaults: UserDefaults = .standard,
+         storageKey: String = "workspace.openTabs",
+         pinnedKey: String = "workspace.pinnedTabs",
+         activeKey: String = "workspace.activeTab") {
+        self.defaults = defaults
+        self.storageKey = storageKey
+        self.pinnedKey = pinnedKey
+        self.activeKey = activeKey
+        restore()
+    }
+
+    var activeTab: RepositoryTab? {
+        guard let activeTabID else { return tabs.first }
+        return tabs.first { $0.id == activeTabID } ?? tabs.first
+    }
+
+    var activeStore: RepositoryStore? {
+        activeTab?.store
+    }
+
+    /// Opens `url` in a tab, focusing an existing tab if already open, or replacing `replacingTabID` if provided.
+    func openRepository(_ url: URL, replacingTabID: UUID? = nil) {
+        let standardized = url.standardizedFileURL
+
+        if let existing = tabs.first(where: { $0.url?.standardizedFileURL == standardized }) {
+            if let replacingTabID,
+               replacingTabID != existing.id,
+               let replaced = tabs.first(where: { $0.id == replacingTabID }),
+               replaced.isNewTab {
+                tabs.removeAll { $0.id == replacingTabID }
+            }
+            activeTabID = existing.id
+            AppState.shared.noteOpened(standardized)
+            persist()
+            ensureLoaded(for: existing, refreshIfLoaded: true)
+            return
+        }
+
+        let targetTab: RepositoryTab
+        if let replacingTabID, let index = tabs.firstIndex(where: { $0.id == replacingTabID }) {
+            let tab = tabs[index]
+            tab.content = .repository(url: standardized, store: nil, error: nil)
+            targetTab = tab
+        } else {
+            let tab = RepositoryTab(content: .repository(url: standardized, store: nil, error: nil))
+            tabs.append(tab)
+            targetTab = tab
+        }
+
+        activeTabID = targetTab.id
+        AppState.shared.noteOpened(standardized)
+        persist()
+        ensureLoaded(for: targetTab, refreshIfLoaded: false)
+    }
+
+    /// Opens a New Tab picker, or keeps the current tab active if it is already a New Tab.
+    func openNewTab() {
+        if let current = activeTab, current.isNewTab {
+            activeTabID = current.id
+            return
+        }
+        let tab = RepositoryTab(content: .newTab)
+        tabs.append(tab)
+        activeTabID = tab.id
+    }
+
+    func selectTab(_ id: UUID) {
+        guard id != activeTab?.id, let tab = tabs.first(where: { $0.id == id }) else { return }
+        // Carry the sidebar state over so the window layout doesn't jump between repositories.
+        if let visibility = activeStore?.columnVisibility, let next = tab.store, next.columnVisibility != visibility {
+            next.columnVisibility = visibility
+        }
+        activeTabID = id
+        persist()
+        ensureLoaded(for: tab, refreshIfLoaded: true)
+    }
+
+    func selectPreviousTab() {
+        guard tabs.count > 1, let currentID = activeTab?.id,
+              let idx = tabs.firstIndex(where: { $0.id == currentID }) else { return }
+        let prevIdx = (idx - 1 + tabs.count) % tabs.count
+        selectTab(tabs[prevIdx].id)
+    }
+
+    func selectNextTab() {
+        guard tabs.count > 1, let currentID = activeTab?.id,
+              let idx = tabs.firstIndex(where: { $0.id == currentID }) else { return }
+        let nextIdx = (idx + 1) % tabs.count
+        selectTab(tabs[nextIdx].id)
+    }
+
+    func selectTab(at index: Int) {
+        guard tabs.indices.contains(index) else { return }
+        selectTab(tabs[index].id)
+    }
+
+    /// Closes the tab with `id`. Returns `true` if at least one tab remains open.
+    @discardableResult
+    func closeTab(_ id: UUID) -> Bool {
+        guard let idx = tabs.firstIndex(where: { $0.id == id }) else { return !tabs.isEmpty }
+        let wasActive = activeTabID == id
+        tabs.remove(at: idx)
+        loadingTabIDs.remove(id)
+
+        if tabs.isEmpty {
+            activeTabID = nil
+            persist()
+            return false
+        }
+
+        if wasActive {
+            let nextIdx = min(idx, tabs.count - 1)
+            let nextTab = tabs[nextIdx]
+            activeTabID = nextTab.id
+            ensureLoaded(for: nextTab, refreshIfLoaded: true)
+        }
+        persist()
+        return true
+    }
+
+    func closeOtherTabs(keeping id: UUID) {
+        guard let kept = tabs.first(where: { $0.id == id }) else { return }
+        tabs = [kept]
+        activeTabID = kept.id
+        loadingTabIDs = loadingTabIDs.intersection([kept.id])
+        persist()
+        ensureLoaded(for: kept, refreshIfLoaded: false)
+    }
+
+    func closeTabsToTheRight(of id: UUID) {
+        guard let idx = tabs.firstIndex(where: { $0.id == id }) else { return }
+        let removedIDs = Set(tabs.dropFirst(idx + 1).map(\.id))
+        tabs.removeSubrange((idx + 1)...)
+        loadingTabIDs.subtract(removedIDs)
+        if let activeTabID, removedIDs.contains(activeTabID) {
+            self.activeTabID = id
+            if let tab = tabs.first(where: { $0.id == id }) {
+                ensureLoaded(for: tab, refreshIfLoaded: true)
+            }
+        }
+        persist()
+    }
+
+    /// Toggles pin state and keeps pinned tabs grouped at the leading edge.
+    func togglePin(_ id: UUID) {
+        guard let idx = tabs.firstIndex(where: { $0.id == id }) else { return }
+        let tab = tabs.remove(at: idx)
+        tab.isPinned.toggle()
+        if tab.isPinned {
+            let insertAt = tabs.firstIndex(where: { !$0.isPinned }) ?? tabs.count
+            tabs.insert(tab, at: insertAt)
+        } else {
+            let insertAt = tabs.firstIndex(where: { !$0.isPinned }) ?? tabs.count
+            tabs.insert(tab, at: insertAt)
+        }
+        persist()
+    }
+
+    /// Moves a tab to the position of another tab, keeping pinned/unpinned groups separated.
+    func moveTab(fromID: UUID, toID: UUID) {
+        guard fromID != toID,
+              let fromIndex = tabs.firstIndex(where: { $0.id == fromID }),
+              let toIndex = tabs.firstIndex(where: { $0.id == toID }) else { return }
+        let moving = tabs[fromIndex]
+        let target = tabs[toIndex]
+        guard moving.isPinned == target.isPinned else { return }
+
+        tabs.remove(at: fromIndex)
+        let destination = fromIndex < toIndex ? toIndex : toIndex
+        tabs.insert(moving, at: min(destination, tabs.count))
+        persist()
+    }
+
+    /// Returns `repoName` normally, or `parent/repoName` when multiple open tabs share the same folder name.
+    func disambiguatedTitle(for tab: RepositoryTab) -> String {
+        guard let url = tab.url else { return "New Tab" }
+        let name = url.lastPathComponent
+        let lower = name.lowercased()
+        let duplicates = tabs.filter { $0.url?.lastPathComponent.lowercased() == lower }.count
+        guard duplicates > 1 else { return name }
+        let parent = url.deletingLastPathComponent().lastPathComponent
+        return parent.isEmpty ? name : "\(parent)/\(name)"
+    }
+
+    /// Opens the repository for `tab` if needed, and refreshes it when `refreshIfLoaded` is set and its data is stale.
+    func ensureLoaded(for tab: RepositoryTab, refreshIfLoaded: Bool) {
+        guard case .repository(_, let existingStore, _) = tab.content else { return }
+
+        if let existingStore {
+            if refreshIfLoaded { refreshIfNeeded(existingStore) }
+            return
+        }
+        openStore(for: tab)
+    }
+
+    /// Creates the store for every restored tab (a single `git rev-parse` each) without loading history,
+    /// so switching to any tab later swaps content in one frame instead of passing through a loading screen.
+    func hydrateStores() {
+        for tab in tabs where tab.store == nil && tab.error == nil {
+            openStore(for: tab)
+        }
+    }
+
+    /// Marks background tabs as possibly out of date, for when the window regains focus.
+    func markBackgroundTabsStale() {
+        for tab in tabs where tab.id != activeTab?.id {
+            tab.store?.needsRefresh = true
+        }
+    }
+
+    /// Reloads `store` when it is stale, one runloop turn later so the tab switch itself paints first.
+    func refreshIfNeeded(_ store: RepositoryStore) {
+        guard !store.isLoading, store.needsReload() else { return }
+        Task { @MainActor in
+            await Task.yield()
+            guard !store.isLoading, store.needsReload() else { return }
+            await store.reload()
+        }
+    }
+
+    private var prefetchQueue: [RepositoryStore] = []
+    private var isPrefetching = false
+
+    /// Loads background stores strictly one at a time (a `git log --all` per repository), never in parallel with
+    /// each other, and stops for any that became active or already loaded in the meantime.
+    private func enqueuePrefetch(_ store: RepositoryStore) {
+        prefetchQueue.append(store)
+        guard !isPrefetching else { return }
+        isPrefetching = true
+        Task { @MainActor [weak self] in
+            // Give the visible tab the first turns.
+            try? await Task.sleep(for: .milliseconds(300))
+            while let self, !self.prefetchQueue.isEmpty {
+                let next = self.prefetchQueue.removeFirst()
+                guard !next.hasLoadedOnce, !next.isLoading, self.tabs.contains(where: { $0.store === next }) else { continue }
+                await next.reload()
+                await Task.yield()
+            }
+            self?.isPrefetching = false
+        }
+    }
+
+    private func openStore(for tab: RepositoryTab) {
+        guard case .repository(let url, _, _) = tab.content,
+              !loadingTabIDs.contains(tab.id) else { return }
+        loadingTabIDs.insert(tab.id)
+
+        Task { @MainActor [weak self, weak tab] in
+            defer { self?.loadingTabIDs.remove(tab?.id ?? UUID()) }
+            do {
+                let repo = try await GitRepository.open(url)
+                guard let tab, tab.url?.standardizedFileURL == url.standardizedFileURL else { return }
+                let store = RepositoryStore(repo: repo)
+                tab.content = .repository(url: url, store: store, error: nil)
+                // The visible tab loads now; background tabs load one after another behind it, so a later visit
+                // finds history already in place instead of starting a load.
+                if self?.activeTab?.id == tab.id {
+                    await store.reload()
+                } else {
+                    self?.enqueuePrefetch(store)
+                }
+            } catch {
+                guard let tab, tab.url?.standardizedFileURL == url.standardizedFileURL else { return }
+                tab.content = .repository(url: url, store: nil, error: error.localizedDescription)
+            }
+        }
+    }
+
+    #if DEBUG
+    /// Test seam: installs tabs that already have stores, bypassing `git rev-parse`.
+    func adoptTabsForTesting(_ newTabs: [RepositoryTab], active: UUID?) {
+        tabs = newTabs
+        activeTabID = active
+    }
+    #endif
+
+    func persist() {
+        let repoTabs = tabs.compactMap { tab -> (path: String, pinned: Bool)? in
+            guard let url = tab.url else { return nil }
+            return (url.standardizedFileURL.path, tab.isPinned)
+        }
+        defaults.set(repoTabs.map(\.path), forKey: storageKey)
+        defaults.set(repoTabs.filter(\.pinned).map(\.path), forKey: pinnedKey)
+        defaults.set(activeTab?.url?.standardizedFileURL.path, forKey: activeKey)
+    }
+
+    func restore() {
+        let paths = defaults.stringArray(forKey: storageKey) ?? []
+        let pinnedSet = Set(defaults.stringArray(forKey: pinnedKey) ?? [])
+        let activePath = defaults.string(forKey: activeKey)
+
+        var seen = Set<String>()
+        var restored: [RepositoryTab] = []
+        for path in paths {
+            let standardized = URL(fileURLWithPath: path).standardizedFileURL
+            let stdPath = standardized.path
+            guard !seen.contains(stdPath),
+                  FileManager.default.fileExists(atPath: stdPath) else { continue }
+            seen.insert(stdPath)
+            restored.append(
+                RepositoryTab(
+                    content: .repository(url: standardized, store: nil, error: nil),
+                    isPinned: pinnedSet.contains(stdPath)
+                )
+            )
+        }
+
+        // Ensure pinned tabs stay grouped at the leading edge.
+        let pinned = restored.filter(\.isPinned)
+        let unpinned = restored.filter { !$0.isPinned }
+        tabs = pinned + unpinned
+
+        if let activePath,
+           let match = tabs.first(where: { $0.url?.standardizedFileURL.path == activePath }) {
+            activeTabID = match.id
+        } else {
+            activeTabID = tabs.first?.id
+        }
+    }
+}

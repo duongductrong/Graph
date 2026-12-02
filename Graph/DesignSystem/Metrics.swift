@@ -60,10 +60,24 @@ enum Sizing {
     static let changesListWidth = (min: CGFloat(280), ideal: CGFloat(330), max: CGFloat(480))
     static let changesDetailMinWidth: CGFloat = 300
 
+    /// Side of the square icon button that appears on a hovered list row (stage / unstage).
+    static let rowButton: CGFloat = 24
+
     // Responsive thresholds (window width)
     static let compactToolbarBelow: CGFloat = 1100
 
     // Floating
     static let toastMaxWidth: CGFloat = 520
     static let refBadgeMaxWidth: CGFloat = 170
+
+    // Repository tabs
+    /// Strip height; the tab capsule (`tabHeight`) sits centered with `Spacing.m` above and below.
+    static let tabBarHeight: CGFloat = 44
+    /// Above the toolbar's 28 pt controls, because tabs are primary navigation.
+    static let tabHeight: CGFloat = 32
+    /// Tabs share the strip equally between these bounds, so activating one never resizes it or its neighbours.
+    static let tabMinWidth: CGFloat = 128
+    static let tabMaxWidth: CGFloat = 220
+    /// Fixed box for the leading glyph and the close button; both stay in layout so nothing shifts on hover.
+    static let tabSlot: CGFloat = 16
 }
