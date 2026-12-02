@@ -110,7 +110,7 @@ struct ChangesView: View {
                             ChangeRow(change: c) { toggle(c) }
                         }
                     } header: {
-                        sectionHeader("Staged", count: store.status.staged.count, action: "Unstage All", help: "Unstage All (⇧⌘U)", icon: "minus.circle") {
+                        sectionHeader("Staged", count: store.status.staged.count, action: "Unstage All", help: "Unstage All (⇧⌘U)") {
                             Task { await store.unstageAllChanges() }
                         }
                     }
@@ -121,7 +121,7 @@ struct ChangesView: View {
                             ChangeRow(change: c) { toggle(c) }
                         }
                     } header: {
-                        sectionHeader("Unstaged", count: store.status.unstaged.count, action: "Stage All", help: "Stage All (⇧⌘A)", icon: "plus.circle") {
+                        sectionHeader("Unstaged", count: store.status.unstaged.count, action: "Stage All", help: "Stage All (⇧⌘A)") {
                             Task { await store.stageAllChanges() }
                         }
                     }
@@ -163,7 +163,7 @@ struct ChangesView: View {
         }
     }
 
-    private func sectionHeader(_ title: String, count: Int, action: String, help: String, icon: String, perform: @escaping () -> Void) -> some View {
+    private func sectionHeader(_ title: String, count: Int, action: String, help: String, perform: @escaping () -> Void) -> some View {
         HStack(spacing: 6) {
             Text(title).appFont(.caption, .semibold)
             Text("\(count)").appFont(.micro, .medium).monospacedDigit()
@@ -172,14 +172,16 @@ struct ChangesView: View {
                 .foregroundStyle(.secondary)
             Spacer()
             Button(action: perform) {
-                Label(action, systemImage: icon).labelStyle(.titleOnly).appFont(.micro)
+                Text(action)
+                    .appFont(.micro, .medium)
             }
-            .buttonStyle(.borderless)
-            .foregroundStyle(Palette.accent)
+            .glassButtonStyle()
+            .controlSize(.small)
+            .pointingHandCursor()
             .help(help)
         }
         .textCase(nil)
-        .padding(.vertical, 2)
+        .padding(.vertical, 3)
     }
 
     @ViewBuilder
@@ -332,11 +334,13 @@ private struct ChangeRow: View {
             Spacer(minLength: 4)
             if hovering {
                 Button(action: toggle) {
-                    Image(systemName: change.staged ? "minus.circle.fill" : "plus.circle.fill")
-                        .appFont(.heading)
+                    Image(systemName: change.staged ? "minus" : "plus")
+                        .appFont(.micro, .semibold)
                         .foregroundStyle(change.staged ? Color.secondary : Palette.addition)
                 }
-                .buttonStyle(.borderless)
+                .glassButtonStyle()
+                .controlSize(.mini)
+                .pointingHandCursor()
                 .help(change.staged ? "Unstage" : "Stage")
                 .transition(.opacity)
             }

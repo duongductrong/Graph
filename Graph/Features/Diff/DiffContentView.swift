@@ -245,7 +245,7 @@ struct HunkActionBar: View {
         }
         .padding(.horizontal, 4)
         .frame(height: 16)
-        .glassCapsule()
+        .glassCapsule(interactive: true)
     }
 
     private func button(_ title: String, symbol: String, action: HunkAction, help: String, tint: Color? = nil) -> some View {
@@ -257,6 +257,7 @@ struct HunkActionBar: View {
         }
         .buttonStyle(.plain)
         .foregroundStyle(tint ?? Palette.accent)
+        .pointingHandCursor()
         .help(help)
     }
 }
