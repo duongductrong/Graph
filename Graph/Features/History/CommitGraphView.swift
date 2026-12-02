@@ -28,7 +28,7 @@ struct CommitRowModel: Identifiable {
     let isHead: Bool
     let searchKey: String
 
-    var laneColor: Color { GraphPalette.lane(layout.colorIndex) }
+    var laneColor: Color { Palette.lane(layout.colorIndex) }
 }
 
 private struct ColumnLayout {
@@ -110,7 +110,7 @@ struct CommitGraphView: View {
                 }
             }
         }
-        .background(GraphPalette.surface)
+        .background(Palette.surface)
         .inspector(isPresented: inspectorBinding) {
             if let commit = store.selectedCommit {
                 CommitDetailView(store: store, commit: commit, accent: accent(for: commit.id))
@@ -185,12 +185,12 @@ struct CommitGraphView: View {
                     .labelsHidden()
                     .fixedSize()
                 }
-                .font(.system(size: 12.5))
+                .appFont(.row)
 
                 Toggle("Show Remote Branches", isOn: $store.showRemoteBranches)
                     .toggleStyle(.switch)
                     .controlSize(.small)
-                    .font(.system(size: 12.5))
+                    .appFont(.row)
                     .disabled(store.branchFilter != nil)
 
                 Spacer(minLength: 8)
@@ -198,13 +198,13 @@ struct CommitGraphView: View {
                 if store.isLoading && rows.isEmpty {
                     ProgressView().controlSize(.small)
                 } else {
-                    Text(countLabel).font(.system(size: 11.5)).foregroundStyle(.tertiary)
+                    Text(countLabel).appFont(.detail).foregroundStyle(.tertiary)
                 }
 
                 searchField
             }
             .padding(.horizontal, 14).padding(.vertical, 8)
-            .glassCard(cornerRadius: 14)
+            .glassCard(cornerRadius: Radius.panel)
             .padding(.horizontal, 10).padding(.vertical, 8)
         }
     }
@@ -215,10 +215,10 @@ struct CommitGraphView: View {
 
     private var searchField: some View {
         HStack(spacing: 6) {
-            Image(systemName: "magnifyingglass").foregroundStyle(.secondary).font(.system(size: 12))
+            Image(systemName: "magnifyingglass").foregroundStyle(.secondary).appFont(.control)
             TextField("Search message, author, SHA", text: $store.searchText)
                 .textFieldStyle(.plain)
-                .font(.system(size: 12.5))
+                .appFont(.row)
                 .focused($searchFocused)
                 .onKeyPress(.escape) {
                     if !store.searchText.isEmpty {
@@ -261,12 +261,12 @@ struct CommitGraphView: View {
         }
         .padding(.trailing, 14)
         .frame(height: 24)
-        .background(GraphPalette.surface)
+        .background(Palette.surface)
     }
 
     private func headerCell(_ title: String) -> some View {
         Text(title)
-            .font(.system(size: 11, weight: .semibold))
+            .appFont(.caption, .semibold)
             .foregroundStyle(.secondary)
             .padding(.leading, title == "Graph" ? 12 : 0)
     }
@@ -369,7 +369,7 @@ struct CommitGraphView: View {
     }
 
     private func accent(for id: String) -> Color {
-        indexByID[id].map { rows[$0].laneColor } ?? GraphPalette.accent
+        indexByID[id].map { rows[$0].laneColor } ?? Palette.accent
     }
 
     private func handleSidebar(_ sel: SidebarItem?) {
@@ -395,7 +395,7 @@ struct CommitGraphView: View {
 
     private func rebuild() {
         let commits = store.commits
-        let layout = GraphLayout.compute(commits, paletteSize: GraphPalette.lanes.count)
+        let layout = GraphLayout.compute(commits, paletteSize: Palette.lanes.count)
         let head = store.headSHA
         var models: [CommitRowModel] = []
         models.reserveCapacity(commits.count)
@@ -520,15 +520,15 @@ private struct CommitRowView: View {
                 .frame(width: GraphMetrics.authorWidth, alignment: .leading)
             }
             Text(row.commit.shortID)
-                .font(.system(size: 11.5, design: .monospaced))
+                .appFont(.detail, design: .monospaced)
                 .foregroundStyle(.secondary)
                 .frame(width: GraphMetrics.commitWidth, alignment: .leading)
         }
-        .font(.system(size: 12.5))
+        .appFont(.row)
         .padding(.trailing, 14)
         .frame(height: GraphMetrics.rowHeight)
         .background {
-            RoundedRectangle(cornerRadius: 6, style: .continuous)
+            RoundedRectangle(cornerRadius: Radius.chip, style: .continuous)
                 .fill(isSelected ? Color.accentColor.opacity(0.22) : (hovering ? Color.primary.opacity(0.05) : .clear))
                 .padding(.horizontal, 4)
         }
@@ -542,7 +542,7 @@ private struct CommitRowView: View {
             }
             if row.badges.count > maxBadges {
                 Text("+\(row.badges.count - maxBadges)")
-                    .font(.system(size: 10.5, weight: .semibold))
+                    .appFont(.label, .semibold)
                     .foregroundStyle(.secondary)
                     .help(row.badges.dropFirst(maxBadges).map(\.label).joined(separator: "\n"))
             }
@@ -568,7 +568,7 @@ private struct UncommittedRowView: View {
             if cols.showGraph {
             Canvas { ctx, size in
                 let x = GraphMetrics.x(headLane), mid = size.height / 2
-                let color = GraphPalette.lane(colorIndex)
+                let color = Palette.lane(colorIndex)
                 if connectsToHead {
                     var line = Path()
                     line.move(to: CGPoint(x: x, y: mid)); line.addLine(to: CGPoint(x: x, y: size.height + 0.5))
@@ -583,18 +583,18 @@ private struct UncommittedRowView: View {
             }
 
             HStack(spacing: 6) {
-                Image(systemName: "pencil.and.list.clipboard").foregroundStyle(.secondary).font(.system(size: 11))
+                Image(systemName: "pencil.and.list.clipboard").foregroundStyle(.secondary).appFont(.caption)
                 Text("Uncommitted Changes (\(count))").italic()
             }
             .padding(.leading, cols.showGraph ? 4 : 14)
             .frame(maxWidth: .infinity, alignment: .leading)
         }
-        .font(.system(size: 12.5))
+        .appFont(.row)
         .foregroundStyle(.secondary)
         .padding(.trailing, 14)
         .frame(height: GraphMetrics.rowHeight)
         .background {
-            RoundedRectangle(cornerRadius: 6, style: .continuous)
+            RoundedRectangle(cornerRadius: Radius.chip, style: .continuous)
                 .fill(hovering ? Color.primary.opacity(0.05) : .clear)
                 .padding(.horizontal, 4)
         }
@@ -625,7 +625,7 @@ struct GraphCanvas: View {
         let style = StrokeStyle(lineWidth: 2, lineCap: .butt, lineJoin: .round)
 
         for seg in row.segments {
-            let color = GraphPalette.lane(seg.colorIndex)
+            let color = Palette.lane(seg.colorIndex)
             let start: CGPoint, end: CGPoint
             switch seg.part {
             case .full:
@@ -658,7 +658,7 @@ struct GraphCanvas: View {
             }
         }
 
-        let color = GraphPalette.lane(row.colorIndex)
+        let color = Palette.lane(row.colorIndex)
         let c = CGPoint(x: GraphMetrics.x(row.nodeLane), y: mid)
         if isHead {
             let ring = Path(ellipseIn: CGRect(x: c.x - 5.5, y: c.y - 5.5, width: 11, height: 11))

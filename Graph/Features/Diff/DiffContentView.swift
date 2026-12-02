@@ -36,9 +36,9 @@ struct DiffContentView: View {
 // MARK: - Metrics
 
 struct DiffMetrics {
-    static let fontSize: CGFloat = 12.5
-    static let codeFont = Font.system(size: fontSize, design: .monospaced)
-    static let gutterFont = Font.system(size: 11, design: .monospaced)
+    static let fontSize: CGFloat = CodeFont.size
+    static let codeFont = CodeFont.line
+    static let gutterFont = CodeFont.gutter
     static let charWidth: CGFloat = {
         let f = NSFont.monospacedSystemFont(ofSize: fontSize, weight: .regular)
         return ("M" as NSString).size(withAttributes: [.font: f]).width
@@ -57,9 +57,9 @@ struct DiffMetrics {
 
     static func color(_ kind: DiffChangeKind) -> Color {
         switch kind {
-        case .added: GraphPalette.addition
-        case .deleted: GraphPalette.deletion
-        case .modified: GraphPalette.modification
+        case .added: Palette.addition
+        case .deleted: Palette.deletion
+        case .modified: Palette.modification
         }
     }
 }
@@ -79,7 +79,7 @@ struct DiffBody: View {
             Divider()
             DiffBottomBar(model: model, showsModePicker: embedded)
         }
-        .background(GraphPalette.surface)
+        .background(Palette.surface)
         .task { model.start() }
     }
 
@@ -105,7 +105,7 @@ struct DiffBody: View {
                     .overlay(alignment: .top) {
                         if doc.isIdentical {
                             Label("No differences between A and B", systemImage: "equal.circle")
-                                .font(.callout)
+                                .appFont(.control)
                                 .padding(.horizontal, 12).padding(.vertical, 6)
                                 .glassCapsule()
                                 .padding(.top, 10)
@@ -230,7 +230,7 @@ struct HunkActionBar: View {
             } else {
                 button("Stage Hunk", symbol: "plus.circle", action: .stage, help: "Add this hunk to the index")
                 button("Discard Hunk", symbol: "arrow.uturn.backward", action: .discard, help: "Throw away this hunk's changes",
-                       tint: GraphPalette.deletion)
+                       tint: Palette.deletion)
             }
         }
         .padding(.horizontal, 4)
@@ -241,12 +241,12 @@ struct HunkActionBar: View {
     private func button(_ title: String, symbol: String, action: HunkAction, help: String, tint: Color? = nil) -> some View {
         Button { model.performHunk(action, entry) } label: {
             Label(title, systemImage: symbol)
-                .font(.system(size: 10.5, weight: .medium))
+                .appFont(.label, .medium)
                 .padding(.horizontal, 4)
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .foregroundStyle(tint ?? GraphPalette.accent)
+        .foregroundStyle(tint ?? Palette.accent)
         .help(help)
     }
 }
@@ -265,7 +265,7 @@ struct CollapsedLinesRow: View {
                     Image(systemName: "ellipsis")
                     Text("\(count) Unchanged Lines")
                 }
-                .font(.system(size: 11, weight: .medium))
+                .appFont(.caption, .medium)
                 .foregroundStyle(hover ? .primary : .secondary)
                 .padding(.horizontal, 10).padding(.vertical, 3)
                 .glassCapsule(interactive: true)
@@ -369,7 +369,7 @@ struct SideBySideRowView: View {
                 .foregroundStyle(color.map { AnyShapeStyle($0) } ?? AnyShapeStyle(.tertiary))
                 .frame(width: metrics.gutterWidth, alignment: .trailing)
             Text(marker)
-                .font(.system(size: 11, weight: .bold, design: .monospaced))
+                .appFont(.caption, .bold, design: .monospaced)
                 .foregroundStyle(color ?? .secondary)
                 .frame(width: metrics.markerWidth)
             if let cell {
@@ -459,7 +459,7 @@ struct UnifiedRowView: View {
         let isCurrent = row.block != nil && row.block == model.currentChange
         let wrap = model.wrapLines
         let offset = wrap ? 0 : model.horizontalOffset
-        let lineColor: Color? = row.kind == .deleted ? GraphPalette.deletion : (row.kind == .added ? GraphPalette.addition : nil)
+        let lineColor: Color? = row.kind == .deleted ? Palette.deletion : (row.kind == .added ? Palette.addition : nil)
         let tint: Color? = blocksStyle ? block.map { DiffMetrics.color($0.kind) } : lineColor
         let cell = row.right ?? row.left
         HStack(spacing: 0) {
@@ -470,14 +470,14 @@ struct UnifiedRowView: View {
             }
             Text(row.left.map { String($0.number) } ?? "")
                 .font(DiffMetrics.gutterFont)
-                .foregroundStyle(row.kind == .deleted ? AnyShapeStyle(GraphPalette.deletion) : AnyShapeStyle(.tertiary))
+                .foregroundStyle(row.kind == .deleted ? AnyShapeStyle(Palette.deletion) : AnyShapeStyle(.tertiary))
                 .frame(width: metrics.gutterWidth, alignment: .trailing)
             Text(row.right.map { String($0.number) } ?? "")
                 .font(DiffMetrics.gutterFont)
-                .foregroundStyle(row.kind == .added ? AnyShapeStyle(GraphPalette.addition) : AnyShapeStyle(.tertiary))
+                .foregroundStyle(row.kind == .added ? AnyShapeStyle(Palette.addition) : AnyShapeStyle(.tertiary))
                 .frame(width: metrics.gutterWidth, alignment: .trailing)
             Text(row.kind == .added ? "+" : (row.kind == .deleted ? "−" : ""))
-                .font(.system(size: 11, weight: .bold, design: .monospaced))
+                .appFont(.caption, .bold, design: .monospaced)
                 .foregroundStyle(lineColor ?? .secondary)
                 .frame(width: metrics.markerWidth)
             if let cell {
@@ -516,7 +516,7 @@ struct BlockBracket: View {
             let i = row.indexInBlock
             let x = size.width * 0.55
             let isA = i < block.leftCount
-            let color = isA ? GraphPalette.deletion : GraphPalette.addition
+            let color = isA ? Palette.deletion : Palette.addition
             let opacity = isCurrent ? 1.0 : 0.75
             var p = Path()
             let y0: CGFloat = i == 0 ? size.height * 0.5 : 0
@@ -538,7 +538,7 @@ struct BlockBracket: View {
             if block.kind == .modified, i == block.leftCount {
                 let r: CGFloat = 3
                 ctx.fill(Path(ellipseIn: CGRect(x: x - r, y: -r, width: 2 * r, height: 2 * r)),
-                         with: .color(GraphPalette.modification))
+                         with: .color(Palette.modification))
             }
         }
     }
@@ -556,19 +556,19 @@ struct DiffBreadcrumbBar: View {
             crumb(label: "B", side: model.sideB, info: model.infoB, active: true)
         }
         .frame(height: 30)
-        .background(GraphPalette.surface)
+        .background(Palette.surface)
     }
 
     private func crumb(label: String, side: DiffSide, info: DiffSideInfo?, active: Bool) -> some View {
         HStack(spacing: 7) {
-            SideMarker(label: label, active: true, color: active ? GraphPalette.accent : Color.secondary)
+            SideMarker(label: label, active: true, color: active ? Palette.accent : Color.secondary)
             Text(pathText(side))
                 .lineLimit(1)
                 .truncationMode(.head)
                 .help("\(side.path) — \(side.revision.label)")
             if let info, !info.exists {
                 Text(label == "A" ? "Not present (new file)" : "Not present (deleted)")
-                    .font(.system(size: 10, weight: .medium))
+                    .appFont(.micro, .medium)
                     .foregroundStyle(.secondary)
                     .padding(.horizontal, 6).padding(.vertical, 1)
                     .background(Color.secondary.opacity(0.12), in: Capsule())
@@ -643,13 +643,13 @@ struct DiffBottomBar: View {
             Spacer()
             if showsModePicker, model.document != nil {
                 Text(model.subtitle)
-                    .font(.caption)
+                    .appFont(.micro)
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
                 Divider().frame(height: 14)
             }
             Text(model.changeCount == 0 ? "No Changes" : "Change \(model.currentChange + 1) of \(model.changeCount)")
-                .font(.system(size: 11.5).monospacedDigit())
+                .appFont(.detail).monospacedDigit()
                 .foregroundStyle(.secondary)
             ControlGroup {
                 Button { model.previousChange() } label: { Image(systemName: "chevron.up") }
@@ -667,7 +667,7 @@ struct DiffBottomBar: View {
         .buttonStyle(.borderless)
         .padding(.horizontal, 10)
         .frame(height: 32)
-        .background(GraphPalette.surface)
+        .background(Palette.surface)
         .background {
             // Alternate ⌘↑ / ⌘↓ shortcuts in standalone DiffWindow only (avoid hijacking TextEditor cursor keys in ChangesView).
             if !showsModePicker {

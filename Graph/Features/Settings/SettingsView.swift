@@ -43,9 +43,9 @@ struct AISettingsView: View {
                 if provider == .custom {
                     TextField("Command", text: $customCommand, prompt: Text("mytool --model {model} -p {prompt}"), axis: .vertical)
                         .lineLimit(2...4)
-                        .font(.system(.body, design: .monospaced))
+                        .appFont(.body, design: .monospaced)
                     Text("Runs in your login shell inside the repository. The diff arrives on stdin. {prompt} expands to the instruction, {model} to the model below; $GRAPH_PROMPT and $GRAPH_MODEL are also set. Print only the message to stdout.")
-                        .font(.caption).foregroundStyle(.secondary)
+                        .appFont(.micro).foregroundStyle(.secondary)
                 }
                 HStack {
                     TextField("Model", text: $model, prompt: Text(provider.modelPlaceholder))
@@ -72,12 +72,12 @@ struct AISettingsView: View {
                 switch testState {
                 case .success(let text):
                     Text(text)
-                        .font(.system(size: 12, design: .monospaced))
+                        .appFont(.control, design: .monospaced)
                         .textSelection(.enabled)
                         .frame(maxWidth: .infinity, alignment: .leading)
                 case .failure(let message):
                     Label(message, systemImage: "exclamationmark.triangle.fill")
-                        .font(.caption).foregroundStyle(.red)
+                        .appFont(.micro).foregroundStyle(Palette.critical)
                         .textSelection(.enabled)
                 default:
                     EmptyView()
@@ -116,10 +116,10 @@ struct AISettingsView: View {
                 ProgressView().controlSize(.small)
                 Text("Looking for \(provider.executableName ?? "")…")
             } else if let path = detected[provider] {
-                Image(systemName: "checkmark.circle.fill").foregroundStyle(GraphPalette.addition)
+                Image(systemName: "checkmark.circle.fill").foregroundStyle(Palette.addition)
                 Text(path).lineLimit(1).truncationMode(.middle)
             } else {
-                Image(systemName: "xmark.circle.fill").foregroundStyle(.orange)
+                Image(systemName: "xmark.circle.fill").foregroundStyle(Palette.warning)
                 Text("\(provider.executableName ?? "") wasn't found on your login shell's PATH.")
             }
             Spacer(minLength: 0)
@@ -129,7 +129,7 @@ struct AISettingsView: View {
                     .disabled(detecting)
             }
         }
-        .font(.caption)
+        .appFont(.micro)
         .foregroundStyle(.secondary)
     }
 

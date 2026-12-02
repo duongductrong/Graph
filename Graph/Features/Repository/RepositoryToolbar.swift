@@ -15,7 +15,7 @@ struct RepositoryToolbar: ToolbarContent {
             if let op = store.busyOperation {
                 HStack(spacing: 6) {
                     ProgressView().controlSize(.small)
-                    Text(op).font(.callout).foregroundStyle(.secondary)
+                    Text(op).appFont(.control).foregroundStyle(.secondary)
                 }
                 .padding(.horizontal, 8)
             }
@@ -83,7 +83,7 @@ struct RepositoryToolbar: ToolbarContent {
         HStack(spacing: 4) {
             Image(systemName: symbol)
             if count > 0 {
-                Text("\(count)").font(.system(size: 11, weight: .semibold)).monospacedDigit()
+                Text("\(count)").appFont(.caption, .semibold).monospacedDigit()
             }
         }
         .accessibilityElement(children: .ignore)
@@ -122,7 +122,7 @@ struct RepositoryToolbar: ToolbarContent {
 
     private var newBranchPopover: some View {
         VStack(alignment: .leading, spacing: 10) {
-            Text("New Branch").font(.headline)
+            Text("New Branch").appFont(.body, .bold)
             TextField("branch-name", text: $newBranchName)
                 .textFieldStyle(.roundedBorder)
                 .frame(width: 240)

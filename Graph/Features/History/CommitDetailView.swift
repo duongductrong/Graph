@@ -5,7 +5,7 @@ import AppKit
 struct CommitDetailView: View {
     @Bindable var store: RepositoryStore
     let commit: Commit
-    var accent: Color = GraphPalette.accent
+    var accent: Color = Palette.accent
 
     @State private var files: [CommitFile] = []
     @State private var loadingFiles = false
@@ -27,7 +27,7 @@ struct CommitDetailView: View {
             }
             .padding(12)
         }
-        .background(GraphPalette.surface)
+        .background(Palette.surface)
         .task(id: commit.id) { await loadFiles() }
     }
 
@@ -38,16 +38,16 @@ struct CommitDetailView: View {
             HStack(alignment: .top, spacing: 10) {
                 AvatarView(name: commit.authorName, size: 40)
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(commit.authorName).font(.system(size: 14, weight: .semibold)).lineLimit(1)
+                    Text(commit.authorName).appFont(.subtitle, .semibold).lineLimit(1)
                     Text(commit.authorEmail)
-                        .font(.system(size: 11.5)).foregroundStyle(.secondary)
+                        .appFont(.detail).foregroundStyle(.secondary)
                         .lineLimit(1).truncationMode(.middle).textSelection(.enabled)
                     Text(commit.date.longGraphDate)
-                        .font(.system(size: 11.5)).foregroundStyle(.secondary)
+                        .appFont(.detail).foregroundStyle(.secondary)
                 }
                 Spacer(minLength: 0)
                 Button { store.showCommitInspector = false } label: {
-                    Image(systemName: "xmark.circle.fill").foregroundStyle(.tertiary).font(.system(size: 15))
+                    Image(systemName: "xmark.circle.fill").foregroundStyle(.tertiary).appFont(.heading)
                 }
                 .buttonStyle(.plain)
                 .help("Close Inspector (⇧⌘B)")
@@ -59,13 +59,13 @@ struct CommitDetailView: View {
                 labeled("Commit") {
                     HStack(spacing: 6) {
                         Text(commit.id)
-                            .font(.system(size: 11, design: .monospaced))
+                            .appFont(.caption, design: .monospaced)
                             .lineLimit(1).truncationMode(.middle)
                             .textSelection(.enabled)
                         Button { copySHA() } label: {
                             Image(systemName: copied ? "checkmark" : "doc.on.doc")
-                                .font(.system(size: 11))
-                                .foregroundStyle(copied ? Color.green : Color.secondary)
+                                .appFont(.caption)
+                                .foregroundStyle(copied ? Palette.positive : Color.secondary)
                                 .frame(width: 16)
                         }
                         .buttonStyle(.plain)
@@ -78,7 +78,7 @@ struct CommitDetailView: View {
                             ForEach(commit.parents, id: \.self) { parent in
                                 Button { selectParent(parent) } label: {
                                     Text(String(parent.prefix(8)))
-                                        .font(.system(size: 11, design: .monospaced))
+                                        .appFont(.caption, design: .monospaced)
                                         .padding(.horizontal, 7).padding(.vertical, 2)
                                         .background(accent.opacity(0.16), in: Capsule())
                                         .foregroundStyle(accent)
@@ -92,12 +92,12 @@ struct CommitDetailView: View {
             }
         }
         .padding(12)
-        .glassCard(cornerRadius: 14)
+        .glassCard(cornerRadius: Radius.panel)
     }
 
     private func labeled<C: View>(_ title: String, @ViewBuilder _ content: () -> C) -> some View {
         HStack(alignment: .firstTextBaseline, spacing: 8) {
-            Text(title).font(.system(size: 11, weight: .medium)).foregroundStyle(.secondary)
+            Text(title).appFont(.caption, .medium).foregroundStyle(.secondary)
                 .frame(width: 52, alignment: .leading)
             content()
             Spacer(minLength: 0)
@@ -115,12 +115,12 @@ struct CommitDetailView: View {
     private var message: some View {
         VStack(alignment: .leading, spacing: 6) {
             Text(commit.subject)
-                .font(.system(size: 14, weight: .semibold))
+                .appFont(.subtitle, .semibold)
                 .textSelection(.enabled)
                 .fixedSize(horizontal: false, vertical: true)
             if !commit.body.isEmpty {
                 Text(commit.body)
-                    .font(.system(size: 12.5))
+                    .appFont(.row)
                     .foregroundStyle(.secondary)
                     .textSelection(.enabled)
                     .fixedSize(horizontal: false, vertical: true)
@@ -136,25 +136,25 @@ struct CommitDetailView: View {
         VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 8) {
                 Text(files.isEmpty && loadingFiles ? "Changed Files" : "Changed Files (\(files.count))")
-                    .font(.system(size: 11.5, weight: .semibold)).foregroundStyle(.secondary)
+                    .appFont(.detail, .semibold).foregroundStyle(.secondary)
                 Spacer()
                 if !files.isEmpty {
                     HStack(spacing: 6) {
-                        Text("+\(totalAdditions)").foregroundStyle(GraphPalette.addition)
-                        Text("−\(totalDeletions)").foregroundStyle(GraphPalette.deletion)
+                        Text("+\(totalAdditions)").foregroundStyle(Palette.addition)
+                        Text("−\(totalDeletions)").foregroundStyle(Palette.deletion)
                     }
-                    .font(.system(size: 11.5, weight: .medium, design: .monospaced))
+                    .appFont(.detail, .medium, design: .monospaced)
                 }
             }
             .padding(.horizontal, 2)
 
             if loadingFiles && files.isEmpty {
                 HStack { ProgressView().controlSize(.small); Text("Loading files…").foregroundStyle(.secondary) }
-                    .font(.system(size: 12)).padding(8)
+                    .appFont(.control).padding(8)
             } else if let filesError {
-                Label(filesError, systemImage: "exclamationmark.triangle").font(.system(size: 12)).foregroundStyle(.secondary)
+                Label(filesError, systemImage: "exclamationmark.triangle").appFont(.control).foregroundStyle(.secondary)
             } else if files.isEmpty {
-                Text("No file changes").font(.system(size: 12)).foregroundStyle(.secondary).padding(8)
+                Text("No file changes").appFont(.control).foregroundStyle(.secondary).padding(8)
             } else {
                 LazyVStack(spacing: 1) {
                     ForEach(files) { file in fileRow(file) }
@@ -172,23 +172,23 @@ struct CommitDetailView: View {
             HStack(spacing: 8) {
                 FileStatusBadge(status: file.status)
                 VStack(alignment: .leading, spacing: 0) {
-                    Text(name).font(.system(size: 12.5, weight: .medium)).lineLimit(1).truncationMode(.middle)
+                    Text(name).appFont(.row, .medium).lineLimit(1).truncationMode(.middle)
                     if !dir.isEmpty {
-                        Text(dir).font(.system(size: 10.5)).foregroundStyle(.secondary).lineLimit(1).truncationMode(.head)
+                        Text(dir).appFont(.label).foregroundStyle(.secondary).lineLimit(1).truncationMode(.head)
                     }
                 }
                 Spacer(minLength: 4)
                 if file.additions > 0 || file.deletions > 0 {
                     HStack(spacing: 4) {
-                        if file.additions > 0 { Text("+\(file.additions)").foregroundStyle(GraphPalette.addition) }
-                        if file.deletions > 0 { Text("−\(file.deletions)").foregroundStyle(GraphPalette.deletion) }
+                        if file.additions > 0 { Text("+\(file.additions)").foregroundStyle(Palette.addition) }
+                        if file.deletions > 0 { Text("−\(file.deletions)").foregroundStyle(Palette.deletion) }
                     }
-                    .font(.system(size: 11, weight: .medium, design: .monospaced))
+                    .appFont(.caption, .medium, design: .monospaced)
                 }
             }
             .padding(.horizontal, 8).padding(.vertical, 5)
             .background(hoveredFile == file.id ? Color.primary.opacity(0.07) : Color.clear,
-                        in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+                        in: RoundedRectangle(cornerRadius: Radius.chip, style: .continuous))
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)

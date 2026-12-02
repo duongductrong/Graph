@@ -42,12 +42,12 @@ struct MergeConflictView: View {
     private var resolvedCard: some View {
         VStack(spacing: 14) {
             Image(systemName: "checkmark.seal.fill")
-                .font(.system(size: 40))
-                .foregroundStyle(GraphPalette.addition)
+                .appFont(.glyph)
+                .foregroundStyle(Palette.addition)
             Text("All conflicts resolved — commit the merge")
-                .font(.title3.weight(.semibold))
+                .appFont(.heading, .semibold)
             Text("Review the staged result and create the merge commit from Changes.")
-                .font(.callout).foregroundStyle(.secondary)
+                .appFont(.control).foregroundStyle(.secondary)
             HStack(spacing: 10) {
                 Button("Go to Changes") { store.sidebarSelection = .changes }
                     .glassButtonStyle(prominent: true)
@@ -56,7 +56,7 @@ struct MergeConflictView: View {
             }
         }
         .padding(32)
-        .glassCard(cornerRadius: 22)
+        .glassCard(cornerRadius: Radius.sheet)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
@@ -87,7 +87,7 @@ struct MergeConflictView: View {
 
     private var topBar: some View {
         HStack(spacing: 12) {
-            Text(title).font(.headline).lineLimit(1).truncationMode(.middle)
+            Text(title).appFont(.body, .bold).lineLimit(1).truncationMode(.middle)
                 .frame(maxWidth: .infinity, alignment: .leading)
             statusCapsule.fixedSize()
         }
@@ -98,12 +98,12 @@ struct MergeConflictView: View {
         let n = model.totalUnresolved
         return HStack(spacing: 8) {
             Text(n == 0 ? "All Conflicts Resolved" : "\(n) Unresolved Conflict\(n == 1 ? "" : "s")")
-                .font(.system(size: 13, weight: .semibold))
+                .appFont(.body, .semibold)
             Image(systemName: n == 0 ? "checkmark.circle.fill" : "exclamationmark.triangle.fill")
-                .foregroundStyle(n == 0 ? GraphPalette.addition : GraphPalette.conflict)
+                .foregroundStyle(n == 0 ? Palette.addition : Palette.conflict)
         }
         .padding(.horizontal, 16).padding(.vertical, 7)
-        .glassCapsule(tint: n == 0 ? GraphPalette.addition : nil)
+        .glassCapsule(tint: n == 0 ? Palette.addition : nil)
         .animation(.snappy, value: n == 0)
     }
 
@@ -127,7 +127,7 @@ struct MergeConflictView: View {
                 }
             }
         }
-        .background(GraphPalette.surface)
+        .background(Palette.surface)
     }
 
     // MARK: Bottom bar
@@ -141,11 +141,11 @@ struct MergeConflictView: View {
         return HStack(spacing: 12) {
             HStack(spacing: 8) {
                 if count > 0 {
-                    Text("Conflict \(idx) of \(count)").font(.system(size: 12, weight: .medium))
+                    Text("Conflict \(idx) of \(count)").appFont(.control, .medium)
                     Image(systemName: currentRes == .unresolved ? "exclamationmark.triangle.fill" : "checkmark.circle.fill")
-                        .foregroundStyle(currentRes == .unresolved ? GraphPalette.conflict : GraphPalette.addition)
+                        .foregroundStyle(currentRes == .unresolved ? Palette.conflict : Palette.addition)
                 } else {
-                    Text(s == nil ? "Loading…" : "No conflict markers").font(.system(size: 12)).foregroundStyle(.secondary)
+                    Text(s == nil ? "Loading…" : "No conflict markers").appFont(.control).foregroundStyle(.secondary)
                 }
                 GlassGroup(spacing: 4) {
                     HStack(spacing: 2) {
@@ -171,11 +171,11 @@ struct MergeConflictView: View {
                     resolveButton(.theirs, "Take B (theirs) (⌃2)", current: currentRes) { Image(systemName: "b.square.fill") }
                         .keyboardShortcut("2", modifiers: .control)
                     resolveButton(.oursThenTheirs, "Take A, then B (⌃3)", current: currentRes, enabled: !fileLevel) {
-                        HStack(spacing: 1) { Image(systemName: "a.square"); Image(systemName: "arrow.right").font(.system(size: 8, weight: .bold)); Image(systemName: "b.square") }
+                        HStack(spacing: 1) { Image(systemName: "a.square"); Image(systemName: "arrow.right").appFont(.nano, .bold); Image(systemName: "b.square") }
                     }
                     .keyboardShortcut("3", modifiers: .control)
                     resolveButton(.theirsThenOurs, "Take B, then A (⌃4)", current: currentRes, enabled: !fileLevel) {
-                        HStack(spacing: 1) { Image(systemName: "b.square"); Image(systemName: "arrow.right").font(.system(size: 8, weight: .bold)); Image(systemName: "a.square") }
+                        HStack(spacing: 1) { Image(systemName: "b.square"); Image(systemName: "arrow.right").appFont(.nano, .bold); Image(systemName: "a.square") }
                     }
                     .keyboardShortcut("4", modifiers: .control)
                     if model.canTakeBase(model.currentHunk) {
@@ -198,7 +198,7 @@ struct MergeConflictView: View {
             }
         }
         .padding(.horizontal, 14).padding(.vertical, 10)
-        .background(GraphPalette.surface)
+        .background(Palette.surface)
     }
 
     @ViewBuilder
@@ -242,8 +242,8 @@ struct MergeConflictView: View {
             .glassButtonStyle()
             .disabled(!enabled)
             .overlay(
-                RoundedRectangle(cornerRadius: 8, style: .continuous)
-                    .strokeBorder(GraphPalette.accent, lineWidth: current == r ? 2 : 0)
+                RoundedRectangle(cornerRadius: Radius.control, style: .continuous)
+                    .strokeBorder(Palette.accent, lineWidth: current == r ? 2 : 0)
             )
     }
 }
@@ -262,7 +262,7 @@ private struct MergeFileList: View {
     var body: some View {
         VStack(spacing: 0) {
             HStack {
-                Text("Conflicted Files").font(.system(size: 12, weight: .semibold)).foregroundStyle(.secondary)
+                Text("Conflicted Files").appFont(.control, .semibold).foregroundStyle(.secondary)
                 Spacer()
                 Button { model.reloadAll() } label: { Image(systemName: "arrow.clockwise") }
                     .buttonStyle(.plain).foregroundStyle(.secondary)
@@ -289,23 +289,23 @@ private struct MergeFileList: View {
         return Button { model.select(path) } label: {
             HStack(spacing: 8) {
                 Image(systemName: resolved ? "checkmark.circle.fill" : "exclamationmark.triangle.fill")
-                    .foregroundStyle(resolved ? GraphPalette.addition : GraphPalette.conflict)
-                    .font(.system(size: 13))
+                    .foregroundStyle(resolved ? Palette.addition : Palette.conflict)
+                    .appFont(.body)
                 VStack(alignment: .leading, spacing: 1) {
-                    Text(name).font(.system(size: 12.5, weight: .medium)).lineLimit(1)
+                    Text(name).appFont(.row, .medium).lineLimit(1)
                     if !dir.isEmpty {
-                        Text(dir).font(.system(size: 10.5)).foregroundStyle(.secondary).lineLimit(1).truncationMode(.head)
+                        Text(dir).appFont(.label).foregroundStyle(.secondary).lineLimit(1).truncationMode(.head)
                     }
                 }
                 Spacer(minLength: 4)
                 if let s, !s.hunks.isEmpty {
                     Text("\(s.resolvedCount)/\(s.hunks.count)")
-                        .font(.system(size: 10.5, weight: .semibold, design: .rounded))
+                        .appFont(.label, .semibold, design: .rounded)
                         .foregroundStyle(.secondary)
                 }
             }
             .padding(.horizontal, 8).padding(.vertical, 6)
-            .background(selected ? Color.accentColor.opacity(0.18) : .clear, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+            .background(selected ? Color.accentColor.opacity(0.18) : .clear, in: RoundedRectangle(cornerRadius: Radius.control, style: .continuous))
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
@@ -330,15 +330,15 @@ private struct MergeHeaderCards: View {
     private var middle: some View {
         VStack(spacing: 3) {
             Text(header?.inMerge == false ? "Conflict during Operation" : "Conflict during Merge")
-                .font(.system(size: 14, weight: .semibold))
-                .foregroundStyle(Color.orange)
+                .appFont(.subtitle, .semibold)
+                .foregroundStyle(Palette.warning)
             if let h = header {
                 Text("Merging branch \(h.theirsBranch) (\(MergeHeaderInfo.shortSHA(h.theirsSHA))) into branch \(h.oursBranch) (\(MergeHeaderInfo.shortSHA(h.oursSHA)))")
-                    .font(.system(size: 11.5)).foregroundStyle(.secondary)
+                    .appFont(.detail).foregroundStyle(.secondary)
                     .multilineTextAlignment(.center).lineLimit(2)
             }
             if let fl = session?.fileLevel {
-                Text(fl.title).font(.system(size: 11, weight: .medium)).foregroundStyle(GraphPalette.conflict)
+                Text(fl.title).appFont(.caption, .medium).foregroundStyle(Palette.conflict)
             }
         }
         .frame(maxWidth: .infinity, minHeight: 52)
@@ -355,22 +355,22 @@ private struct CommitCard: View {
             SideMarker(label: marker)
             AvatarView(name: commit?.authorName ?? "?", size: 30)
             VStack(alignment: .leading, spacing: 2) {
-                Text(commit?.authorName ?? "—").font(.system(size: 12.5, weight: .bold)).lineLimit(1)
+                Text(commit?.authorName ?? "—").appFont(.row, .bold).lineLimit(1)
                 Text(commit?.subject ?? (sha == nil ? "No commit" : "Loading…"))
-                    .font(.system(size: 11.5)).foregroundStyle(.secondary).lineLimit(1)
+                    .appFont(.detail).foregroundStyle(.secondary).lineLimit(1)
             }
             Spacer(minLength: 6)
             VStack(alignment: .trailing, spacing: 3) {
                 Text(MergeHeaderInfo.shortSHA(sha))
-                    .font(.system(size: 10.5, weight: .medium, design: .monospaced))
+                    .appFont(.label, .medium, design: .monospaced)
                     .padding(.horizontal, 6).padding(.vertical, 2)
                     .background(Color.secondary.opacity(0.15), in: Capsule())
                 Text(commit?.date.shortGraphDate ?? "")
-                    .font(.system(size: 10.5)).foregroundStyle(.secondary)
+                    .appFont(.label).foregroundStyle(.secondary)
             }
         }
         .padding(.horizontal, 12).padding(.vertical, 9)
         .frame(maxWidth: .infinity)
-        .glassCard(cornerRadius: 14)
+        .glassCard(cornerRadius: Radius.panel)
     }
 }

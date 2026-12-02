@@ -25,6 +25,9 @@ struct GraphApp: App {
             GraphCommands()
             RepositoryCommands()
             ViewCommands()
+            #if DEBUG
+            DesignSystemCommands()
+            #endif
         }
 
         WindowGroup("Diff", id: "diff", for: DiffWindowRequest.self) { $request in
@@ -34,6 +37,11 @@ struct GraphApp: App {
         }
         .defaultSize(width: 1400, height: 860)
         .windowToolbarStyle(.unified(showsTitle: true))
+
+        #if DEBUG
+        Window("Design System", id: DesignSystemWindow.id) { DesignSystemView() }
+            .defaultSize(width: 900, height: 700)
+        #endif
 
         Settings { SettingsView() }
     }

@@ -17,7 +17,7 @@ struct DiffWindow: View {
     var body: some View {
         @Bindable var model = model
         DiffBody(model: model, embedded: false)
-            .frame(minWidth: 640, minHeight: 420)
+            .frame(minWidth: Sizing.diffWindowMin.width, minHeight: Sizing.diffWindowMin.height)
             .navigationTitle(model.title)
             .navigationSubtitle(model.subtitle)
             .toolbar {
@@ -76,9 +76,9 @@ struct DiffInfoPopover: View {
             if let d = model.document {
                 Divider()
                 HStack(spacing: 14) {
-                    stat("\(d.additions)", "Additions", GraphPalette.addition)
-                    stat("\(d.deletions)", "Deletions", GraphPalette.deletion)
-                    stat("\(d.changes)", "Changes", GraphPalette.modification)
+                    stat("\(d.additions)", "Additions", Palette.addition)
+                    stat("\(d.deletions)", "Deletions", Palette.deletion)
+                    stat("\(d.changes)", "Changes", Palette.modification)
                     stat("\(d.blocks.count)", "Blocks", .secondary)
                 }
             }
@@ -97,17 +97,17 @@ struct DiffInfoPopover: View {
 
     private func sideInfo(_ label: String, side: DiffSide, info: DiffSideInfo?, commit: Commit?, active: Bool) -> some View {
         HStack(alignment: .top, spacing: 8) {
-            SideMarker(label: label, active: true, color: active ? GraphPalette.accent : .secondary)
+            SideMarker(label: label, active: true, color: active ? Palette.accent : .secondary)
             VStack(alignment: .leading, spacing: 3) {
-                Text(side.path).font(.system(size: 12, weight: .semibold)).lineLimit(2).truncationMode(.middle)
-                Text(side.revision.label).font(.system(size: 11, design: .monospaced)).foregroundStyle(.secondary)
+                Text(side.path).appFont(.control, .semibold).lineLimit(2).truncationMode(.middle)
+                Text(side.revision.label).appFont(.caption, design: .monospaced).foregroundStyle(.secondary)
                 if let commit {
-                    Text(commit.subject).font(.caption).lineLimit(2)
-                    Text("\(commit.authorName) · \(commit.date.graphDateTime)").font(.caption).foregroundStyle(.secondary)
+                    Text(commit.subject).appFont(.micro).lineLimit(2)
+                    Text("\(commit.authorName) · \(commit.date.graphDateTime)").appFont(.micro).foregroundStyle(.secondary)
                 }
                 if let info {
                     Text(info.exists ? "\(info.lineCount) lines" : "Not present at this revision")
-                        .font(.caption).foregroundStyle(.tertiary)
+                        .appFont(.micro).foregroundStyle(.tertiary)
                 }
             }
         }
@@ -115,8 +115,8 @@ struct DiffInfoPopover: View {
 
     private func stat(_ value: String, _ title: String, _ color: Color) -> some View {
         VStack(spacing: 1) {
-            Text(value).font(.system(size: 15, weight: .semibold).monospacedDigit()).foregroundStyle(color)
-            Text(title).font(.system(size: 10)).foregroundStyle(.secondary)
+            Text(value).font(Font.app(.heading, .semibold).monospacedDigit()).foregroundStyle(color)
+            Text(title).appFont(.micro).foregroundStyle(.secondary)
         }
     }
 }

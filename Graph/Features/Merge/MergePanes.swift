@@ -1,19 +1,19 @@
 import SwiftUI
 
-private let codeFont = Font.system(size: 12.5, design: .monospaced)
-private let numberFont = Font.system(size: 11, design: .monospaced)
+private let codeFont = CodeFont.line
+private let numberFont = CodeFont.gutter
 
 private func display(_ s: String) -> String { s.replacingOccurrences(of: "\t", with: "    ") }
 
 private func cellBackground(for kind: MergeCellKind) -> Color {
     switch kind {
     case .plain: .clear
-    case .conflict: GraphPalette.conflictBG
-    case .addition: GraphPalette.additionBG
-    case .deletion: GraphPalette.deletionBG
-    case .modification: GraphPalette.modificationBG
-    case .resolved: GraphPalette.addition.opacity(0.10)
-    case .marker: GraphPalette.conflictBG
+    case .conflict: Palette.conflictBG
+    case .addition: Palette.additionBG
+    case .deletion: Palette.deletionBG
+    case .modification: Palette.modificationBG
+    case .resolved: Palette.addition.opacity(0.10)
+    case .marker: Palette.conflictBG
     case .placeholder: Color.secondary.opacity(0.08)
     }
 }
@@ -33,11 +33,11 @@ struct MergeBreadcrumbs: View {
                 .frame(width: colW)
             Color.clear.frame(width: conn)
             HStack(spacing: 6) {
-                Image(systemName: "arrow.triangle.merge").foregroundStyle(GraphPalette.accent)
+                Image(systemName: "arrow.triangle.merge").foregroundStyle(Palette.accent)
                 Text(crumbs).lineLimit(1).truncationMode(.head)
-                if model.isEditing { Text("Editing").font(.system(size: 10.5, weight: .semibold)).foregroundStyle(.orange) }
+                if model.isEditing { Text("Editing").appFont(.label, .semibold).foregroundStyle(Palette.warning) }
             }
-            .font(.system(size: 11.5))
+            .appFont(.detail)
             .padding(.horizontal, 10)
             .frame(width: colW, height: 26, alignment: .leading)
             Color.clear.frame(width: conn)
@@ -45,7 +45,7 @@ struct MergeBreadcrumbs: View {
                 .frame(width: colW)
         }
         .frame(height: 26)
-        .background(GraphPalette.surface)
+        .background(Palette.surface)
     }
 
     private func bar(marker: String, path: String, note: String) -> some View {
@@ -55,7 +55,7 @@ struct MergeBreadcrumbs: View {
             Text(note).foregroundStyle(.secondary).lineLimit(1)
             Spacer(minLength: 0)
         }
-        .font(.system(size: 11.5))
+        .appFont(.detail)
         .padding(.horizontal, 10)
         .frame(height: 26)
     }
@@ -118,7 +118,7 @@ struct MergeRowView: View {
     }
 
     private var edge: some View {
-        Rectangle().fill(GraphPalette.conflict).frame(height: 1.5)
+        Rectangle().fill(Palette.conflict).frame(height: 1.5)
     }
 
     private func cell(_ c: MergeCell?) -> some View {
@@ -130,7 +130,7 @@ struct MergeRowView: View {
                 .font(codeFont)
                 .italic(c?.kind == .placeholder)
                 .foregroundStyle(c?.kind == .placeholder ? AnyShapeStyle(.secondary)
-                                 : c?.kind == .marker ? AnyShapeStyle(GraphPalette.conflict) : AnyShapeStyle(.primary))
+                                 : c?.kind == .marker ? AnyShapeStyle(Palette.conflict) : AnyShapeStyle(.primary))
                 .lineLimit(1)
                 .padding(.leading, 12)
             Spacer(minLength: 0)
@@ -143,7 +143,7 @@ struct MergeRowView: View {
     private func connector(showMarker: Bool) -> some View {
         ZStack {
             if inHunk {
-                Rectangle().fill(resolved ? GraphPalette.additionBG : GraphPalette.conflictBG)
+                Rectangle().fill(resolved ? Palette.additionBG : Palette.conflictBG)
                 if row.firstOfHunk && showMarker, let h = row.hunk { marker(h) }
             }
         }
@@ -156,12 +156,12 @@ struct MergeRowView: View {
             model.popoverHunk = hunk
         } label: {
             ZStack {
-                RoundedRectangle(cornerRadius: 4, style: .continuous)
-                    .fill(resolved ? GraphPalette.addition : GraphPalette.conflict)
+                RoundedRectangle(cornerRadius: Radius.badge, style: .continuous)
+                    .fill(resolved ? Palette.addition : Palette.conflict)
                 if resolved {
-                    Image(systemName: "checkmark").font(.system(size: 9, weight: .heavy)).foregroundStyle(.white)
+                    Image(systemName: "checkmark").appFont(.mini, .heavy).foregroundStyle(Palette.onFill)
                 } else {
-                    Text("!").font(.system(size: 11, weight: .heavy, design: .rounded)).foregroundStyle(.black.opacity(0.75))
+                    Text("!").appFont(.caption, .heavy, design: .rounded).foregroundStyle(.black.opacity(0.75))
                 }
             }
             .frame(width: 16, height: 16)
@@ -194,7 +194,7 @@ struct MergeEditPanes: View {
                 .font(codeFont)
                 .scrollContentBackground(.hidden)
                 .padding(.horizontal, 6)
-                .background(GraphPalette.accent.opacity(0.05))
+                .background(Palette.accent.opacity(0.05))
                 .frame(width: colW)
             Divider().frame(width: conn)
             FlatPane(lines: session.parsed.lines(side: .theirs)).frame(width: colW)
@@ -236,11 +236,11 @@ struct HunkComparePopover: View {
         let branch = side == .ours ? h?.oursBranch : h?.theirsBranch
         VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 6) {
-                Text("BASE").font(.system(size: 9.5, weight: .bold, design: .rounded)).foregroundStyle(.white).padding(.horizontal, 5).frame(height: 16).background(Color.gray, in: RoundedRectangle(cornerRadius: 4, style: .continuous))
+                Text("BASE").appFont(.mini, .bold, design: .rounded).foregroundStyle(Palette.onFill).padding(.horizontal, 5).frame(height: 16).background(Color.gray, in: RoundedRectangle(cornerRadius: Radius.badge, style: .continuous))
                 Text("vs").foregroundStyle(.secondary)
                 SideMarker(label: side == .ours ? "A" : "B").fixedSize()
                 Text("On branch \(branch ?? "—") (\(MergeHeaderInfo.shortSHA(sha)))")
-                    .font(.system(size: 12, weight: .medium))
+                    .appFont(.control, .medium)
                 Spacer(minLength: 8)
                 Picker("", selection: $side) {
                     Text("A").tag(MergeSide.ours)
@@ -249,13 +249,13 @@ struct HunkComparePopover: View {
                 .pickerStyle(.segmented).labelsHidden().frame(width: 70)
             }
             HStack(alignment: .top, spacing: 8) {
-                miniPane(title: "BASE", lines: hunk.base, against: other, tint: GraphPalette.deletionBG)
-                miniPane(title: side == .ours ? "A" : "B", lines: other, against: hunk.base ?? [], tint: GraphPalette.additionBG)
+                miniPane(title: "BASE", lines: hunk.base, against: other, tint: Palette.deletionBG)
+                miniPane(title: side == .ours ? "A" : "B", lines: other, against: hunk.base ?? [], tint: Palette.additionBG)
             }
             HStack {
                 if hunk.base == nil {
                     Text("Common ancestor text isn't available for this conflict.")
-                        .font(.system(size: 11)).foregroundStyle(.secondary)
+                        .appFont(.caption).foregroundStyle(.secondary)
                 }
                 Spacer()
                 Button("Compare Entire Files") {
@@ -274,7 +274,7 @@ struct HunkComparePopover: View {
     private func miniPane(title: String, lines: [String]?, against: [String], tint: Color) -> some View {
         let set = Set(against)
         return VStack(alignment: .leading, spacing: 0) {
-            Text(title).font(.system(size: 10.5, weight: .bold)).foregroundStyle(.secondary).padding(.bottom, 4)
+            Text(title).appFont(.label, .bold).foregroundStyle(.secondary).padding(.bottom, 4)
             ScrollView([.vertical, .horizontal]) {
                 VStack(alignment: .leading, spacing: 0) {
                     if let lines {
@@ -283,7 +283,7 @@ struct HunkComparePopover: View {
                         }
                         ForEach(Array(lines.enumerated()), id: \.offset) { _, l in
                             Text(display(l).isEmpty ? " " : display(l))
-                                .font(.system(size: 11.5, design: .monospaced))
+                                .appFont(.detail, design: .monospaced)
                                 .lineLimit(1)
                                 .frame(maxWidth: .infinity, alignment: .leading)
                                 .background(set.contains(l) ? Color.clear : tint)
@@ -295,8 +295,8 @@ struct HunkComparePopover: View {
                 .padding(6)
             }
             .frame(height: 170)
-            .background(GraphPalette.surface, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-            .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(.quaternary))
+            .background(Palette.surface, in: RoundedRectangle(cornerRadius: Radius.control, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: Radius.control, style: .continuous).strokeBorder(.quaternary))
         }
         .frame(maxWidth: .infinity)
     }

@@ -46,7 +46,7 @@ struct RefBadgeView: View {
             capsule
             ForEach(badge.remotes, id: \.self) { remote in
                 Text(remote)
-                    .font(.system(size: 10, weight: .medium))
+                    .appFont(.micro, .medium)
                     .foregroundStyle(.secondary)
                     .padding(.horizontal, 5).padding(.vertical, 1.5)
                     .background(Color.secondary.opacity(0.14), in: Capsule())
@@ -58,12 +58,12 @@ struct RefBadgeView: View {
 
     private var capsule: some View {
         HStack(spacing: 4) {
-            Image(systemName: icon).font(.system(size: 9, weight: .bold))
+            Image(systemName: icon).appFont(.mini, .bold)
             Text(badge.label)
-                .font(.system(size: 11, weight: badge.isCurrent ? .bold : .semibold))
+                .appFont(.caption, badge.isCurrent ? .bold : .semibold)
                 .lineLimit(1)
                 .truncationMode(.middle)
-                .frame(maxWidth: 170, alignment: .leading)
+                .frame(maxWidth: Sizing.refBadgeMaxWidth, alignment: .leading)
                 .fixedSize(horizontal: true, vertical: false)
         }
         .padding(.horizontal, 7).padding(.vertical, 2.5)

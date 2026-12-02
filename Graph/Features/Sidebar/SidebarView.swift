@@ -52,7 +52,7 @@ struct SidebarView: View {
                     .tag(SidebarItem.history)
                 if !store.status.conflicted.isEmpty {
                     Label { Text("Conflicts") } icon: {
-                        Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(GraphPalette.conflict)
+                        Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(Palette.conflict)
                     }
                     .badge(store.status.conflicted.count)
                     .tag(SidebarItem.conflicts)
@@ -219,10 +219,10 @@ struct SidebarView: View {
 
     private var filterField: some View {
         HStack(spacing: 6) {
-            Image(systemName: "line.3.horizontal.decrease").foregroundStyle(.secondary).font(.system(size: 11))
+            Image(systemName: "line.3.horizontal.decrease").foregroundStyle(.secondary).appFont(.caption)
             TextField("Filter branches & tags", text: $filter)
                 .textFieldStyle(.plain)
-                .font(.callout)
+                .appFont(.control)
                 .focused($filterFocused)
                 .onKeyPress(.escape) {
                     if !filter.isEmpty { filter = "" }
@@ -241,7 +241,7 @@ struct SidebarView: View {
     }
 
     private func emptyHint(_ text: String) -> some View {
-        Text(text).font(.caption).foregroundStyle(.tertiary).selectionDisabled()
+        Text(text).appFont(.micro).foregroundStyle(.tertiary).selectionDisabled()
     }
 
     private func remoteBinding(_ name: String) -> Binding<Bool> {
@@ -313,7 +313,7 @@ private struct BranchRow: View {
                 if ref.ahead > 0 { counter("arrow.up", ref.ahead) }
                 if ref.behind > 0 { counter("arrow.down", ref.behind) }
                 if ref.isCurrent {
-                    Image(systemName: "checkmark").font(.system(size: 10, weight: .bold)).foregroundStyle(GraphPalette.accent)
+                    Image(systemName: "checkmark").appFont(.micro, .bold).foregroundStyle(Palette.accent)
                 }
             }
         } icon: {
@@ -322,8 +322,8 @@ private struct BranchRow: View {
     }
     private func counter(_ symbol: String, _ n: Int) -> some View {
         HStack(spacing: 1) {
-            Image(systemName: symbol).font(.system(size: 8, weight: .bold))
-            Text("\(n)").font(.system(size: 10, weight: .medium)).monospacedDigit()
+            Image(systemName: symbol).appFont(.nano, .bold)
+            Text("\(n)").appFont(.micro, .medium).monospacedDigit()
         }
         .foregroundStyle(.secondary)
     }

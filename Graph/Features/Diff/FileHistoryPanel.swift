@@ -17,7 +17,7 @@ struct FileHistoryPanel: View {
             HStack(spacing: 6) {
                 Image(systemName: "clock.arrow.circlepath").foregroundStyle(.secondary)
                 Text("History of \((path as NSString).lastPathComponent)")
-                    .font(.headline)
+                    .appFont(.body, .bold)
                     .lineLimit(1)
                     .truncationMode(.middle)
                 Spacer()
@@ -39,7 +39,7 @@ struct FileHistoryPanel: View {
                             }
                         } header: {
                             Text(group.year)
-                                .font(.system(size: 11, weight: .semibold))
+                                .appFont(.caption, .semibold)
                                 .foregroundStyle(.secondary)
                                 .padding(.horizontal, 8).padding(.vertical, 4)
                                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -47,10 +47,10 @@ struct FileHistoryPanel: View {
                         }
                     }
                     if let error {
-                        Text(error).font(.caption).foregroundStyle(.secondary).padding()
+                        Text(error).appFont(.micro).foregroundStyle(.secondary).padding()
                     } else if !loading, commits.isEmpty {
                         Text("No committed history for this file.")
-                            .font(.callout).foregroundStyle(.secondary)
+                            .appFont(.control).foregroundStyle(.secondary)
                             .frame(maxWidth: .infinity).padding(.top, 20)
                     }
                 }
@@ -152,7 +152,7 @@ private struct ShaChip: View {
     let sha: String
     var body: some View {
         Text(String(sha.prefix(8)))
-            .font(.system(size: 10.5, design: .monospaced))
+            .appFont(.label, design: .monospaced)
             .foregroundStyle(.secondary)
             .padding(.horizontal, 6).padding(.vertical, 1.5)
             .background(Color.secondary.opacity(0.12), in: Capsule())
@@ -166,9 +166,9 @@ private struct HistoryRowBackground: ViewModifier {
     let hover: Bool
     func body(content: Content) -> some View {
         if selected {
-            content.glassCard(cornerRadius: 10, tint: GraphPalette.accent)
+            content.glassCard(cornerRadius: Radius.row, tint: Palette.accent)
         } else {
-            content.background(Color.secondary.opacity(hover ? 0.08 : 0), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+            content.background(Color.secondary.opacity(hover ? 0.08 : 0), in: RoundedRectangle(cornerRadius: Radius.row, style: .continuous))
         }
     }
 }
@@ -186,12 +186,12 @@ struct WorkingCopyHistoryRow: View {
                 SideChips(isA: isA, isB: isB,
                           setA: { model.setSides(a: DiffSide(revision: .workingTree, path: path)) },
                           setB: { model.setSides(b: DiffSide(revision: .workingTree, path: path)) })
-                Text("Working Copy").font(.system(size: 12, weight: .bold))
+                Text("Working Copy").appFont(.control, .bold)
                 Spacer()
-                Image(systemName: "pencil.and.outline").foregroundStyle(.secondary).font(.caption)
+                Image(systemName: "pencil.and.outline").foregroundStyle(.secondary).appFont(.micro)
             }
             Text("Current file on disk, including uncommitted changes")
-                .font(.system(size: 11.5)).foregroundStyle(.secondary).lineLimit(2)
+                .appFont(.detail).foregroundStyle(.secondary).lineLimit(2)
         }
         .padding(8)
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -214,19 +214,19 @@ struct FileHistoryRow: View {
             HStack(spacing: 6) {
                 SideChips(isA: isA, isB: isB, setA: showInA, setB: showInB)
                 Text(commit.authorName)
-                    .font(.system(size: 12, weight: .bold))
+                    .appFont(.control, .bold)
                     .lineLimit(1)
                 Spacer(minLength: 4)
                 ShaChip(sha: commit.id)
             }
             Text(commit.subject)
-                .font(.system(size: 11.5))
+                .appFont(.detail)
                 .foregroundStyle(isB ? .primary : .secondary)
                 .lineLimit(2)
                 .frame(maxWidth: .infinity, alignment: .leading)
             HStack {
                 Text(commit.date.shortGraphDate)
-                    .font(.system(size: 10.5).monospacedDigit())
+                    .appFont(.label).monospacedDigit()
                     .foregroundStyle(.tertiary)
                 Spacer()
                 Button { showInfo.toggle() } label: {
@@ -246,8 +246,8 @@ struct FileHistoryRow: View {
         .modifier(HistoryRowBackground(selected: isB, hover: hover))
         .overlay {
             if isA && !isB {
-                RoundedRectangle(cornerRadius: 10, style: .continuous)
-                    .strokeBorder(GraphPalette.accent.opacity(0.45), lineWidth: 1)
+                RoundedRectangle(cornerRadius: Radius.row, style: .continuous)
+                    .strokeBorder(Palette.accent.opacity(0.45), lineWidth: 1)
             }
         }
         .contentShape(Rectangle())
@@ -273,10 +273,10 @@ struct CommitInfoPopover: View {
                 AvatarView(name: commit.authorName, size: 44)
                 VStack(alignment: .leading, spacing: 2) {
                     Text(commit.authorName)
-                        .font(.headline)
-                        .foregroundStyle(GraphPalette.accent)
+                        .appFont(.body, .bold)
+                        .foregroundStyle(Palette.accent)
                     Text(commit.date.longGraphDate)
-                        .font(.caption)
+                        .appFont(.micro)
                         .foregroundStyle(.secondary)
                 }
                 Spacer()
@@ -284,7 +284,7 @@ struct CommitInfoPopover: View {
             }
 
             HStack(spacing: 8) {
-                Text("Show in:").font(.callout).foregroundStyle(.secondary)
+                Text("Show in:").appFont(.control).foregroundStyle(.secondary)
                 GlassGroup(spacing: 4) {
                     HStack(spacing: 4) {
                         sideButton("A", active: isA) {
@@ -305,7 +305,7 @@ struct CommitInfoPopover: View {
             HStack {
                 if let files {
                     Label("\(files.count) File\(files.count == 1 ? "" : "s")", systemImage: "doc.on.doc")
-                        .font(.callout)
+                        .appFont(.control)
                 } else {
                     ProgressView().controlSize(.small)
                 }
@@ -326,7 +326,7 @@ struct CommitInfoPopover: View {
             Divider()
             ScrollView {
                 Text(commit.fullMessage)
-                    .font(.system(size: 12))
+                    .appFont(.control)
                     .textSelection(.enabled)
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
@@ -341,10 +341,10 @@ struct CommitInfoPopover: View {
     private func sideButton(_ label: String, active: Bool, action: @escaping () -> Void) -> some View {
         Button(action: action) {
             Text(label)
-                .font(.system(size: 11, weight: .bold, design: .rounded))
+                .appFont(.caption, .bold, design: .rounded)
                 .frame(width: 22)
         }
         .glassButtonStyle(prominent: active)
-        .tint(active ? GraphPalette.accent : nil)
+        .tint(active ? Palette.accent : nil)
     }
 }

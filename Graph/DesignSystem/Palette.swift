@@ -1,0 +1,97 @@
+//
+//  Palette.swift
+//  Graph
+//
+//  Colour tokens. Graph has no palette of greys of its own: surfaces are
+//  transparent so the window's wallpaper-tinted background shows through as
+//  one continuous sheet, and text uses the system's hierarchical styles
+//  (`.primary`, `.secondary`, `.tertiary`), which already adapt to
+//  appearance and vibrancy.
+//
+//  What Graph does own is meaning: the colour of a branch lane, of an added,
+//  deleted, modified or conflicted line, and of a status. Those live here,
+//  and views never name `.red` or `.green` directly.
+//
+//    lanes            one colour per commit-graph lane
+//    change colours   addition / deletion / modification / conflict (+ tints)
+//    status           info / positive / warning / critical
+//    brand accent     the purple "B" accent, used for renames and the app mark
+//
+
+import SwiftUI
+
+enum Palette {
+    // MARK: Lanes
+
+    /// Commit-graph lane colours; a lane index wraps around the list.
+    static let lanes: [Color] = [
+        Color(red: 0.12, green: 0.53, blue: 0.95),   // blue
+        Color(red: 0.20, green: 0.80, blue: 0.30),   // green
+        Color(red: 0.96, green: 0.60, blue: 0.10),   // orange
+        Color(red: 0.70, green: 0.25, blue: 0.90),   // purple
+        Color(red: 0.95, green: 0.25, blue: 0.55),   // pink
+        Color(red: 0.10, green: 0.75, blue: 0.80),   // teal
+        Color(red: 0.95, green: 0.80, blue: 0.15),   // yellow
+        Color(red: 0.90, green: 0.30, blue: 0.25),   // red
+    ]
+
+    static func lane(_ i: Int) -> Color { lanes[((i % lanes.count) + lanes.count) % lanes.count] }
+
+    // MARK: Change colours
+
+    static let addition = Color(red: 0.20, green: 0.70, blue: 0.35)
+    static let deletion = Color(red: 0.90, green: 0.30, blue: 0.30)
+    static let modification = Color(red: 0.25, green: 0.50, blue: 0.95)
+    static let conflict = Color(red: 0.95, green: 0.75, blue: 0.15)
+    /// Purple "B" accent: renames, the app mark, selection marks.
+    static let accent = Color(red: 0.54, green: 0.35, blue: 0.90)
+
+    // MARK: Change tints
+
+    /// Content surface: transparent, so panes, headers and the graph sit directly on the
+    /// window's own (wallpaper-tinted on macOS 26) background: one continuous sheet,
+    /// no separate opaque "editor" layer.
+    static let surface = Color.clear
+
+    // Tints are adaptive: stronger in light mode, restrained in dark mode so a warm
+    // colour like yellow never turns into a muddy brown block over the dark window.
+    static let additionBG = adaptive(addition, light: 0.16, dark: 0.13)
+    static let deletionBG = adaptive(deletion, light: 0.14, dark: 0.12)
+    static let modificationBG = adaptive(modification, light: 0.12, dark: 0.12)
+    static let conflictBG = adaptive(conflict, light: 0.10, dark: 0.0)
+    static let conflictBGStrong = adaptive(conflict, light: 0.38, dark: 0.22)
+
+    // MARK: Status
+
+    /// Neutral information (toasts, hints).
+    static let info = Color.blue
+    /// Something finished or succeeded (toasts, "copied" marks).
+    static let positive = Color.green
+    /// Needs a look but isn't an error (commit-subject length, editing state).
+    static let warning = Color.orange
+    /// Failure or destructive (errors, destructive buttons).
+    static let critical = Color.red
+
+    /// Foreground on a solid colour fill (badges, selected chips).
+    static let onFill = Color.white
+
+    // MARK: Helpers
+
+    static func adaptive(_ color: Color, light: CGFloat, dark: CGFloat) -> Color {
+        let base = NSColor(color)
+        return Color(nsColor: NSColor(name: nil) { appearance in
+            let isDark = appearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
+            return base.withAlphaComponent(isDark ? dark : light)
+        })
+    }
+
+    static func color(for status: FileStatusCode) -> Color {
+        switch status {
+        case .added, .untracked: addition
+        case .deleted: deletion
+        case .unmerged: conflict
+        case .renamed, .copied: accent
+        default: modification
+        }
+    }
+}

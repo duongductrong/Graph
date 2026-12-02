@@ -70,7 +70,7 @@ struct ChangesView: View {
             } else {
                 HSplitView {
                     leftColumn
-                        .frame(minWidth: 280, idealWidth: 330, maxWidth: 480, maxHeight: .infinity)
+                        .frame(minWidth: Sizing.changesListWidth.min, idealWidth: Sizing.changesListWidth.ideal, maxWidth: Sizing.changesListWidth.max, maxHeight: .infinity)
                     diffPane
                         .frame(minWidth: 300, maxWidth: .infinity, maxHeight: .infinity)
                 }
@@ -163,17 +163,17 @@ struct ChangesView: View {
 
     private func sectionHeader(_ title: String, count: Int, action: String, help: String, icon: String, perform: @escaping () -> Void) -> some View {
         HStack(spacing: 6) {
-            Text(title).font(.subheadline.weight(.semibold))
-            Text("\(count)").font(.caption.weight(.medium)).monospacedDigit()
+            Text(title).appFont(.caption, .semibold)
+            Text("\(count)").appFont(.micro, .medium).monospacedDigit()
                 .padding(.horizontal, 6).padding(.vertical, 1)
                 .background(.quaternary, in: Capsule())
                 .foregroundStyle(.secondary)
             Spacer()
             Button(action: perform) {
-                Label(action, systemImage: icon).labelStyle(.titleOnly).font(.caption)
+                Label(action, systemImage: icon).labelStyle(.titleOnly).appFont(.micro)
             }
             .buttonStyle(.borderless)
-            .foregroundStyle(GraphPalette.accent)
+            .foregroundStyle(Palette.accent)
             .help(help)
         }
         .textCase(nil)
@@ -225,9 +225,9 @@ struct ChangesView: View {
             VStack(spacing: 0) {
                 HStack(spacing: 8) {
                     FileStatusBadge(status: c.status)
-                    Text(c.path).font(.system(size: 12, weight: .medium)).lineLimit(1).truncationMode(.middle)
+                    Text(c.path).appFont(.control, .medium).lineLimit(1).truncationMode(.middle)
                     Text(c.staged ? "Staged" : "Unstaged")
-                        .font(.caption2.weight(.medium)).foregroundStyle(.secondary)
+                        .appFont(.micro, .medium).foregroundStyle(.secondary)
                         .padding(.horizontal, 6).padding(.vertical, 1)
                         .background(.quaternary, in: Capsule())
                     Spacer()
@@ -324,25 +324,25 @@ private struct ChangeRow: View {
             VStack(alignment: .leading, spacing: 0) {
                 Text(change.fileName).lineLimit(1).truncationMode(.middle)
                 if !change.directory.isEmpty {
-                    Text(change.directory).font(.caption).foregroundStyle(.tertiary).lineLimit(1).truncationMode(.head)
+                    Text(change.directory).appFont(.micro).foregroundStyle(.tertiary).lineLimit(1).truncationMode(.head)
                 }
             }
             Spacer(minLength: 4)
             if hovering {
                 Button(action: toggle) {
                     Image(systemName: change.staged ? "minus.circle.fill" : "plus.circle.fill")
-                        .font(.system(size: 15))
-                        .foregroundStyle(change.staged ? Color.secondary : GraphPalette.addition)
+                        .appFont(.heading)
+                        .foregroundStyle(change.staged ? Color.secondary : Palette.addition)
                 }
                 .buttonStyle(.borderless)
                 .help(change.staged ? "Unstage" : "Stage")
                 .transition(.opacity)
             }
             HStack(spacing: 4) {
-                if change.additions > 0 { Text("+\(change.additions)").foregroundStyle(GraphPalette.addition) }
-                if change.deletions > 0 { Text("−\(change.deletions)").foregroundStyle(GraphPalette.deletion) }
+                if change.additions > 0 { Text("+\(change.additions)").foregroundStyle(Palette.addition) }
+                if change.deletions > 0 { Text("−\(change.deletions)").foregroundStyle(Palette.deletion) }
             }
-            .font(.system(size: 10.5, weight: .medium, design: .monospaced))
+            .appFont(.label, .medium, design: .monospaced)
         }
         .padding(.vertical, 1)
         .contentShape(Rectangle())
@@ -379,7 +379,7 @@ private struct CommitComposer: View {
             HStack {
                 TextField("Summary", text: $summary)
                     .textFieldStyle(.plain)
-                    .font(.system(size: 13, weight: .medium))
+                    .appFont(.body, .medium)
                     .focused($summaryFocused)
                 subjectCounter
                 generateButton
@@ -387,12 +387,12 @@ private struct CommitComposer: View {
             Divider()
             ZStack(alignment: .topLeading) {
                 TextEditor(text: $details)
-                    .font(.system(size: 12))
+                    .appFont(.control)
                     .scrollContentBackground(.hidden)
                     .frame(height: 64)
                     .padding(.horizontal, -5)
                 if details.isEmpty {
-                    Text("Description").font(.system(size: 12)).foregroundStyle(.tertiary).allowsHitTesting(false)
+                    Text("Description").appFont(.control).foregroundStyle(.tertiary).allowsHitTesting(false)
                 }
             }
             if generationNote != nil || previousMessage != nil {
@@ -423,7 +423,7 @@ private struct CommitComposer: View {
                 .opacity(0).frame(width: 0, height: 0).accessibilityHidden(true)
         }
         .padding(12)
-        .glassCard(cornerRadius: 14)
+        .glassCard(cornerRadius: Radius.panel)
         .onAppear { prefillMerge(); consumeRestoredMessage() }
         .onChange(of: store.restoredCommitMessage) { _, _ in consumeRestoredMessage() }
         .onChange(of: store.focusCommitSummaryToken) { _, _ in summaryFocused = true }
@@ -446,11 +446,11 @@ private struct CommitComposer: View {
     private var subjectCounter: some View {
         let color: Color = switch subjectLength {
         case .ok: Color.secondary.opacity(0.6)
-        case .warn: .orange
-        case .error: .red
+        case .warn: Palette.warning
+        case .error: Palette.critical
         }
         return Text("\(summary.count)")
-            .font(.system(size: 10, weight: subjectLength == .ok ? .regular : .semibold, design: .monospaced))
+            .appFont(.micro, subjectLength == .ok ? .regular : .semibold, design: .monospaced)
             .foregroundStyle(color)
             .padding(.horizontal, subjectLength == .ok ? 0 : 5).padding(.vertical, 1)
             .background(subjectLength == .ok ? Color.clear : color.opacity(0.14), in: Capsule())
@@ -502,7 +502,7 @@ private struct CommitComposer: View {
                 if isGenerating {
                     ProgressView().controlSize(.small).scaleEffect(0.65)
                 } else {
-                    Image(systemName: "sparkles").foregroundStyle(hasChanges ? GraphPalette.accent : Color.secondary)
+                    Image(systemName: "sparkles").foregroundStyle(hasChanges ? Palette.accent : Color.secondary)
                 }
             }
             .frame(width: 18, height: 18)
@@ -522,15 +522,15 @@ private struct CommitComposer: View {
 
     private var generationFootnote: some View {
         HStack(spacing: 6) {
-            Image(systemName: "sparkles").font(.caption2).foregroundStyle(.tertiary)
+            Image(systemName: "sparkles").appFont(.micro).foregroundStyle(.tertiary)
             if let note = generationNote {
-                Text(note).font(.caption).foregroundStyle(.secondary).lineLimit(2)
+                Text(note).appFont(.micro).foregroundStyle(.secondary).lineLimit(2)
             }
             Spacer(minLength: 4)
             if previousMessage != nil {
                 Button("Restore previous", action: restorePreviousMessage)
-                    .buttonStyle(.borderless).font(.caption)
-                    .foregroundStyle(GraphPalette.accent)
+                    .buttonStyle(.borderless).appFont(.micro)
+                    .foregroundStyle(Palette.accent)
                     .help("Put back the message you had before generating")
             }
         }
@@ -628,10 +628,10 @@ private struct OperationBanner: View {
     var body: some View {
         HStack(spacing: 10) {
             Image(systemName: conflictCount > 0 ? "exclamationmark.triangle.fill" : "arrow.triangle.merge")
-                .foregroundStyle(GraphPalette.conflict)
+                .foregroundStyle(Palette.conflict)
             VStack(alignment: .leading, spacing: 1) {
-                Text(operation.inProgressTitle).font(.subheadline.weight(.semibold))
-                Text(detail).font(.caption).foregroundStyle(.secondary).lineLimit(2)
+                Text(operation.inProgressTitle).appFont(.caption, .semibold)
+                Text(detail).appFont(.micro).foregroundStyle(.secondary).lineLimit(2)
             }
             Spacer(minLength: 8)
             if conflictCount > 0 {
@@ -652,7 +652,7 @@ private struct OperationBanner: View {
         }
         .controlSize(.small)
         .padding(.horizontal, 12).padding(.vertical, 8)
-        .glassCard(cornerRadius: 12, tint: GraphPalette.conflict)
+        .glassCard(cornerRadius: Radius.card, tint: Palette.conflict)
         .padding(.horizontal, 10).padding(.top, 8).padding(.bottom, 2)
         .confirmationDialog("Abort \(operation.command)?", isPresented: $confirmAbort, titleVisibility: .visible) {
             Button("Abort \(operation.title)", role: .destructive) { Task { await store.advanceOperation(.abort) } }
@@ -704,15 +704,15 @@ struct StashDetailView: View {
                                     Text((f.path as NSString).lastPathComponent).lineLimit(1)
                                     let dir = (f.path as NSString).deletingLastPathComponent
                                     if !dir.isEmpty {
-                                        Text(dir).font(.caption).foregroundStyle(.tertiary).lineLimit(1).truncationMode(.head)
+                                        Text(dir).appFont(.micro).foregroundStyle(.tertiary).lineLimit(1).truncationMode(.head)
                                     }
                                 }
                                 Spacer(minLength: 4)
                                 HStack(spacing: 4) {
-                                    if f.additions > 0 { Text("+\(f.additions)").foregroundStyle(GraphPalette.addition) }
-                                    if f.deletions > 0 { Text("−\(f.deletions)").foregroundStyle(GraphPalette.deletion) }
+                                    if f.additions > 0 { Text("+\(f.additions)").foregroundStyle(Palette.addition) }
+                                    if f.deletions > 0 { Text("−\(f.deletions)").foregroundStyle(Palette.deletion) }
                                 }
-                                .font(.system(size: 10.5, weight: .medium, design: .monospaced))
+                                .appFont(.label, .medium, design: .monospaced)
                             }
                             .tag(f.id)
                         }
@@ -750,10 +750,10 @@ struct StashDetailView: View {
 
     private var header: some View {
         HStack(spacing: 12) {
-            Image(systemName: "tray.full.fill").font(.title2).foregroundStyle(GraphPalette.accent)
+            Image(systemName: "tray.full.fill").appFont(.title).foregroundStyle(Palette.accent)
             VStack(alignment: .leading, spacing: 2) {
-                Text(stash.message).font(.headline).lineLimit(2)
-                Text("\(stash.ref) · \(stash.date.graphDateTime)").font(.caption).foregroundStyle(.secondary)
+                Text(stash.message).appFont(.body, .bold).lineLimit(2)
+                Text("\(stash.ref) · \(stash.date.graphDateTime)").appFont(.micro).foregroundStyle(.secondary)
             }
             Spacer()
             GlassGroup(spacing: 8) {

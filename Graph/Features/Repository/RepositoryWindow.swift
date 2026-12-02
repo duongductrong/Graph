@@ -13,11 +13,12 @@ struct RepositoryWindow: View {
                 RepositoryContentView(store: store)
             } else if let error {
                 ContentUnavailableView("Not a Git Repository", systemImage: "exclamationmark.triangle", description: Text(error))
-                    .frame(minWidth: 600, minHeight: 400)
+                    .frame(minWidth: Sizing.repositoryLoading.width, minHeight: Sizing.repositoryLoading.height)
             } else {
-                ProgressView().frame(minWidth: 600, minHeight: 400)
+                ProgressView().frame(minWidth: Sizing.repositoryLoading.width, minHeight: Sizing.repositoryLoading.height)
             }
         }
+        .openDesignSystemOnLaunch()
         .task(id: url) {
             do {
                 let repo = try await GitRepository.open(url)
@@ -40,10 +41,10 @@ struct RepositoryContentView: View {
     var body: some View {
         NavigationSplitView(columnVisibility: $store.columnVisibility) {
             SidebarView(store: store)
-                .navigationSplitViewColumnWidth(min: 220, ideal: 250, max: 340)
+                .navigationSplitViewColumnWidth(min: Sizing.sidebarWidth.min, ideal: Sizing.sidebarWidth.ideal, max: Sizing.sidebarWidth.max)
         } detail: {
             detail
-                .frame(minWidth: 700, minHeight: 480)
+                .frame(minWidth: Sizing.repositoryMin.width, minHeight: Sizing.repositoryMin.height)
         }
         .navigationTitle(store.name)
         .navigationSubtitle(subtitle)

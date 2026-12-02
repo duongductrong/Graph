@@ -1,0 +1,59 @@
+//
+//  Metrics.swift
+//  Graph
+//
+//  Spacing, radius and layout tokens. Spacing steps are the paddings the app
+//  already used (a 2 pt grid, since a dense tool needs 6 and 10); radii are
+//  chosen so nested shapes stay roughly concentric:
+//  window → sheet 22 → panel 14 → card 12 → row 10 → control 8 → chip 6 → badge 4.
+//
+
+import SwiftUI
+
+enum Spacing {
+    static let xxs: CGFloat = 2
+    static let xs: CGFloat = 4
+    static let s: CGFloat = 6
+    static let m: CGFloat = 8
+    static let l: CGFloat = 10
+    static let xl: CGFloat = 12
+    static let xxl: CGFloat = 14
+    static let huge: CGFloat = 16
+}
+
+enum Radius {
+    /// Status letters, side markers, tiny swatches.
+    static let badge: CGFloat = 4
+    /// Chips, SHA pills, small inline backgrounds.
+    static let chip: CGFloat = 6
+    /// Buttons, fields, keycaps.
+    static let control: CGFloat = 8
+    /// List rows and hover washes.
+    static let row: CGFloat = 10
+    /// Cards and banners (`glassCard` default for inline cards).
+    static let card: CGFloat = 12
+    /// Inspector and popover panels.
+    static let panel: CGFloat = 14
+    /// Welcome window card.
+    static let sheet: CGFloat = 22
+    /// The drawn app mark.
+    static let appIcon: CGFloat = 26
+}
+
+enum Sizing {
+    // Windows
+    static let repositoryMin = CGSize(width: 700, height: 480)
+    static let repositoryLoading = CGSize(width: 600, height: 400)
+    static let diffWindowMin = CGSize(width: 640, height: 420)
+
+    // Sidebar
+    static let sidebarWidth = (min: CGFloat(220), ideal: CGFloat(250), max: CGFloat(340))
+
+    // Changes: file list | detail
+    static let changesListWidth = (min: CGFloat(280), ideal: CGFloat(330), max: CGFloat(480))
+    static let changesDetailMinWidth: CGFloat = 300
+
+    // Floating
+    static let toastMaxWidth: CGFloat = 520
+    static let refBadgeMaxWidth: CGFloat = 170
+}

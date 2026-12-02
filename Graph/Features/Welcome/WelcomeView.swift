@@ -14,9 +14,9 @@ struct WelcomeView: View {
                 AppMark()
                     .frame(width: 112, height: 112)
                 VStack(spacing: 4) {
-                    Text("Graph").font(.system(size: 34, weight: .bold, design: .rounded))
+                    Text("Graph").appFont(.hero, .bold, design: .rounded)
                     Text("Version \(Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "1.0")")
-                        .font(.callout).foregroundStyle(.secondary)
+                        .appFont(.control).foregroundStyle(.secondary)
                 }
                 Spacer().frame(height: 8)
                 GlassGroup(spacing: 10) {
@@ -38,7 +38,7 @@ struct WelcomeView: View {
             // Right: recent repositories
             VStack(alignment: .leading, spacing: 8) {
                 Text("Recent Repositories")
-                    .font(.headline).foregroundStyle(.secondary)
+                    .appFont(.body, .bold).foregroundStyle(.secondary)
                     .padding(.horizontal, 8).padding(.top, 34)
                 if appState.recentRepositories.isEmpty {
                     ContentUnavailableView("No Recent Repositories", systemImage: "clock",
@@ -57,12 +57,13 @@ struct WelcomeView: View {
             }
             .frame(width: 320)
             .padding(.bottom, 16)
-            .glassCard(cornerRadius: 22)
+            .glassCard(cornerRadius: Radius.sheet)
             .padding(12)
         }
         .frame(height: 440)
         .background(.background.opacity(0.4))
         .onAppear(perform: openLaunchArgument)
+        .openDesignSystemOnLaunch()
     }
 
     /// Supports `open -a Graph --env GRAPH_OPEN_REPO=/path/to/repo`.
@@ -81,17 +82,17 @@ struct WelcomeView: View {
         Button { open(url) } label: {
             HStack(spacing: 10) {
                 Image(systemName: "point.3.connected.trianglepath.dotted")
-                    .font(.title3).foregroundStyle(GraphPalette.accent)
+                    .appFont(.heading).foregroundStyle(Palette.accent)
                     .frame(width: 28)
                 VStack(alignment: .leading, spacing: 1) {
-                    Text(url.lastPathComponent).font(.body.weight(.medium)).lineLimit(1)
+                    Text(url.lastPathComponent).appFont(.body, .medium).lineLimit(1)
                     Text(url.deletingLastPathComponent().path.replacingOccurrences(of: NSHomeDirectory(), with: "~"))
-                        .font(.caption).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
+                        .appFont(.micro).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
                 }
                 Spacer()
             }
             .padding(.horizontal, 10).padding(.vertical, 7)
-            .background(hovered == url ? Color.primary.opacity(0.08) : .clear, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+            .background(hovered == url ? Color.primary.opacity(0.08) : .clear, in: RoundedRectangle(cornerRadius: Radius.row, style: .continuous))
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
@@ -116,7 +117,7 @@ struct WelcomeView: View {
 struct AppMark: View {
     var body: some View {
         ZStack {
-            RoundedRectangle(cornerRadius: 26, style: .continuous)
+            RoundedRectangle(cornerRadius: Radius.appIcon, style: .continuous)
                 .fill(LinearGradient(colors: [Color(red: 0.36, green: 0.22, blue: 0.85), Color(red: 0.12, green: 0.50, blue: 0.95)],
                                      startPoint: .topLeading, endPoint: .bottomTrailing))
             Canvas { ctx, size in
@@ -134,6 +135,6 @@ struct AppMark: View {
                 }
             }
         }
-        .shadow(color: GraphPalette.accent.opacity(0.4), radius: 16, y: 8)
+        .shadow(color: Palette.accent.opacity(0.4), radius: 16, y: 8)
     }
 }
