@@ -15,6 +15,16 @@ enum DiffViewMode: String, CaseIterable, Identifiable, Sendable {
     }
 }
 
+/// What a per-hunk button does.
+enum HunkAction: Sendable { case stage, unstage, discard }
+
+/// A git hunk shown next to the change block it belongs to. `hunk == nil` means the whole file
+/// (untracked files cannot be split, so they are staged in one go).
+struct HunkEntry: Equatable, Sendable {
+    let block: Int
+    let hunk: RawHunk?
+}
+
 /// State of one diff (shared by the standalone window and the embeddable view).
 @Observable @MainActor
 final class DiffViewModel {
@@ -35,6 +45,12 @@ final class DiffViewModel {
     var expandedSideBySide: Set<Int> = []
     var expandedUnified: Set<Int> = []
     var horizontalOffset: CGFloat = 0
+
+    /// Hunk buttons are only offered for working-copy diffs that opt in (the Changes screen).
+    var hunkEditing = false
+    /// Block index -> hunk, for the current document.
+    private(set) var hunkEntries: [Int: HunkEntry] = [:]
+    @ObservationIgnored var hunkHandler: ((HunkAction, HunkEntry, String) -> Void)?
 
     private var loadTask: Task<Void, Never>?
     private var generation = 0
@@ -127,11 +143,16 @@ final class DiffViewModel {
         horizontalOffset = 0
     }
 
-    func reload() {
+    var isStagedSource: Bool { if case .staged = source { true } else { false } }
+
+    func performHunk(_ action: HunkAction, _ entry: HunkEntry) { hunkHandler?(action, entry, source.path) }
+
+    /// Reloads the diff. `keepPosition` keeps the scroll offset and selected change (used after staging a hunk).
+    func reload(keepPosition: Bool = false) {
         loadTask?.cancel()
         generation += 1
         let gen = generation
-        let repo = repo, source = source, ws = ignoreWhitespace
+        let repo = repo, source = source, ws = ignoreWhitespace, editing = hunkEditing
         let needsResolve = !sidesResolved
         var a = sideA, b = sideB
         isLoading = true
@@ -142,13 +163,19 @@ final class DiffViewModel {
                 sideA = a; sideB = b; sidesResolved = true
             }
             let r = await DiffLoader.load(repo: repo, a: a, b: b, ignoreWhitespace: ws)
+            var entries: [Int: HunkEntry] = [:]
+            // Whitespace-insensitive blocks no longer line up with git's hunks, so don't offer buttons then.
+            if editing, !ws, case .document(let d, _, _) = r {
+                entries = await DiffLoader.hunkEntries(source: source, repo: repo, document: d)
+            }
             guard gen == generation, !Task.isCancelled else { return }
             result = r
+            hunkEntries = entries
             isLoading = false
             loadTask = nil
             if let d = document, !d.blocks.isEmpty {
                 currentChange = min(currentChange, d.blocks.count - 1)
-                scrollRequest += 1
+                if !keepPosition { scrollRequest += 1 }
             }
         }
     }

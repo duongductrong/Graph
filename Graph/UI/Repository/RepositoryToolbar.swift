@@ -2,8 +2,9 @@ import SwiftUI
 
 struct RepositoryToolbar: ToolbarContent {
     @Bindable var store: RepositoryStore
-    @State private var showNewBranch = false
+    @AppStorage("graph.pullMode") private var pullModeRaw = GitRepository.PullMode.merge.rawValue
     @State private var newBranchName = ""
+    @FocusState private var branchNameFocused: Bool
 
     var body: some ToolbarContent {
         ToolbarItem(placement: .navigation) {
@@ -20,54 +21,85 @@ struct RepositoryToolbar: ToolbarContent {
             }
 
             Button {
-                Task { await store.perform("Fetching…", success: "Fetched all remotes") { try await $0.fetch() } }
+                Task { await store.fetch() }
             } label: { Label("Fetch", systemImage: "arrow.triangle.2.circlepath") }
-            .help("Fetch all remotes")
+            .help("Fetch all remotes (⇧⌘F)")
 
-            Button {
-                Task { await store.perform("Pulling…", success: "Pulled") { try await $0.pull() } }
-            } label: { Label("Pull", systemImage: "arrow.down") }
-            .help("Pull")
-            .badgeIfAvailable(store.status.behind)
-
-            Button {
-                let branch = store.status.branch
-                let needsUpstream = store.status.upstream == nil
-                Task {
-                    await store.perform("Pushing…", success: "Pushed") { repo in
-                        try await repo.push(setUpstream: needsUpstream ? branch : nil)
-                    }
+            Menu {
+                ForEach(GitRepository.PullMode.allCases) { mode in
+                    Button("Pull (\(mode.title))") { Task { await store.pull(mode) } }
                 }
-            } label: { Label("Push", systemImage: "arrow.up") }
-            .help("Push")
-            .badgeIfAvailable(store.status.ahead)
+                Divider()
+                Picker("Default Pull Behavior", selection: $pullModeRaw) {
+                    ForEach(GitRepository.PullMode.allCases) { Text($0.title).tag($0.rawValue) }
+                }
+            } label: {
+                remoteLabel("Pull", symbol: "arrow.down", count: store.status.behind)
+            } primaryAction: {
+                Task { await store.pull() }
+            }
+            .help(pullHelp)
+
+            Menu {
+                Button("Push") { Task { await store.push() } }
+                Button("Force Push (with Lease)…") { store.confirmForcePush = true }
+                    .disabled(store.status.branch == nil)
+            } label: {
+                remoteLabel("Push", symbol: "arrow.up", count: store.status.ahead)
+            } primaryAction: {
+                Task { await store.push() }
+            }
+            .help(pushHelp)
         }
 
         ToolbarItemGroup(placement: .primaryAction) {
             Menu {
                 Button("Stash Changes") {
-                    Task { await store.perform("Stashing…", success: "Changes stashed") { try await $0.stashPush() } }
+                    Task { await store.stashChanges() }
                 }
                 .disabled(store.status.isClean)
                 Button("Pop Latest Stash") {
-                    Task { await store.perform("Popping stash…", success: "Stash applied") { try await $0.stashPop() } }
+                    Task { await store.popLatestStash() }
                 }
                 .disabled(store.stashes.isEmpty)
             } label: {
                 Label("Stash", systemImage: "tray.and.arrow.down")
             }
-            .help("Stash")
+            .help("Stash (⇧⌘S / ⌥⇧⌘S)")
 
-            Button { showNewBranch = true } label: { Label("New Branch", systemImage: "arrow.branch") }
-                .help("Create a branch from HEAD")
-                .popover(isPresented: $showNewBranch, arrowEdge: .bottom) { newBranchPopover }
+            Button { store.showNewBranchPopover = true } label: { Label("New Branch", systemImage: "arrow.branch") }
+                .help("Create a branch from HEAD (⌘N)")
+                .popover(isPresented: $store.showNewBranchPopover, arrowEdge: .bottom) { newBranchPopover }
 
             Button {
                 Task { await store.reload() }
             } label: { Label("Refresh", systemImage: "arrow.clockwise") }
-            .keyboardShortcut("r")
-            .help("Reload repository")
+            .help("Reload repository (⌘R)")
         }
+    }
+
+    /// Icon plus the ahead/behind count, so remote state is visible without opening anything.
+    private func remoteLabel(_ title: String, symbol: String, count: Int) -> some View {
+        HStack(spacing: 4) {
+            Image(systemName: symbol)
+            if count > 0 {
+                Text("\(count)").font(.system(size: 11, weight: .semibold)).monospacedDigit()
+            }
+        }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(count > 0 ? "\(title), \(count)" : title)
+    }
+
+    private var pullHelp: String {
+        let n = store.status.behind
+        let mode = GitRepository.PullMode(rawValue: pullModeRaw)?.title.lowercased() ?? "merge"
+        return (n > 0 ? "Pull \(n) incoming commit\(n == 1 ? "" : "s")" : "Pull") + " using \(mode) (⇧⌘L). Click and hold for other modes."
+    }
+
+    private var pushHelp: String {
+        if store.status.branch != nil, store.status.upstream == nil { return "Publish this branch and set its upstream (⇧⌘P)" }
+        let n = store.status.ahead
+        return (n > 0 ? "Push \(n) outgoing commit\(n == 1 ? "" : "s")" : "Push") + " (⇧⌘P). Click and hold for force push."
     }
 
     private var branchMenu: some View {
@@ -75,7 +107,7 @@ struct RepositoryToolbar: ToolbarContent {
             Section("Local Branches") {
                 ForEach(store.localBranches) { ref in
                     Button {
-                        Task { await store.perform("Checking out \(ref.name)…", success: "Switched to \(ref.name)") { try await $0.checkout(ref.name) } }
+                        Task { await store.checkout(.local(ref.name)) }
                     } label: {
                         if ref.isCurrent { Label(ref.name, systemImage: "checkmark") } else { Text(ref.name) }
                     }
@@ -94,10 +126,13 @@ struct RepositoryToolbar: ToolbarContent {
             TextField("branch-name", text: $newBranchName)
                 .textFieldStyle(.roundedBorder)
                 .frame(width: 240)
+                .focused($branchNameFocused)
+                .onAppear { branchNameFocused = true }
                 .onSubmit(createBranch)
             HStack {
                 Spacer()
-                Button("Cancel") { showNewBranch = false }
+                Button("Cancel") { store.showNewBranchPopover = false }
+                    .keyboardShortcut(.cancelAction)
                 Button("Create", action: createBranch)
                     .keyboardShortcut(.defaultAction)
                     .disabled(newBranchName.trimmingCharacters(in: .whitespaces).isEmpty)
@@ -109,15 +144,8 @@ struct RepositoryToolbar: ToolbarContent {
     private func createBranch() {
         let name = newBranchName.trimmingCharacters(in: .whitespaces).replacingOccurrences(of: " ", with: "-")
         guard !name.isEmpty else { return }
-        showNewBranch = false
+        store.showNewBranchPopover = false
         newBranchName = ""
         Task { await store.perform("Creating \(name)…", success: "Created and switched to \(name)") { try await $0.createBranch(name) } }
-    }
-}
-
-private extension View {
-    @ViewBuilder
-    func badgeIfAvailable(_ count: Int) -> some View {
-        if count > 0 { self.badge(count) } else { self }
     }
 }

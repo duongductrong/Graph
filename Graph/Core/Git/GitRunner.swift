@@ -5,9 +5,52 @@ struct GitError: LocalizedError, Sendable {
     let status: Int32
     let stderr: String
 
-    var errorDescription: String? {
+    /// Raw git output (trimmed), never rewritten.
+    var rawMessage: String {
         let msg = stderr.trimmingCharacters(in: .whitespacesAndNewlines)
         return msg.isEmpty ? "git \(command) failed (\(status))" : msg
+    }
+
+    enum Failure: Equatable, Sendable {
+        case authentication, nonFastForward, staleLease, noUpstream, noRemote, network, localChangesOverwritten, other
+    }
+
+    /// Classifies well-known failures so the UI can explain them and suggest a next step.
+    var failure: Failure {
+        let s = stderr.lowercased()
+        func has(_ needles: String...) -> Bool { needles.contains { s.contains($0) } }
+        if has("authentication failed", "could not read username", "could not read password",
+               "permission denied (publickey", "terminal prompts disabled", "invalid username or password",
+               "support for password authentication was removed", "returned error: 403", "returned error: 401",
+               "permission to ") { return .authentication }
+        if has("stale info") { return .staleLease }
+        if has("non-fast-forward", "fetch first", "updates were rejected", "[rejected]", "failed to push some refs")
+            && !has("pre-receive hook declined", "protected branch") { return .nonFastForward }
+        if has("no tracking information", "has no upstream branch", "no upstream configured") { return .noUpstream }
+        if has("does not appear to be a git repository", "no such remote", "no configured push destination", "no remote is configured") { return .noRemote }
+        if has("could not resolve host", "failed to connect", "connection timed out", "network is unreachable",
+               "unable to access") { return .network }
+        if has("would be overwritten by checkout", "would be overwritten by merge") { return .localChangesOverwritten }
+        return .other
+    }
+
+    var errorDescription: String? {
+        switch failure {
+        case .authentication:
+            return "Authentication failed. Check your credentials, SSH key or Git credential helper, then try again."
+        case .nonFastForward:
+            return "Push rejected: the remote has commits you don't have yet. Pull first (⇧⌘L), then push again."
+        case .staleLease:
+            return "Force push rejected: the remote branch changed since your last fetch. Fetch and review the new commits first."
+        case .noUpstream:
+            return "This branch has no upstream. Push it once (⇧⌘P) to publish it and set tracking."
+        case .noRemote:
+            return "No usable remote is configured for this repository."
+        case .network:
+            return "Couldn't reach the remote. Check your network connection and the remote URL."
+        case .localChangesOverwritten, .other:
+            return rawMessage
+        }
     }
 }
 
@@ -22,12 +65,16 @@ struct GitRunner: Sendable {
     }()
 
     @discardableResult
-    func run(_ args: [String], stdin: String? = nil, allowedExitCodes: Set<Int32> = [0]) async throws -> String {
-        let data = try await runData(args, stdin: stdin, allowedExitCodes: allowedExitCodes)
+    func run(_ args: [String], stdin: String? = nil, environment: [String: String] = [:],
+             allowedExitCodes: Set<Int32> = [0]) async throws -> String {
+        let data = try await runData(args, stdin: stdin.map { Data($0.utf8) }, environment: environment, allowedExitCodes: allowedExitCodes)
         return String(decoding: data, as: UTF8.self)
     }
 
-    func runData(_ args: [String], stdin: String? = nil, allowedExitCodes: Set<Int32> = [0]) async throws -> Data {
+    /// `stdin` is raw bytes so patches containing non-UTF-8 content can be piped through unchanged.
+    @discardableResult
+    func runData(_ args: [String], stdin: Data? = nil, environment: [String: String] = [:],
+                 allowedExitCodes: Set<Int32> = [0]) async throws -> Data {
         let cwd = workingDirectory
         return try await withCheckedThrowingContinuation { cont in
             DispatchQueue.global(qos: .userInitiated).async {
@@ -39,7 +86,11 @@ struct GitRunner: Sendable {
                 env["GIT_TERMINAL_PROMPT"] = "0"
                 env["GIT_OPTIONAL_LOCKS"] = "0"
                 env["LANG"] = "en_US.UTF-8"
+                // Never let git block on an editor: there is no terminal to type into.
+                env["GIT_EDITOR"] = "true"
+                env["GIT_SEQUENCE_EDITOR"] = "true"
                 env["PATH"] = "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:" + (env["PATH"] ?? "")
+                for (k, v) in environment { env[k] = v }
                 process.environment = env
 
                 let out = Pipe(), err = Pipe()
@@ -63,7 +114,7 @@ struct GitRunner: Sendable {
                     return
                 }
                 if let inPipe, let stdin {
-                    inPipe.fileHandleForWriting.write(Data(stdin.utf8))
+                    try? inPipe.fileHandleForWriting.write(contentsOf: stdin)
                     try? inPipe.fileHandleForWriting.close()
                 }
                 process.waitUntilExit()
@@ -71,9 +122,11 @@ struct GitRunner: Sendable {
                 if allowedExitCodes.contains(process.terminationStatus) {
                     cont.resume(returning: outData)
                 } else {
+                    // Some failures (nothing to commit, merge conflicts) are reported on stdout only.
+                    let detail = errData.isEmpty ? outData : errData
                     cont.resume(throwing: GitError(command: args.joined(separator: " "),
                                                    status: process.terminationStatus,
-                                                   stderr: String(decoding: errData, as: UTF8.self)))
+                                                   stderr: String(decoding: detail, as: UTF8.self)))
                 }
             }
         }

@@ -75,8 +75,11 @@ struct CommitGraphView: View {
     @State private var showNamePrompt = false
     @State private var hardResetTarget: Commit?
     @State private var showHardReset = false
+    @State private var detachTarget: Commit?
+    @State private var showDetachConfirm = false
 
     @FocusState private var listFocused: Bool
+    @FocusState private var searchFocused: Bool
 
     private var query: String { store.searchText.trimmingCharacters(in: .whitespaces).lowercased() }
     private var isSearching: Bool { !query.isEmpty }
@@ -128,6 +131,8 @@ struct CommitGraphView: View {
         }
         .onChange(of: store.branchFilter) { _, _ in Task { await store.reloadCommits() } }
         .onChange(of: store.showRemoteBranches) { _, _ in Task { await store.reloadCommits() } }
+        .onChange(of: store.focusSearchToken) { _, _ in searchFocused = true }
+        .onChange(of: store.jumpToHeadToken) { _, _ in if let head = store.headSHA { reveal(head) } }
         .onChange(of: store.refs) { _, refs in
             if let f = store.branchFilter, !refs.contains(where: { $0.kind == .localBranch && $0.name == f }) {
                 store.branchFilter = nil
@@ -139,6 +144,14 @@ struct CommitGraphView: View {
             Button("Cancel", role: .cancel) {}
         } message: {
             Text(namePrompt?.message ?? "")
+        }
+        .alert("Check Out Commit?", isPresented: $showDetachConfirm) {
+            Button("Check Out") {
+                if let c = detachTarget { Task { await store.checkout(.detached(c.id)) } }
+            }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("This detaches HEAD at \(detachTarget?.shortID ?? ""). Commits you make there belong to no branch until you create one.")
         }
         .alert("Hard Reset?", isPresented: $showHardReset) {
             Button("Reset Hard", role: .destructive) {
@@ -206,6 +219,16 @@ struct CommitGraphView: View {
             TextField("Search message, author, SHA", text: $store.searchText)
                 .textFieldStyle(.plain)
                 .font(.system(size: 12.5))
+                .focused($searchFocused)
+                .onKeyPress(.escape) {
+                    if !store.searchText.isEmpty {
+                        store.searchText = ""
+                    } else {
+                        searchFocused = false
+                        listFocused = true
+                    }
+                    return .handled
+                }
             if !store.searchText.isEmpty {
                 Button { store.searchText = "" } label: {
                     Image(systemName: "xmark.circle.fill").foregroundStyle(.secondary)
@@ -216,6 +239,7 @@ struct CommitGraphView: View {
         .padding(.horizontal, 10).padding(.vertical, 5)
         .frame(width: 250)
         .glassCapsule()
+        .help("Search commits (⌘F)")
     }
 
     // MARK: Columns
@@ -290,9 +314,19 @@ struct CommitGraphView: View {
                 .onKeyPress(.upArrow) { move(-1, in: list, proxy); return .handled }
                 .onKeyPress(.return) {
                     if store.selectedCommitID == nil, let first = list.first { select(first.id) }
+                    else { store.showCommitInspector.toggle() }
+                    return .handled
+                }
+                .onKeyPress(.space) {
+                    if store.selectedCommitID == nil, let first = list.first { select(first.id) }
+                    else { store.showCommitInspector.toggle() }
                     return .handled
                 }
                 .onKeyPress(.escape) {
+                    if store.showCommitInspector {
+                        store.showCommitInspector = false
+                        return .handled
+                    }
                     guard store.selectedCommitID != nil else { return .ignored }
                     store.selectedCommitID = nil
                     return .handled
@@ -316,6 +350,7 @@ struct CommitGraphView: View {
         internalSelection = id
         listFocused = true
         store.selectedCommitID = id
+        store.showCommitInspector = true
     }
 
     private func move(_ delta: Int, in list: [CommitRowModel], _ proxy: ScrollViewProxy) {
@@ -329,8 +364,8 @@ struct CommitGraphView: View {
     }
 
     private var inspectorBinding: Binding<Bool> {
-        Binding(get: { store.selectedCommitID != nil && store.selectedCommit != nil },
-                set: { if !$0 { store.selectedCommitID = nil } })
+        Binding(get: { store.showCommitInspector && store.selectedCommit != nil },
+                set: { store.showCommitInspector = $0 })
     }
 
     private func accent(for id: String) -> Color {
@@ -352,6 +387,7 @@ struct CommitGraphView: View {
         if isSearching { store.searchText = "" }
         internalSelection = sha
         store.selectedCommitID = sha
+        store.showCommitInspector = true
         scrollRequest = ScrollRequest(id: sha)
     }
 
@@ -387,8 +423,9 @@ struct CommitGraphView: View {
     @ViewBuilder
     private func contextMenu(for commit: Commit) -> some View {
         let sha = commit.id
-        Button("Checkout (Detached)", systemImage: "arrow.uturn.right") {
-            run("Checking out…", success: "Checked out \(commit.shortID)") { try await $0.checkout(sha) }
+        Button("Checkout (Detached)…", systemImage: "arrow.uturn.right") {
+            detachTarget = commit
+            showDetachConfirm = true
         }
         Divider()
         Button("Create Branch Here…", systemImage: "arrow.triangle.branch") { prompt(.branch, sha) }
@@ -401,6 +438,9 @@ struct CommitGraphView: View {
             run("Reverting…", success: "Reverted \(commit.shortID)") { try await $0.revert(sha) }
         }
         Menu("Reset Current Branch to Here", systemImage: "arrow.counterclockwise") {
+            Button("Soft (Keep Changes Staged)") {
+                run("Resetting…", success: "Reset to \(commit.shortID)") { try await $0.reset(to: sha, mode: "--soft") }
+            }
             Button("Mixed (Keep Changes)") {
                 run("Resetting…", success: "Reset to \(commit.shortID)") { try await $0.reset(to: sha, mode: "--mixed") }
             }
@@ -409,8 +449,14 @@ struct CommitGraphView: View {
                 showHardReset = true
             }
         }
+        if commit.id == store.headSHA {
+            Button("Undo Last Commit", systemImage: "arrow.uturn.backward.circle") {
+                Task { await store.undoLastCommit() }
+            }
+        }
         Divider()
         Button("Copy SHA", systemImage: "doc.on.doc") { copy(sha) }
+        Button("Copy Short SHA", systemImage: "number") { copy(String(sha.prefix(7))) }
         Button("Copy Message", systemImage: "text.quote") { copy(commit.fullMessage) }
     }
 

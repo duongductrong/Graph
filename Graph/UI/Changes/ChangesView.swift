@@ -9,6 +9,15 @@ struct ChangesView: View {
     @State private var selection: Set<String> = []
     @State private var activeID: String?
     @State private var pendingDiscard: [FileChange] = []
+    @State private var pendingHunkDiscard: PendingHunkDiscard?
+    /// Bumped after every hunk action so the diff reloads even if the file's +/- counts did not change.
+    @State private var diffRefresh = 0
+
+    private struct PendingHunkDiscard: Identifiable {
+        let id = UUID()
+        let path: String
+        let hunk: RawHunk
+    }
 
     private var allChanges: [FileChange] { store.status.staged + store.status.unstaged }
     private var byID: [String: FileChange] {
@@ -17,8 +26,35 @@ struct ChangesView: View {
     private var activeChange: FileChange? { activeID.flatMap { byID[$0] } }
 
     var body: some View {
+        VStack(spacing: 0) {
+            if let op = store.status.operation {
+                OperationBanner(store: store, operation: op)
+            }
+            mainContent
+        }
+        .alert("Discard hunk?", isPresented: Binding(get: { pendingHunkDiscard != nil }, set: { if !$0 { pendingHunkDiscard = nil } })) {
+            Button("Discard Hunk", role: .destructive) {
+                if let p = pendingHunkDiscard {
+                    pendingHunkDiscard = nil
+                    Task {
+                        await store.perform("Discarding hunk…", success: "Hunk discarded") {
+                            try await $0.applyHunk(.discard, path: p.path, hunk: p.hunk)
+                        }
+                        diffRefresh += 1
+                    }
+                }
+            }
+            Button("Cancel", role: .cancel) { pendingHunkDiscard = nil }
+        } message: {
+            if let p = pendingHunkDiscard {
+                Text("\(p.hunk.additions) added and \(p.hunk.deletions) removed line\(p.hunk.additions + p.hunk.deletions == 1 ? "" : "s") in “\((p.path as NSString).lastPathComponent)” will be reverted. This cannot be undone.")
+            }
+        }
+    }
+
+    private var mainContent: some View {
         Group {
-            if store.status.staged.isEmpty && store.status.unstaged.isEmpty && !store.status.mergeInProgress {
+            if store.status.staged.isEmpty && store.status.unstaged.isEmpty && store.status.operation == nil {
                 ContentUnavailableView {
                     Label("Working Tree Clean", systemImage: "checkmark.seal")
                         .symbolRenderingMode(.hierarchical)
@@ -67,8 +103,8 @@ struct ChangesView: View {
                             ChangeRow(change: c) { toggle(c) }
                         }
                     } header: {
-                        sectionHeader("Staged", count: store.status.staged.count, action: "Unstage All", icon: "minus.circle") {
-                            Task { await store.perform("Unstaging…") { try await $0.unstageAll() } }
+                        sectionHeader("Staged", count: store.status.staged.count, action: "Unstage All", help: "Unstage All (⇧⌘U)", icon: "minus.circle") {
+                            Task { await store.unstageAllChanges() }
                         }
                     }
                 }
@@ -78,8 +114,8 @@ struct ChangesView: View {
                             ChangeRow(change: c) { toggle(c) }
                         }
                     } header: {
-                        sectionHeader("Unstaged", count: store.status.unstaged.count, action: "Stage All", icon: "plus.circle") {
-                            Task { await store.perform("Staging…") { try await $0.stageAll() } }
+                        sectionHeader("Unstaged", count: store.status.unstaged.count, action: "Stage All", help: "Stage All (⇧⌘A)", icon: "plus.circle") {
+                            Task { await store.stageAllChanges() }
                         }
                     }
                 }
@@ -88,6 +124,27 @@ struct ChangesView: View {
             .scrollContentBackground(.hidden)
             .frame(maxHeight: .infinity)
             .alternatingRowBackgrounds(.disabled)
+            .onKeyPress(.space) {
+                let items = selection.compactMap { byID[$0] }
+                guard !items.isEmpty else { return .ignored }
+                let unstaged = items.filter { !$0.staged }
+                let staged = items.filter { $0.staged }
+                if !unstaged.isEmpty {
+                    let paths = unstaged.map(\.path)
+                    Task { await store.perform("Staging…") { try await $0.stage(paths) } }
+                } else if !staged.isEmpty {
+                    let paths = staged.map(\.path)
+                    Task { await store.perform("Unstaging…") { try await $0.unstage(paths) } }
+                }
+                return .handled
+            }
+            .onKeyPress(keys: [.delete], phases: .down) { press in
+                guard press.modifiers == .command else { return .ignored }
+                let unstaged = selection.compactMap { byID[$0] }.filter { !$0.staged }
+                guard !unstaged.isEmpty else { return .ignored }
+                pendingDiscard = unstaged
+                return .handled
+            }
             .contextMenu(forSelectionType: String.self) { ids in
                 contextMenu(for: ids.compactMap { byID[$0] })
             } primaryAction: { ids in
@@ -99,7 +156,7 @@ struct ChangesView: View {
         }
     }
 
-    private func sectionHeader(_ title: String, count: Int, action: String, icon: String, perform: @escaping () -> Void) -> some View {
+    private func sectionHeader(_ title: String, count: Int, action: String, help: String, icon: String, perform: @escaping () -> Void) -> some View {
         HStack(spacing: 6) {
             Text(title).font(.subheadline.weight(.semibold))
             Text("\(count)").font(.caption.weight(.medium)).monospacedDigit()
@@ -112,6 +169,7 @@ struct ChangesView: View {
             }
             .buttonStyle(.borderless)
             .foregroundStyle(GraphPalette.accent)
+            .help(help)
         }
         .textCase(nil)
         .padding(.vertical, 2)
@@ -176,8 +234,11 @@ struct ChangesView: View {
                 }
                 .padding(.horizontal, 12).padding(.vertical, 8)
                 Divider()
-                DiffContentView(repo: store.repo, source: source(for: c))
-                    .id("\(c.id)|\(c.additions)|\(c.deletions)")
+                // Keyed by file only: staging a hunk reloads the diff in place instead of resetting the scroll position.
+                DiffContentView(repo: store.repo, source: source(for: c),
+                                refreshToken: "\(c.id)|\(c.additions)|\(c.deletions)|\(diffRefresh)",
+                                hunkActions: handleHunk)
+                    .id(c.id)
             }
         } else {
             ContentUnavailableView("Select a File", systemImage: "doc.text.magnifyingglass",
@@ -189,6 +250,31 @@ struct ChangesView: View {
 
     private func source(for c: FileChange) -> DiffSource {
         c.staged ? .staged(path: c.path) : .workingTree(path: c.path)
+    }
+
+    private func handleHunk(_ action: HunkAction, _ entry: HunkEntry, _ path: String) {
+        guard let hunk = entry.hunk else {
+            // Untracked file: nothing to split, stage it whole.
+            Task {
+                await store.perform("Staging…", success: "File staged") { try await $0.stage([path]) }
+                diffRefresh += 1
+            }
+            return
+        }
+        switch action {
+        case .discard:
+            pendingHunkDiscard = PendingHunkDiscard(path: path, hunk: hunk)
+        case .stage:
+            Task {
+                await store.perform("Staging hunk…", success: "Hunk staged") { try await $0.applyHunk(.stage, path: path, hunk: hunk) }
+                diffRefresh += 1
+            }
+        case .unstage:
+            Task {
+                await store.perform("Unstaging hunk…", success: "Hunk unstaged") { try await $0.applyHunk(.unstage, path: path, hunk: hunk) }
+                diffRefresh += 1
+            }
+        }
     }
 
     private func toggle(_ c: FileChange) {
@@ -269,7 +355,13 @@ private struct CommitComposer: View {
     @State private var amend = false
     @State private var prefilled: String?
     @State private var committing = false
+    @State private var generationTask: Task<Void, Never>?
+    @State private var generationNote: String?
+    @State private var previousMessage: (summary: String, details: String)?
     @FocusState private var summaryFocused: Bool
+
+    private var isGenerating: Bool { generationTask != nil }
+    private var hasChanges: Bool { !store.status.staged.isEmpty || !store.status.unstaged.isEmpty }
 
     private var canCommit: Bool {
         let hasMessage = !summary.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
@@ -284,10 +376,8 @@ private struct CommitComposer: View {
                     .textFieldStyle(.plain)
                     .font(.system(size: 13, weight: .medium))
                     .focused($summaryFocused)
-                Text("\(summary.count)")
-                    .font(.system(size: 10, design: .monospaced))
-                    .foregroundStyle(summary.count > 72 ? Color.orange : Color.secondary.opacity(0.6))
-                    .help(summary.count > 72 ? "Summary is longer than 72 characters" : "Summary length")
+                subjectCounter
+                generateButton
             }
             Divider()
             ZStack(alignment: .topLeading) {
@@ -300,8 +390,12 @@ private struct CommitComposer: View {
                     Text("Description").font(.system(size: 12)).foregroundStyle(.tertiary).allowsHitTesting(false)
                 }
             }
-            HStack {
+            if generationNote != nil || previousMessage != nil {
+                generationFootnote
+            }
+            HStack(spacing: 6) {
                 Toggle("Amend", isOn: $amend).toggleStyle(.checkbox).controlSize(.small)
+                    .help("Amend the previous commit (⌥⌘A)")
                 Spacer()
                 Button {
                     commit()
@@ -312,16 +406,160 @@ private struct CommitComposer: View {
                 .glassButtonStyle(prominent: true)
                 .keyboardShortcut(.return, modifiers: .command)
                 .disabled(!canCommit)
+                .help("Commit staged changes (⌘↩)")
+                commitMenu
             }
+        }
+        .background {
+            // ⇧⌘↩ commits and pushes (menu items alone are not reliable key equivalents).
+            Button("") { commit(push: true) }
+                .keyboardShortcut(.return, modifiers: [.command, .shift])
+                .disabled(!canCommit)
+                .opacity(0).frame(width: 0, height: 0).accessibilityHidden(true)
         }
         .padding(12)
         .glassCard(cornerRadius: 14)
-        .onAppear { prefillMerge() }
+        .onAppear { prefillMerge(); consumeRestoredMessage() }
+        .onChange(of: store.restoredCommitMessage) { _, _ in consumeRestoredMessage() }
+        .onChange(of: store.focusCommitSummaryToken) { _, _ in summaryFocused = true }
+        .onChange(of: store.toggleAmendToken) { _, _ in amend.toggle() }
         .onChange(of: store.status.mergeInProgress) { _, _ in prefillMerge() }
         .onChange(of: amend) { _, on in
             if on { Task { await prefillAmend() } }
             else if let p = prefilled, combined == p { summary = ""; details = ""; prefilled = nil }
         }
+        .onDisappear { generationTask?.cancel() }
+    }
+
+    // MARK: Subject length / commit menu
+
+    private enum SubjectLength { case ok, warn, error }
+    private var subjectLength: SubjectLength {
+        summary.count > 72 ? .error : (summary.count > 50 ? .warn : .ok)
+    }
+
+    private var subjectCounter: some View {
+        let color: Color = switch subjectLength {
+        case .ok: Color.secondary.opacity(0.6)
+        case .warn: .orange
+        case .error: .red
+        }
+        return Text("\(summary.count)")
+            .font(.system(size: 10, weight: subjectLength == .ok ? .regular : .semibold, design: .monospaced))
+            .foregroundStyle(color)
+            .padding(.horizontal, subjectLength == .ok ? 0 : 5).padding(.vertical, 1)
+            .background(subjectLength == .ok ? Color.clear : color.opacity(0.14), in: Capsule())
+            .help(subjectHelp)
+    }
+
+    private var subjectHelp: String {
+        switch subjectLength {
+        case .ok: "Summary length (aim for 50 or fewer)"
+        case .warn: "\(summary.count) characters: summaries over 50 are often truncated in git logs"
+        case .error: "\(summary.count) characters: over 72, this will wrap or truncate almost everywhere"
+        }
+    }
+
+    private var commitMenu: some View {
+        Menu {
+            Button("Commit & Push") { commit(push: true) }
+                .disabled(!canCommit)
+            Divider()
+            Button("Undo Last Commit") { Task { await store.undoLastCommit() } }
+                .disabled(store.headSHA == nil)
+        } label: {
+            Image(systemName: "chevron.down")
+        }
+        .menuStyle(.button)
+        .menuIndicator(.hidden)
+        .glassButtonStyle()
+        .fixedSize()
+        .help("More commit actions: Commit & Push (⇧⌘↩), Undo Last Commit (⌥⌘Z)")
+    }
+
+    /// Puts the message of an undone commit back into the composer (keeping any text it replaces restorable).
+    private func consumeRestoredMessage() {
+        guard let message = store.restoredCommitMessage else { return }
+        store.restoredCommitMessage = nil
+        let hadText = !(summary + details).trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        if hadText, combined != prefilled { previousMessage = (summary, details) }
+        setMessage(message)
+        generationNote = nil
+        amend = false
+        summaryFocused = true
+    }
+
+    // MARK: AI generation
+
+    private var generateButton: some View {
+        Button(action: toggleGeneration) {
+            ZStack {
+                if isGenerating {
+                    ProgressView().controlSize(.small).scaleEffect(0.65)
+                } else {
+                    Image(systemName: "sparkles").foregroundStyle(hasChanges ? GraphPalette.accent : Color.secondary)
+                }
+            }
+            .frame(width: 18, height: 18)
+        }
+        .buttonStyle(.borderless)
+        .keyboardShortcut("g", modifiers: [.command, .shift])
+        .disabled(!isGenerating && !hasChanges)
+        .help(generateHelp)
+    }
+
+    private var generateHelp: String {
+        if isGenerating { return "Generating commit message… click to cancel (⌘⇧G)" }
+        if !hasChanges { return "No changes to describe. Edit or stage some files first." }
+        let source = store.status.staged.isEmpty ? "Nothing is staged, so unstaged changes will be used" : "Uses your staged changes"
+        return "Generate commit message with \(AISettings.load().provider.displayName) (⌘⇧G). \(source)."
+    }
+
+    private var generationFootnote: some View {
+        HStack(spacing: 6) {
+            Image(systemName: "sparkles").font(.caption2).foregroundStyle(.tertiary)
+            if let note = generationNote {
+                Text(note).font(.caption).foregroundStyle(.secondary).lineLimit(2)
+            }
+            Spacer(minLength: 4)
+            if previousMessage != nil {
+                Button("Restore previous", action: restorePreviousMessage)
+                    .buttonStyle(.borderless).font(.caption)
+                    .foregroundStyle(GraphPalette.accent)
+                    .help("Put back the message you had before generating")
+            }
+        }
+    }
+
+    private func toggleGeneration() {
+        if let task = generationTask { task.cancel(); return }
+        let repo = store.repo
+        let before = (summary: summary, details: details)
+        generationTask = Task {
+            defer { generationTask = nil }
+            do {
+                let result = try await CommitMessageGenerator().generate(repo: repo)
+                try Task.checkCancellation()
+                let hadText = !(before.summary + before.details).trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                previousMessage = hadText ? before : nil
+                let lines = result.text.components(separatedBy: "\n")
+                summary = lines.first ?? ""
+                details = lines.dropFirst().joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
+                generationNote = result.note
+            } catch is CancellationError {
+                // User cancelled; leave the message untouched.
+            } catch {
+                store.show(error)
+            }
+        }
+    }
+
+    private func restorePreviousMessage() {
+        guard let previous = previousMessage else { return }
+        summary = previous.summary
+        details = previous.details
+        previousMessage = nil
+        generationNote = nil
     }
 
     private var combined: String { details.isEmpty ? summary : summary + "\n\n" + details }
@@ -353,7 +591,8 @@ private struct CommitComposer: View {
         }
     }
 
-    private func commit() {
+    private func commit(push: Bool = false) {
+        guard canCommit else { return }
         let message = combined.trimmingCharacters(in: .whitespacesAndNewlines)
         let isAmend = amend
         committing = true
@@ -364,7 +603,69 @@ private struct CommitComposer: View {
             committing = false
             if store.toast?.kind != .error {
                 summary = ""; details = ""; amend = false; prefilled = nil
+                previousMessage = nil; generationNote = nil
+                if push { await store.push() }
             }
+        }
+    }
+}
+
+// MARK: - Operation in progress
+
+/// Banner shown while a merge / rebase / cherry-pick / revert is paused.
+private struct OperationBanner: View {
+    @Bindable var store: RepositoryStore
+    let operation: RepoOperation
+    @State private var confirmAbort = false
+
+    private var conflictCount: Int { store.status.conflicted.count }
+
+    var body: some View {
+        HStack(spacing: 10) {
+            Image(systemName: conflictCount > 0 ? "exclamationmark.triangle.fill" : "arrow.triangle.merge")
+                .foregroundStyle(GraphPalette.conflict)
+            VStack(alignment: .leading, spacing: 1) {
+                Text(operation.inProgressTitle).font(.subheadline.weight(.semibold))
+                Text(detail).font(.caption).foregroundStyle(.secondary).lineLimit(2)
+            }
+            Spacer(minLength: 8)
+            if conflictCount > 0 {
+                Button("Resolve Conflicts") { store.sidebarSelection = .conflicts }
+                    .glassButtonStyle()
+            }
+            if operation.canSkip {
+                Button("Skip") { Task { await store.advanceOperation(.skip) } }
+                    .glassButtonStyle()
+                    .help("Drop the current step and move on")
+            }
+            Button("Abort…", role: .destructive) { confirmAbort = true }
+                .glassButtonStyle()
+            Button("Continue") { Task { await store.advanceOperation(.continue) } }
+                .glassButtonStyle(prominent: true)
+                .disabled(conflictCount > 0)
+                .help(conflictCount > 0 ? "Resolve all conflicts first" : "Continue the \(operation.command)")
+        }
+        .controlSize(.small)
+        .padding(.horizontal, 12).padding(.vertical, 8)
+        .glassCard(cornerRadius: 12, tint: GraphPalette.conflict)
+        .padding(.horizontal, 10).padding(.top, 8).padding(.bottom, 2)
+        .confirmationDialog("Abort \(operation.command)?", isPresented: $confirmAbort, titleVisibility: .visible) {
+            Button("Abort \(operation.title)", role: .destructive) { Task { await store.advanceOperation(.abort) } }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("Everything done so far is thrown away and the repository returns to how it was before the \(operation.command) started.")
+        }
+    }
+
+    private var detail: String {
+        if conflictCount > 0 {
+            return "\(conflictCount) file\(conflictCount == 1 ? " has" : "s have") conflicts. Resolve them, then continue."
+        }
+        switch operation {
+        case .merge: return "All conflicts are resolved. Continue to create the merge commit."
+        case .rebase: return "No conflicts. Continue to apply the remaining commits."
+        case .cherryPick: return "No conflicts. Continue to commit the picked changes."
+        case .revert: return "No conflicts. Continue to commit the revert."
         }
     }
 }

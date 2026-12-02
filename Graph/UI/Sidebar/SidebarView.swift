@@ -16,6 +16,11 @@ struct SidebarView: View {
     @State private var stashAction: StashAction?
     @State private var createFrom: GitRef?
     @State private var newBranchName = ""
+    @State private var renaming: GitRef?
+    @State private var renameInput = ""
+    @State private var remoteBranchToDelete: GitRef?
+    @State private var tagToDelete: GitRef?
+    @FocusState private var filterFocused: Bool
 
     struct StashAction: Identifiable {
         enum Kind { case drop }
@@ -57,6 +62,8 @@ struct SidebarView: View {
             Section("Branches", isExpanded: $branchesExpanded) {
                 ForEach(locals) { ref in
                     BranchRow(ref: ref)
+                        .contentShape(Rectangle())
+                        .onTapGesture(count: 2) { if !ref.isCurrent { Task { await store.checkout(.local(ref.name)) } } }
                         .tag(SidebarItem.branch(ref))
                         .contextMenu { branchMenu(ref) }
                 }
@@ -69,6 +76,8 @@ struct SidebarView: View {
                         ForEach(group.refs) { ref in
                             Label(String(ref.name.dropFirst(group.name.count + 1)), systemImage: "arrow.triangle.branch")
                                 .lineLimit(1)
+                                .contentShape(Rectangle())
+                                .onTapGesture(count: 2) { Task { await store.checkoutRemoteBranch(ref) } }
                                 .tag(SidebarItem.branch(ref))
                                 .contextMenu { remoteMenu(ref) }
                         }
@@ -83,9 +92,7 @@ struct SidebarView: View {
                 ForEach(tags) { ref in
                     Label(ref.name, systemImage: "tag").lineLimit(1)
                         .tag(SidebarItem.tag(ref))
-                        .contextMenu {
-                            Button("Copy Name") { copy(ref.name) }
-                        }
+                        .contextMenu { tagMenu(ref) }
                 }
                 if tags.isEmpty { emptyHint("No tags") }
             }
@@ -108,6 +115,7 @@ struct SidebarView: View {
         }
         .listStyle(.sidebar)
         .safeAreaInset(edge: .bottom, spacing: 0) { filterField }
+        .onChange(of: store.focusSidebarFilterToken) { _, _ in filterFocused = true }
         .confirmationDialog("Delete branch “\(branchToDelete?.name ?? "")”?",
                             isPresented: Binding(get: { branchToDelete != nil }, set: { if !$0 { branchToDelete = nil } }),
                             titleVisibility: .visible) {
@@ -142,6 +150,55 @@ struct SidebarView: View {
         } message: {
             Text("This cannot be undone.")
         }
+        .confirmationDialog("Delete “\(remoteBranchToDelete?.name ?? "")” from the remote?",
+                            isPresented: Binding(get: { remoteBranchToDelete != nil }, set: { if !$0 { remoteBranchToDelete = nil } }),
+                            titleVisibility: .visible) {
+            Button("Delete Remote Branch", role: .destructive) {
+                if let b = remoteBranchToDelete {
+                    let name = b.name
+                    run("Deleting remote branch…", success: "Deleted \(name)") { try await $0.deleteRemoteBranch(name) }
+                }
+                remoteBranchToDelete = nil
+            }
+            Button("Cancel", role: .cancel) { remoteBranchToDelete = nil }
+        } message: {
+            Text("The branch is removed from the server for everyone. Local branches are not affected.")
+        }
+        .confirmationDialog("Delete tag “\(tagToDelete?.name ?? "")”?",
+                            isPresented: Binding(get: { tagToDelete != nil }, set: { if !$0 { tagToDelete = nil } }),
+                            titleVisibility: .visible) {
+            Button("Delete Local Tag", role: .destructive) {
+                if let t = tagToDelete {
+                    let name = t.name
+                    run("Deleting tag…", success: "Deleted tag \(name)") { try await $0.deleteTag(name, alsoRemote: false) }
+                }
+                tagToDelete = nil
+            }
+            Button("Delete Local & Remote", role: .destructive) {
+                if let t = tagToDelete {
+                    let name = t.name
+                    run("Deleting tag…", success: "Deleted tag \(name) locally and on the remote") { try await $0.deleteTag(name, alsoRemote: true) }
+                }
+                tagToDelete = nil
+            }
+            Button("Cancel", role: .cancel) { tagToDelete = nil }
+        } message: {
+            Text("Deleting from the remote affects everyone who fetches it.")
+        }
+        .alert("Rename Branch", isPresented: Binding(get: { renaming != nil }, set: { if !$0 { renaming = nil } })) {
+            TextField("New name", text: $renameInput)
+            Button("Rename") {
+                let old = renaming?.name
+                let new = renameInput.trimmingCharacters(in: .whitespaces).replacingOccurrences(of: " ", with: "-")
+                if let old, !new.isEmpty, new != old {
+                    run("Renaming branch…", success: "Renamed \(old) to \(new)") { try await $0.renameBranch(old, to: new) }
+                }
+                renaming = nil
+            }
+            Button("Cancel", role: .cancel) { renaming = nil }
+        } message: {
+            Text("Renames the local branch “\(renaming?.name ?? "")”. Its remote branch is not renamed.")
+        }
         .alert("Create Branch", isPresented: Binding(get: { createFrom != nil }, set: { if !$0 { createFrom = nil } })) {
             TextField("Branch name", text: $newBranchName)
             Button("Create & Checkout") {
@@ -166,6 +223,12 @@ struct SidebarView: View {
             TextField("Filter branches & tags", text: $filter)
                 .textFieldStyle(.plain)
                 .font(.callout)
+                .focused($filterFocused)
+                .onKeyPress(.escape) {
+                    if !filter.isEmpty { filter = "" }
+                    else { filterFocused = false }
+                    return .handled
+                }
             if !filter.isEmpty {
                 Button { filter = "" } label: { Image(systemName: "xmark.circle.fill").foregroundStyle(.secondary) }
                     .buttonStyle(.plain)
@@ -174,6 +237,7 @@ struct SidebarView: View {
         .padding(.horizontal, 10).padding(.vertical, 6)
         .glassCapsule()
         .padding(.horizontal, 10).padding(.vertical, 8)
+        .help("Filter branches & tags (⌥⌘F)")
     }
 
     private func emptyHint(_ text: String) -> some View {
@@ -188,11 +252,15 @@ struct SidebarView: View {
     @ViewBuilder
     private func branchMenu(_ ref: GitRef) -> some View {
         let name = ref.name
-        Button("Checkout") { run("Checking out…", success: "Checked out \(name)") { try await $0.checkout(name) } }
+        Button("Checkout") { Task { await store.checkout(.local(name)) } }
             .disabled(ref.isCurrent)
         Button("Merge into Current") { run("Merging…", success: "Merged \(name)") { try await $0.merge(name) } }
             .disabled(ref.isCurrent)
+        Button("Rebase Current onto This") { run("Rebasing…", success: "Rebased onto \(name)") { try await $0.rebase(onto: name) } }
+            .disabled(ref.isCurrent)
+        Divider()
         Button("Create Branch from…") { newBranchName = ""; createFrom = ref }
+        Button("Rename…") { renameInput = name; renaming = ref }
         Divider()
         Button("Push (Set Upstream)") { run("Pushing…", success: "Pushed \(name)") { try await $0.push(setUpstream: name) } }
         Divider()
@@ -204,13 +272,25 @@ struct SidebarView: View {
     @ViewBuilder
     private func remoteMenu(_ ref: GitRef) -> some View {
         let name = ref.name
-        Button("Checkout as Local Tracking Branch") {
-            run("Checking out…", success: "Checked out \(name)") { try await $0.checkoutRemote(name) }
-        }
+        Button("Checkout as Local Tracking Branch") { Task { await store.checkoutRemoteBranch(ref) } }
         Button("Merge into Current") { run("Merging…", success: "Merged \(name)") { try await $0.merge(name) } }
+        Button("Rebase Current onto This") { run("Rebasing…", success: "Rebased onto \(name)") { try await $0.rebase(onto: name) } }
         Button("Create Branch from…") { newBranchName = ""; createFrom = ref }
         Divider()
         Button("Copy Name") { copy(name) }
+        Divider()
+        Button("Delete Remote Branch…", role: .destructive) { remoteBranchToDelete = ref }
+    }
+
+    @ViewBuilder
+    private func tagMenu(_ ref: GitRef) -> some View {
+        let name = ref.name
+        Button("Push Tag") { run("Pushing tag…", success: "Pushed tag \(name)") { try await $0.pushTag(name) } }
+        Button("Create Branch from…") { newBranchName = ""; createFrom = ref }
+        Divider()
+        Button("Copy Name") { copy(name) }
+        Divider()
+        Button("Delete Tag…", role: .destructive) { tagToDelete = ref }
     }
 
     private func run(_ label: String, success: String, _ op: @escaping @Sendable (GitRepository) async throws -> Void) {

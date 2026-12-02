@@ -6,6 +6,7 @@ struct DiffWindow: View {
     @State private var model: DiffViewModel
     @State private var showHistory = true
     @State private var showInfo = false
+    @State private var focusFilterToken = 0
 
     init(request: DiffWindowRequest) {
         self.request = request
@@ -28,26 +29,33 @@ struct DiffWindow: View {
                     }
                     .pickerStyle(.segmented)
                     .labelStyle(.iconOnly)
-                    .help("Layout: Side by Side, Blocks or Unified")
+                    .help("Layout: Side by Side (⌘1), Blocks (⌘2), Unified (⌘3)")
                 }
                 ToolbarItemGroup(placement: .primaryAction) {
                     Button { showInfo.toggle() } label: {
                         Label("Info", systemImage: "info.circle")
                     }
-                    .help("Comparison Info")
+                    .help("Comparison Info (⌘I)")
                     .popover(isPresented: $showInfo, arrowEdge: .bottom) {
                         DiffInfoPopover(model: model)
                     }
                     Toggle(isOn: $showHistory) {
                         Label("History", systemImage: "sidebar.right")
                     }
-                    .help("Show File History")
+                    .help("Show File History (⇧⌘B)")
                 }
             }
             .inspector(isPresented: $showHistory) {
-                FileHistoryPanel(model: model)
+                FileHistoryPanel(model: model, focusFilterToken: focusFilterToken)
                     .inspectorColumnWidth(min: 260, ideal: 300, max: 440)
             }
+            .focusedSceneValue(\.diffWindowActions, DiffWindowCommandActions(
+                currentMode: model.mode,
+                setMode: { model.mode = $0 },
+                toggleHistory: { showHistory.toggle() },
+                toggleInfo: { showInfo.toggle() },
+                focusFilter: { showHistory = true; focusFilterToken += 1 }
+            ))
             .onChange(of: request) { _, r in
                 model.setSource(r.source, repo: GitRepository(url: URL(fileURLWithPath: r.repoPath)))
             }

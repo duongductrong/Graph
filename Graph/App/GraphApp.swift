@@ -21,7 +21,11 @@ struct GraphApp: App {
         }
         .defaultSize(width: 1440, height: 900)
         .windowToolbarStyle(.unified)
-        .commands { GraphCommands() }
+        .commands {
+            GraphCommands()
+            RepositoryCommands()
+            ViewCommands()
+        }
 
         WindowGroup("Diff", id: "diff", for: DiffWindowRequest.self) { $request in
             if let request {
@@ -30,6 +34,8 @@ struct GraphApp: App {
         }
         .defaultSize(width: 1400, height: 860)
         .windowToolbarStyle(.unified(showsTitle: true))
+
+        Settings { SettingsView() }
     }
 }
 
@@ -37,7 +43,7 @@ struct GraphCommands: Commands {
     @Environment(\.openWindow) private var openWindow
 
     var body: some Commands {
-        CommandGroup(after: .newItem) {
+        CommandGroup(replacing: .newItem) {
             Button("Open Repository…") {
                 if let url = AppState.shared.chooseFolder() {
                     openWindow(id: "repo", value: url.path)
@@ -47,5 +53,7 @@ struct GraphCommands: Commands {
             Button("Welcome Window") { openWindow(id: "welcome") }
                 .keyboardShortcut("1", modifiers: [.command, .shift])
         }
+        // No printing; frees ⇧⌘P (Page Setup) for Push.
+        CommandGroup(replacing: .printItem) {}
     }
 }

@@ -1,0 +1,6 @@
+{
+  // Tasks for this project. Runner picks this file up automatically.
+  "tasks": [
+    { "label": "Build & Run", "command": "\"$RUNNER_HELPERS/xcode\" run -project Graph.xcodeproj -scheme Graph --platform macos --product Graph.app --xcodegen", "shortcut": "shift+cmd+b", "kind": "run", "default": true }
+  ]
+}

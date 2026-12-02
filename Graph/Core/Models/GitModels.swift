@@ -78,6 +78,32 @@ struct FileChange: Identifiable, Hashable, Sendable {
     var directory: String { (path as NSString).deletingLastPathComponent }
 }
 
+/// A multi-step git operation that is paused (usually on conflicts) and can be continued or aborted.
+enum RepoOperation: String, Sendable, Equatable, CaseIterable {
+    case merge, rebase, cherryPick, revert
+
+    var title: String {
+        switch self {
+        case .merge: "Merge"
+        case .rebase: "Rebase"
+        case .cherryPick: "Cherry-pick"
+        case .revert: "Revert"
+        }
+    }
+    var inProgressTitle: String { "\(title) in progress" }
+    /// Everything except a merge can skip the current step.
+    var canSkip: Bool { self != .merge }
+    /// The git sub-command name.
+    var command: String {
+        switch self {
+        case .merge: "merge"
+        case .rebase: "rebase"
+        case .cherryPick: "cherry-pick"
+        case .revert: "revert"
+        }
+    }
+}
+
 struct WorkingTreeStatus: Sendable, Equatable {
     var branch: String? = nil
     var upstream: String? = nil
@@ -88,6 +114,8 @@ struct WorkingTreeStatus: Sendable, Equatable {
     var conflicted: [FileChange] = []
     var mergeInProgress = false
     var rebaseInProgress = false
+    /// Which operation is paused, if any (`mergeInProgress` / `rebaseInProgress` mirror it).
+    var operation: RepoOperation? = nil
 
     var isClean: Bool { staged.isEmpty && unstaged.isEmpty && conflicted.isEmpty }
 }

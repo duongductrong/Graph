@@ -3,10 +3,12 @@ import SwiftUI
 /// "History of <file>" panel: pick which revision is shown in pane A / B.
 struct FileHistoryPanel: View {
     let model: DiffViewModel
+    var focusFilterToken: Int = 0
     @State private var commits: [Commit] = []
     @State private var loading = false
     @State private var error: String?
     @State private var filter = ""
+    @FocusState private var filterFocused: Bool
 
     private var path: String { model.sideB.path }
 
@@ -61,6 +63,12 @@ struct FileHistoryPanel: View {
                 Image(systemName: "line.3.horizontal.decrease.circle").foregroundStyle(.secondary)
                 TextField("Filter Commits", text: $filter)
                     .textFieldStyle(.plain)
+                    .focused($filterFocused)
+                    .onKeyPress(.escape) {
+                        if !filter.isEmpty { filter = "" }
+                        else { filterFocused = false }
+                        return .handled
+                    }
                 if !filter.isEmpty {
                     Button { filter = "" } label: { Image(systemName: "xmark.circle.fill") }
                         .buttonStyle(.plain).foregroundStyle(.secondary)
@@ -69,8 +77,10 @@ struct FileHistoryPanel: View {
             .padding(.horizontal, 10).padding(.vertical, 6)
             .glassCapsule()
             .padding(10)
+            .help("Filter Commits (⌘F)")
         }
         .task(id: path) { await load() }
+        .onChange(of: focusFilterToken) { _, _ in filterFocused = true }
     }
 
     private func load() async {

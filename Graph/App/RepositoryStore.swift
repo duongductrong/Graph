@@ -1,5 +1,6 @@
 import Foundation
 import SwiftUI
+import AppKit
 import Observation
 
 enum SidebarItem: Hashable {
@@ -18,6 +19,24 @@ struct Toast: Identifiable, Equatable {
     let message: String
 }
 
+/// Something `checkout` can switch to.
+enum CheckoutTarget: Equatable, Sendable {
+    case local(String)
+    case remote(String)       // e.g. origin/feature → new local tracking branch
+    case detached(String)     // commit SHA
+
+    var label: String {
+        switch self {
+        case .local(let n), .remote(let n): n
+        case .detached(let sha): String(sha.prefix(8))
+        }
+    }
+}
+
+extension CheckoutTarget {
+    var isDetached: Bool { if case .detached = self { true } else { false } }
+}
+
 /// Main state for one open repository window.
 @MainActor
 @Observable
@@ -32,6 +51,14 @@ final class RepositoryStore {
 
     var sidebarSelection: SidebarItem? = .history
     var selectedCommitID: String?
+    var columnVisibility: NavigationSplitViewVisibility = .all
+    var showCommitInspector = false
+    var showNewBranchPopover = false
+    var focusSearchToken = 0
+    var focusSidebarFilterToken = 0
+    var focusCommitSummaryToken = 0
+    var toggleAmendToken = 0
+    var jumpToHeadToken = 0
     var showRemoteBranches = true
     var branchFilter: String? = nil        // nil = show all
     var searchText = ""
@@ -42,6 +69,15 @@ final class RepositoryStore {
 
     /// Diff window request (opened from history / changes).
     var diffRequest: DiffSource?
+
+    /// Checkout that failed because of local changes; drives the "Stash & Checkout" dialog.
+    var pendingStashCheckout: CheckoutTarget?
+    /// Drives the "Force push with lease?" confirmation (toolbar menu, Repository menu).
+    var confirmForcePush = false
+    /// Set when "Undo Last Commit" hits a commit that is already on a remote; drives the warning dialog.
+    var confirmUndoPublishedCommit = false
+    /// Message of the commit that was just undone; the commit composer consumes it.
+    var restoredCommitMessage: String?
 
     init(repo: GitRepository) {
         self.repo = repo
@@ -56,6 +92,89 @@ final class RepositoryStore {
     var selectedCommit: Commit? {
         guard let id = selectedCommitID else { return nil }
         return commits.first { $0.id == id }
+    }
+
+    var isShowingHistory: Bool {
+        switch sidebarSelection {
+        case .history, .branch, .tag, .none: true
+        case .changes, .conflicts, .stash: false
+        }
+    }
+
+    // MARK: - Shortcut & layout coordination
+
+    func toggleLeftSidebar() {
+        withAnimation {
+            columnVisibility = columnVisibility == .detailOnly ? .all : .detailOnly
+        }
+    }
+
+    func toggleRightInspector() {
+        guard isShowingHistory else { return }
+        if showCommitInspector && selectedCommit != nil {
+            showCommitInspector = false
+        } else if selectedCommitID == nil {
+            selectedCommitID = headSHA ?? commits.first?.id
+            if selectedCommitID != nil {
+                showCommitInspector = true
+            }
+        } else {
+            showCommitInspector = true
+        }
+    }
+
+    func focusSidebarFilter() {
+        if columnVisibility == .detailOnly {
+            withAnimation { columnVisibility = .all }
+        }
+        focusSidebarFilterToken += 1
+    }
+
+    func focusHistorySearch() {
+        if !isShowingHistory {
+            sidebarSelection = .history
+        }
+        focusSearchToken += 1
+    }
+
+    func focusCommitSummary() {
+        sidebarSelection = .changes
+        focusCommitSummaryToken += 1
+    }
+
+    func jumpToHead() {
+        guard headSHA != nil else { return }
+        if !isShowingHistory {
+            sidebarSelection = .history
+        }
+        jumpToHeadToken += 1
+    }
+
+    func copySelectedCommitSHA() {
+        guard isShowingHistory, let sha = selectedCommitID else { return }
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(sha, forType: .string)
+        info("Copied \(sha.prefix(7))")
+    }
+
+    func stashChanges() async {
+        guard !status.isClean else { return }
+        await perform("Stashing…", success: "Changes stashed") { try await $0.stashPush() }
+    }
+
+    func popLatestStash() async {
+        guard !stashes.isEmpty else { return }
+        await perform("Popping stash…", success: "Stash applied") { try await $0.stashPop() }
+    }
+
+    func stageAllChanges() async {
+        guard !status.unstaged.isEmpty else { return }
+        await perform("Staging…") { try await $0.stageAll() }
+    }
+
+    func unstageAllChanges() async {
+        guard !status.staged.isEmpty else { return }
+        await perform("Unstaging…") { try await $0.unstageAll() }
     }
 
     // MARK: - Loading
@@ -111,13 +230,139 @@ final class RepositoryStore {
     func perform(_ label: String, success: String? = nil, _ op: @escaping @Sendable (GitRepository) async throws -> Void) async {
         busyOperation = label
         defer { busyOperation = nil }
+        var failed = false
         do {
             try await op(repo)
             if let success { toast = Toast(kind: .success, message: success) }
         } catch {
+            failed = true
             show(error)
         }
         await reload()
+        // A merge/rebase/cherry-pick that stops on conflicts is not a failure: point at the next step.
+        if failed, let op = status.operation, !status.conflicted.isEmpty {
+            toast = Toast(kind: .info, message: "\(op.title) stopped on conflicts. Resolve them, then continue or abort.")
+        }
+    }
+
+    // MARK: - Checkout
+
+    /// Checks out a target. If local changes block it, asks whether to stash them first.
+    func checkout(_ target: CheckoutTarget) async {
+        busyOperation = "Checking out \(target.label)…"
+        defer { busyOperation = nil }
+        do {
+            try await Self.runCheckout(target, repo: repo)
+            toast = Toast(kind: .success, message: target.isDetached ? "Detached HEAD at \(target.label)" : "Switched to \(target.label)")
+        } catch let e as GitError where e.failure == .localChangesOverwritten {
+            pendingStashCheckout = target
+        } catch {
+            show(error)
+        }
+        await reload()
+    }
+
+    /// Stashes everything (including untracked files), then checks out. The stash is kept so nothing is lost.
+    func stashAndCheckout(_ target: CheckoutTarget) async {
+        busyOperation = "Stashing and checking out \(target.label)…"
+        defer { busyOperation = nil }
+        pendingStashCheckout = nil
+        do {
+            try await repo.stashPush(message: "Auto-stash before checkout of \(target.label)", includeUntracked: true)
+            do {
+                try await Self.runCheckout(target, repo: repo)
+                toast = Toast(kind: .success, message: "Switched to \(target.label). Your changes are in the latest stash.")
+            } catch {
+                try? await repo.stashPop()      // roll back so the working tree is as the user left it
+                show(error)
+            }
+        } catch {
+            show(error)
+        }
+        await reload()
+    }
+
+    private static func runCheckout(_ target: CheckoutTarget, repo: GitRepository) async throws {
+        switch target {
+        case .local(let name): try await repo.checkout(name)
+        case .remote(let name): try await repo.checkoutRemote(name)
+        case .detached(let sha): try await repo.checkoutDetached(sha)
+        }
+    }
+
+    /// Double-click on a remote branch: reuse the local branch of the same name when there is one.
+    func checkoutRemoteBranch(_ ref: GitRef) async {
+        let local = ref.name.split(separator: "/").dropFirst().joined(separator: "/")
+        if localBranches.contains(where: { $0.name == local }) { await checkout(.local(local)) }
+        else { await checkout(.remote(ref.name)) }
+    }
+
+    // MARK: - Remote operations
+
+    var pullMode: GitRepository.PullMode {
+        get { GitRepository.PullMode(rawValue: UserDefaults.standard.string(forKey: "graph.pullMode") ?? "") ?? .merge }
+        set { UserDefaults.standard.set(newValue.rawValue, forKey: "graph.pullMode") }
+    }
+
+    func fetch() async { await perform("Fetching…", success: "Fetched all remotes") { try await $0.fetch() } }
+
+    func pull(_ mode: GitRepository.PullMode? = nil) async {
+        let mode = mode ?? pullMode
+        await perform("Pulling (\(mode.title.lowercased()))…", success: "Pulled") { try await $0.pull(mode: mode) }
+    }
+
+    func push(forceWithLease: Bool = false) async {
+        let publishing = status.upstream == nil
+        await perform(forceWithLease ? "Force pushing…" : "Pushing…",
+                      success: forceWithLease ? "Force pushed" : (publishing ? "Pushed and set upstream" : "Pushed")) {
+            try await $0.push(forceWithLease: forceWithLease)
+        }
+    }
+
+    // MARK: - Undo last commit
+
+    /// Soft-resets HEAD~1 and hands the message to the composer. Warns first when HEAD is already on a remote.
+    func undoLastCommit(confirmed: Bool = false) async {
+        guard headSHA != nil else { info("There is no commit to undo."); return }
+        if !confirmed, (try? await repo.isHeadPublished()) == true {
+            confirmUndoPublishedCommit = true
+            return
+        }
+        busyOperation = "Undoing last commit…"
+        defer { busyOperation = nil }
+        do {
+            let message = try await repo.undoLastCommit()
+            restoredCommitMessage = message
+            toast = Toast(kind: .success, message: "Last commit undone. Changes are staged and the message is back in the composer.")
+            sidebarSelection = .changes
+        } catch {
+            show(error)
+        }
+        await reload()
+    }
+
+    // MARK: - Operation in progress
+
+    enum OperationStep { case `continue`, skip, abort }
+
+    func advanceOperation(_ step: OperationStep) async {
+        guard let op = status.operation else { return }
+        let label: String, done: String
+        switch step {
+        case .continue: label = "Continuing \(op.command)…"; done = "\(op.title) continued"
+        case .skip: label = "Skipping…"; done = "Skipped"
+        case .abort: label = "Aborting \(op.command)…"; done = "\(op.title) aborted"
+        }
+        await perform(label, success: done) { repo in
+            switch step {
+            case .continue: try await repo.continueOperation(op)
+            case .skip: try await repo.skipOperation(op)
+            case .abort: try await repo.abortOperation(op)
+            }
+        }
+        if status.operation == nil, step != .abort, toast?.kind == .success {
+            toast = Toast(kind: .success, message: "\(op.title) finished")
+        }
     }
 
     func show(_ error: Error) {

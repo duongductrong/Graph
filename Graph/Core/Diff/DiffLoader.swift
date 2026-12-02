@@ -140,6 +140,24 @@ enum DiffLoader {
         }
     }
 
+    /// Pairs git's hunks for a working-copy file with the document's change blocks.
+    static func hunkEntries(source: DiffSource, repo: GitRepository, document: DiffDocument) async -> [Int: HunkEntry] {
+        guard !document.blocks.isEmpty else { return [:] }
+        let staged: Bool
+        switch source {
+        case .workingTree: staged = false
+        case .staged: staged = true
+        default: return [:]
+        }
+        guard let patch = try? await repo.hunkDiff(path: source.path, staged: staged), !patch.isBinary else { return [:] }
+        if patch.isUntracked { return [0: HunkEntry(block: 0, hunk: nil)] }
+        var entries: [Int: HunkEntry] = [:]
+        for (block, h) in HunkPatch.anchors(hunks: patch.hunks, spans: document.blockSpans()) {
+            entries[block] = HunkEntry(block: block, hunk: patch.hunks[h])
+        }
+        return entries
+    }
+
     private static func expandTabs(_ s: String) -> String {
         s.contains("\t") ? s.replacingOccurrences(of: "\t", with: "    ") : s
     }

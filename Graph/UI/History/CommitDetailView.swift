@@ -46,11 +46,11 @@ struct CommitDetailView: View {
                         .font(.system(size: 11.5)).foregroundStyle(.secondary)
                 }
                 Spacer(minLength: 0)
-                Button { store.selectedCommitID = nil } label: {
+                Button { store.showCommitInspector = false } label: {
                     Image(systemName: "xmark.circle.fill").foregroundStyle(.tertiary).font(.system(size: 15))
                 }
                 .buttonStyle(.plain)
-                .help("Close (Esc)")
+                .help("Close Inspector (⇧⌘B)")
             }
 
             Divider().opacity(0.5)
@@ -69,7 +69,7 @@ struct CommitDetailView: View {
                                 .frame(width: 16)
                         }
                         .buttonStyle(.plain)
-                        .help("Copy SHA")
+                        .help("Copy SHA (⇧⌘C)")
                     }
                 }
                 if !commit.parents.isEmpty {

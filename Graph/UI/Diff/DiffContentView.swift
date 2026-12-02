@@ -7,18 +7,29 @@ import AppKit
 struct DiffContentView: View {
     let repo: GitRepository
     let source: DiffSource
+    let refreshToken: String
     @State private var model: DiffViewModel
 
-    init(repo: GitRepository, source: DiffSource) {
+    /// - Parameters:
+    ///   - hunkActions: when set, working-copy diffs show Stage / Unstage / Discard buttons per hunk and call this
+    ///     with the action, the hunk and the file path.
+    ///   - refreshToken: changing it reloads the diff in place (scroll position is kept).
+    init(repo: GitRepository, source: DiffSource, refreshToken: String = "",
+         hunkActions: ((HunkAction, HunkEntry, String) -> Void)? = nil) {
         self.repo = repo
         self.source = source
-        _model = State(initialValue: DiffViewModel(repo: repo, source: source))
+        self.refreshToken = refreshToken
+        let m = DiffViewModel(repo: repo, source: source)
+        m.hunkEditing = hunkActions != nil
+        m.hunkHandler = hunkActions
+        _model = State(initialValue: m)
     }
 
     var body: some View {
         DiffBody(model: model, embedded: true)
             .onChange(of: source) { _, s in model.setSource(s, repo: repo) }
             .onChange(of: repo.url) { _, _ in model.setSource(source, repo: repo) }
+            .onChange(of: refreshToken) { _, _ in model.reload(keepPosition: true) }
     }
 }
 
@@ -130,39 +141,60 @@ struct DiffRowsView: View {
                 ScrollView(.vertical) {
                     LazyVStack(spacing: 0) {
                         ForEach(items) { item in
-                            itemView(item, layout: layout, mode: mode, metrics: metrics)
+                            itemView(item, layout: layout, mode: mode, metrics: metrics, totalWidth: geo.size.width)
                         }
                     }
+                    .frame(width: geo.size.width)
                     .padding(.bottom, 24)
                 }
                 .id(mode)
                 .background(HorizontalWheelReader { dx in
                     guard !model.wrapLines else { return }
-                    let codeWidth: CGFloat
-                    if mode == .sideBySide {
-                        codeWidth = (geo.size.width - metrics.connectorWidth) / 2 - metrics.gutterWidth - metrics.markerWidth
-                    } else {
-                        codeWidth = geo.size.width - 2 * metrics.gutterWidth - metrics.markerWidth - metrics.bracketWidth
-                    }
-                    let maxOffset = max(0, CGFloat(document.maxLineLength) * DiffMetrics.charWidth + 40 - codeWidth)
+                    let maxOffset = maxHorizontalOffset(viewportWidth: geo.size.width, mode: mode, metrics: metrics)
                     model.horizontalOffset = min(maxOffset, max(0, model.horizontalOffset - dx))
                 })
+                .onChange(of: geo.size.width) { _, w in
+                    let maxOffset = maxHorizontalOffset(viewportWidth: w, mode: mode, metrics: metrics)
+                    if model.horizontalOffset > maxOffset { model.horizontalOffset = maxOffset }
+                }
+                .onChange(of: mode) { _, newMode in
+                    let maxOffset = maxHorizontalOffset(viewportWidth: geo.size.width, mode: newMode, metrics: metrics)
+                    if model.horizontalOffset > maxOffset { model.horizontalOffset = maxOffset }
+                }
                 .onChange(of: model.scrollRequest) { _, _ in scroll(proxy, layout: layout) }
                 .onAppear { scroll(proxy, layout: layout, animated: false) }
             }
         }
     }
 
+    private func maxHorizontalOffset(viewportWidth: CGFloat, mode: DiffViewMode, metrics: DiffMetrics) -> CGFloat {
+        let codeWidth: CGFloat
+        if mode == .sideBySide {
+            codeWidth = (viewportWidth - metrics.connectorWidth) / 2 - metrics.gutterWidth - metrics.markerWidth
+        } else {
+            codeWidth = viewportWidth - 2 * metrics.gutterWidth - metrics.markerWidth - metrics.bracketWidth
+        }
+        return max(0, CGFloat(document.maxLineLength) * DiffMetrics.charWidth + 40 - codeWidth)
+    }
+
     @ViewBuilder
-    private func itemView(_ item: DiffDisplayItem, layout: DiffLayout, mode: DiffViewMode, metrics: DiffMetrics) -> some View {
+    private func itemView(_ item: DiffDisplayItem, layout: DiffLayout, mode: DiffViewMode, metrics: DiffMetrics, totalWidth: CGFloat) -> some View {
         switch item {
         case .row(let i):
             let row = layout.rows[i]
             let block = row.block.map { document.blocks[$0] }
-            if mode == .sideBySide {
-                SideBySideRowView(row: row, block: block, model: model, metrics: metrics)
-            } else {
-                UnifiedRowView(row: row, block: block, model: model, metrics: metrics, blocksStyle: mode == .blocks)
+            Group {
+                if mode == .sideBySide {
+                    SideBySideRowView(row: row, block: block, model: model, metrics: metrics, totalWidth: totalWidth)
+                } else {
+                    UnifiedRowView(row: row, block: block, model: model, metrics: metrics, blocksStyle: mode == .blocks, totalWidth: totalWidth)
+                }
+            }
+            .overlay(alignment: .topTrailing) {
+                if row.indexInBlock == 0, let b = row.block, let entry = model.hunkEntries[b] {
+                    HunkActionBar(model: model, entry: entry)
+                        .padding(.trailing, 16).padding(.top, 1)
+                }
             }
         case .collapsed(let c):
             CollapsedLinesRow(count: layout.collapsible[c].count) {
@@ -181,6 +213,41 @@ struct DiffRowsView: View {
         } else {
             proxy.scrollTo(DiffDisplayItem.row(start), anchor: anchor)
         }
+    }
+}
+
+/// Stage / Unstage / Discard buttons shown on the first row of a hunk.
+struct HunkActionBar: View {
+    let model: DiffViewModel
+    let entry: HunkEntry
+
+    var body: some View {
+        HStack(spacing: 2) {
+            if entry.hunk == nil {
+                button("Stage File", symbol: "plus.circle", action: .stage, help: "Stage this new file")
+            } else if model.isStagedSource {
+                button("Unstage Hunk", symbol: "minus.circle", action: .unstage, help: "Remove this hunk from the index")
+            } else {
+                button("Stage Hunk", symbol: "plus.circle", action: .stage, help: "Add this hunk to the index")
+                button("Discard Hunk", symbol: "arrow.uturn.backward", action: .discard, help: "Throw away this hunk's changes",
+                       tint: GraphPalette.deletion)
+            }
+        }
+        .padding(.horizontal, 4)
+        .frame(height: 16)
+        .glassCapsule()
+    }
+
+    private func button(_ title: String, symbol: String, action: HunkAction, help: String, tint: Color? = nil) -> some View {
+        Button { model.performHunk(action, entry) } label: {
+            Label(title, systemImage: symbol)
+                .font(.system(size: 10.5, weight: .medium))
+                .padding(.horizontal, 4)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .foregroundStyle(tint ?? GraphPalette.accent)
+        .help(help)
     }
 }
 
@@ -242,15 +309,18 @@ private struct CodeLine: View {
         if wrap {
             text.font(DiffMetrics.codeFont)
                 .fixedSize(horizontal: false, vertical: true)
-                .frame(maxWidth: .infinity, alignment: .leading)
+                .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
                 .padding(.vertical, 1)
                 .padding(.trailing, 6)
         } else {
-            text.font(DiffMetrics.codeFont)
-                .lineLimit(1)
-                .fixedSize(horizontal: true, vertical: false)
-                .offset(x: -offset)
-                .frame(maxWidth: .infinity, alignment: .leading)
+            Color.clear
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .overlay(alignment: .leading) {
+                    text.font(DiffMetrics.codeFont)
+                        .lineLimit(1)
+                        .fixedSize(horizontal: true, vertical: false)
+                        .offset(x: -offset)
+                }
                 .clipped()
         }
     }
@@ -261,24 +331,27 @@ struct SideBySideRowView: View {
     let block: DiffBlock?
     let model: DiffViewModel
     let metrics: DiffMetrics
+    let totalWidth: CGFloat
 
     var body: some View {
         let isCurrent = row.block != nil && row.block == model.currentChange
         let wrap = model.wrapLines
         let offset = wrap ? 0 : model.horizontalOffset
+        let paneWidth = max(0, (totalWidth - metrics.connectorWidth) / 2)
         HStack(spacing: 0) {
-            pane(.a, cell: row.left, isCurrent: isCurrent, offset: offset, wrap: wrap)
+            pane(.a, cell: row.left, width: paneWidth, isCurrent: isCurrent, offset: offset, wrap: wrap)
             DiffConnectorCell(row: row, block: block, isCurrent: isCurrent, wrap: wrap, metrics: metrics)
                 .frame(width: metrics.connectorWidth)
                 .frame(maxHeight: .infinity)
-            pane(.b, cell: row.right, isCurrent: isCurrent, offset: offset, wrap: wrap)
+            pane(.b, cell: row.right, width: paneWidth, isCurrent: isCurrent, offset: offset, wrap: wrap)
         }
+        .frame(width: totalWidth)
         .frame(minHeight: metrics.rowHeight)
         .frame(height: wrap ? nil : metrics.rowHeight)
         .fixedSize(horizontal: false, vertical: wrap)
     }
 
-    private func pane(_ side: DiffPaneSide, cell: DiffCell?, isCurrent: Bool, offset: CGFloat, wrap: Bool) -> some View {
+    private func pane(_ side: DiffPaneSide, cell: DiffCell?, width: CGFloat, isCurrent: Bool, offset: CGFloat, wrap: Bool) -> some View {
         let color = block.map { DiffMetrics.color($0.kind) }
         let sideCount = block.map { side == .a ? $0.leftCount : $0.rightCount } ?? 0
         let marker: String = {
@@ -305,7 +378,8 @@ struct SideBySideRowView: View {
                 Spacer(minLength: 0)
             }
         }
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .frame(width: width, alignment: .topLeading)
+        .frame(maxHeight: .infinity, alignment: .topLeading)
         .background {
             if let color, cell != nil {
                 color.opacity(isCurrent ? 0.24 : 0.12)
@@ -323,6 +397,7 @@ struct SideBySideRowView: View {
                 color.opacity(isCurrent ? 0.9 : 0.5).frame(height: 1)
             }
         }
+        .clipped()
     }
 }
 
@@ -378,6 +453,7 @@ struct UnifiedRowView: View {
     let model: DiffViewModel
     let metrics: DiffMetrics
     let blocksStyle: Bool
+    let totalWidth: CGFloat
 
     var body: some View {
         let isCurrent = row.block != nil && row.block == model.currentChange
@@ -408,7 +484,7 @@ struct UnifiedRowView: View {
                 CodeLine(text: codeText(cell, emphasisColor: (lineColor ?? .clear).opacity(0.32)), offset: offset, wrap: wrap)
             }
         }
-        .frame(maxWidth: .infinity, alignment: .leading)
+        .frame(width: totalWidth, alignment: .leading)
         .frame(minHeight: metrics.rowHeight)
         .frame(height: wrap ? nil : metrics.rowHeight)
         .fixedSize(horizontal: false, vertical: wrap)
@@ -423,6 +499,7 @@ struct UnifiedRowView: View {
                 tint.opacity(0.5).frame(height: 1)
             }
         }
+        .clipped()
     }
 }
 
@@ -541,12 +618,14 @@ struct DiffBottomBar: View {
                 Image(systemName: "text.word.spacing")
             }
             .toggleStyle(.button)
-            .help("Ignore Whitespace")
+            .keyboardShortcut("i", modifiers: [.command, .option])
+            .help("Ignore Whitespace (⌥⌘I)")
             Toggle(isOn: $model.wrapLines) {
                 Image(systemName: "text.alignleft")
             }
             .toggleStyle(.button)
-            .help("Wrap Lines")
+            .keyboardShortcut("w", modifiers: [.command, .option])
+            .help("Wrap Lines (⌥⌘W)")
             Button { model.expandAll() } label: { Image(systemName: "rectangle.expand.vertical") }
                 .help("Show All Unchanged Lines")
             Button { model.collapseAll() } label: { Image(systemName: "rectangle.compress.vertical") }
@@ -575,11 +654,11 @@ struct DiffBottomBar: View {
             ControlGroup {
                 Button { model.previousChange() } label: { Image(systemName: "chevron.up") }
                     .keyboardShortcut(.upArrow, modifiers: .option)
-                    .help("Previous Change (⌥↑ / ⌘↑)")
+                    .help(showsModePicker ? "Previous Change (⌥↑)" : "Previous Change (⌥↑ / ⌘↑)")
                     .disabled(model.currentChange <= 0)
                 Button { model.nextChange() } label: { Image(systemName: "chevron.down") }
                     .keyboardShortcut(.downArrow, modifiers: .option)
-                    .help("Next Change (⌥↓ / ⌘↓)")
+                    .help(showsModePicker ? "Next Change (⌥↓)" : "Next Change (⌥↓ / ⌘↓)")
                     .disabled(model.currentChange >= model.changeCount - 1)
             }
             .fixedSize()
@@ -590,14 +669,16 @@ struct DiffBottomBar: View {
         .frame(height: 32)
         .background(GraphPalette.surface)
         .background {
-            // Alternate ⌘↑ / ⌘↓ shortcuts.
-            Group {
-                Button("") { model.previousChange() }.keyboardShortcut(.upArrow, modifiers: .command)
-                Button("") { model.nextChange() }.keyboardShortcut(.downArrow, modifiers: .command)
+            // Alternate ⌘↑ / ⌘↓ shortcuts in standalone DiffWindow only (avoid hijacking TextEditor cursor keys in ChangesView).
+            if !showsModePicker {
+                Group {
+                    Button("") { model.previousChange() }.keyboardShortcut(.upArrow, modifiers: .command)
+                    Button("") { model.nextChange() }.keyboardShortcut(.downArrow, modifiers: .command)
+                }
+                .opacity(0)
+                .frame(width: 0, height: 0)
+                .accessibilityHidden(true)
             }
-            .opacity(0)
-            .frame(width: 0, height: 0)
-            .accessibilityHidden(true)
         }
     }
 }

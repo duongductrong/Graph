@@ -150,10 +150,10 @@ struct MergeConflictView: View {
                 GlassGroup(spacing: 4) {
                     HStack(spacing: 2) {
                         Button { model.goto(delta: -1) } label: { Image(systemName: "chevron.up") }
-                            .help("Previous conflict")
+                            .help("Previous conflict (⌥⌘↑)")
                             .keyboardShortcut(.upArrow, modifiers: [.command, .option])
                         Button { model.goto(delta: 1) } label: { Image(systemName: "chevron.down") }
-                            .help("Next conflict")
+                            .help("Next conflict (⌥⌘↓)")
                             .keyboardShortcut(.downArrow, modifiers: [.command, .option])
                     }
                     .glassButtonStyle()
@@ -166,19 +166,24 @@ struct MergeConflictView: View {
 
             GlassGroup(spacing: 6) {
                 HStack(spacing: 6) {
-                    resolveButton(.ours, "Take A (ours)", current: currentRes) { Image(systemName: "a.square.fill") }
-                    resolveButton(.theirs, "Take B (theirs)", current: currentRes) { Image(systemName: "b.square.fill") }
-                    resolveButton(.oursThenTheirs, "Take A, then B", current: currentRes, enabled: !fileLevel) {
+                    resolveButton(.ours, "Take A (ours) (⌃1)", current: currentRes) { Image(systemName: "a.square.fill") }
+                        .keyboardShortcut("1", modifiers: .control)
+                    resolveButton(.theirs, "Take B (theirs) (⌃2)", current: currentRes) { Image(systemName: "b.square.fill") }
+                        .keyboardShortcut("2", modifiers: .control)
+                    resolveButton(.oursThenTheirs, "Take A, then B (⌃3)", current: currentRes, enabled: !fileLevel) {
                         HStack(spacing: 1) { Image(systemName: "a.square"); Image(systemName: "arrow.right").font(.system(size: 8, weight: .bold)); Image(systemName: "b.square") }
                     }
-                    resolveButton(.theirsThenOurs, "Take B, then A", current: currentRes, enabled: !fileLevel) {
+                    .keyboardShortcut("3", modifiers: .control)
+                    resolveButton(.theirsThenOurs, "Take B, then A (⌃4)", current: currentRes, enabled: !fileLevel) {
                         HStack(spacing: 1) { Image(systemName: "b.square"); Image(systemName: "arrow.right").font(.system(size: 8, weight: .bold)); Image(systemName: "a.square") }
                     }
+                    .keyboardShortcut("4", modifiers: .control)
                     if model.canTakeBase(model.currentHunk) {
                         resolveButton(.base, "Take the common ancestor (BASE)", current: currentRes) { Image(systemName: "clock.arrow.circlepath") }
                     }
                     Button { model.resolve(as: .unresolved) } label: { Image(systemName: "arrow.uturn.backward") }
-                        .help("Mark this conflict unresolved again")
+                        .help("Mark this conflict unresolved again (⌃0)")
+                        .keyboardShortcut("0", modifiers: .control)
                         .glassButtonStyle()
                         .disabled(currentRes == .unresolved)
                 }
@@ -209,14 +214,16 @@ struct MergeConflictView: View {
             Button { model.toggleEdit() } label: {
                 Label(model.isEditing ? "Done Editing" : "Edit Result", systemImage: model.isEditing ? "checkmark" : "pencil")
             }
-            .help("Edit the merged result as plain text")
+            .help("Edit the merged result as plain text (⌘E)")
+            .keyboardShortcut("e", modifiers: .command)
             .glassButtonStyle()
             .disabled(s == nil || fileLevel)
 
             Button { Task { await model.markResolved() } } label: {
                 Label("Mark as Resolved", systemImage: "checkmark.circle")
             }
-            .help("Write the result and stage \(model.selectedPath ?? "the file")")
+            .help("Write the result and stage \(model.selectedPath ?? "the file") (⌘↩)")
+            .keyboardShortcut(.return, modifiers: .command)
             .glassButtonStyle(prominent: true)
             .disabled(!model.canMarkResolved)
 

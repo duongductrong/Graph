@@ -38,7 +38,7 @@ struct RepositoryContentView: View {
     @Environment(\.controlActiveState) private var activeState
 
     var body: some View {
-        NavigationSplitView {
+        NavigationSplitView(columnVisibility: $store.columnVisibility) {
             SidebarView(store: store)
                 .navigationSplitViewColumnWidth(min: 220, ideal: 250, max: 340)
         } detail: {
@@ -61,15 +61,29 @@ struct RepositoryContentView: View {
             }
         }
         .animation(.spring(duration: 0.35), value: store.toast)
-        .background {
-            // Keyboard navigation between workspace sections (⌘1 / ⌘2 / ⌘3).
-            Group {
-                Button("Changes") { store.sidebarSelection = .changes }.keyboardShortcut("1")
-                Button("History") { store.sidebarSelection = .history }.keyboardShortcut("2")
-                Button("Conflicts") { store.sidebarSelection = .conflicts }.keyboardShortcut("3")
-                    .disabled(store.status.conflicted.isEmpty)
+        .focusedSceneValue(\.repositoryStore, store)
+        .confirmationDialog("Local changes would be overwritten",
+                            isPresented: Binding(get: { store.pendingStashCheckout != nil },
+                                                 set: { if !$0 { store.pendingStashCheckout = nil } }),
+                            titleVisibility: .visible) {
+            Button("Stash & Checkout") {
+                if let target = store.pendingStashCheckout { Task { await store.stashAndCheckout(target) } }
             }
-            .opacity(0).frame(width: 0, height: 0).accessibilityHidden(true)
+            Button("Cancel", role: .cancel) { store.pendingStashCheckout = nil }
+        } message: {
+            Text("Checking out \(store.pendingStashCheckout?.label ?? "") would overwrite your uncommitted changes. Stash them (kept in the stash list) and switch?")
+        }
+        .confirmationDialog("Force push with lease?", isPresented: $store.confirmForcePush, titleVisibility: .visible) {
+            Button("Force Push", role: .destructive) { Task { await store.push(forceWithLease: true) } }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("This overwrites \(store.status.upstream ?? "the remote branch") with your local \(store.status.branch ?? "branch"). It is refused if someone else pushed commits you haven't fetched.")
+        }
+        .confirmationDialog("This commit is already on a remote", isPresented: $store.confirmUndoPublishedCommit, titleVisibility: .visible) {
+            Button("Undo Anyway", role: .destructive) { Task { await store.undoLastCommit(confirmed: true) } }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("Undoing a pushed commit rewrites history. You'll need to force push afterwards, and anyone who pulled it will be affected.")
         }
         .onChange(of: store.diffRequest) { _, source in
             guard let source else { return }

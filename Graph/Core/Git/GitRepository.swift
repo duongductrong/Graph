@@ -148,12 +148,9 @@ struct GitRepository: Sendable {
     func status() async throws -> WorkingTreeStatus {
         let out = try await git.run(["status", "--porcelain=v2", "--branch", "-z", "--untracked-files=all"])
         var st = Self.parseStatus(out)
-        let gitDir = try await git.run(["rev-parse", "--git-dir"]).trimmingCharacters(in: .whitespacesAndNewlines)
-        let gd = gitDir.hasPrefix("/") ? URL(fileURLWithPath: gitDir) : url.appendingPathComponent(gitDir)
-        let fm = FileManager.default
-        st.mergeInProgress = fm.fileExists(atPath: gd.appendingPathComponent("MERGE_HEAD").path)
-        st.rebaseInProgress = fm.fileExists(atPath: gd.appendingPathComponent("rebase-merge").path)
-            || fm.fileExists(atPath: gd.appendingPathComponent("rebase-apply").path)
+        st.operation = try await currentOperation()
+        st.mergeInProgress = st.operation == .merge
+        st.rebaseInProgress = st.operation == .rebase
         // line counts
         let unstagedNum = try await git.run(["diff", "--numstat"])
         let stagedNum = try await git.run(["diff", "--cached", "--numstat"])
@@ -260,6 +257,43 @@ struct GitRepository: Sendable {
         for p in untracked { try? FileManager.default.removeItem(at: url.appendingPathComponent(p)) }
     }
 
+    // MARK: Hunks
+
+    enum HunkOperation: Sendable { case stage, unstage, discard }
+
+    /// The `git diff` of one file (worktree vs index, or index vs HEAD) split into header + hunks.
+    func hunkDiff(path: String, staged: Bool) async throws -> FileDiffPatch {
+        if !staged {
+            let tracked = try await git.run(["ls-files", "--error-unmatch", "--", path], allowedExitCodes: [0, 1])
+            if tracked.isEmpty { return FileDiffPatch(isUntracked: true) }
+        }
+        var args = ["diff", "--no-ext-diff", "--no-color", "--no-renames", "--src-prefix=a/", "--dst-prefix=b/", "-U3"]
+        if staged { args.append("--cached") }
+        args += ["--", path]
+        let data = try await git.runData(args)
+        return HunkPatch.split(String(data: data, encoding: .isoLatin1) ?? "")
+    }
+
+    /// Stages, unstages or discards a single hunk by applying a minimal patch.
+    /// The hunk is re-located in a fresh diff first, so a file edited since the diff was shown is detected
+    /// instead of patched blindly.
+    func applyHunk(_ op: HunkOperation, path: String, hunk: RawHunk) async throws {
+        let current = try await hunkDiff(path: path, staged: op == .unstage)
+        guard let target = HunkPatch.locate(hunk, in: current.hunks) else {
+            throw GitError(command: "apply", status: 1,
+                           stderr: "This hunk no longer matches the file, so nothing was changed. The diff has been refreshed.")
+        }
+        let patch = HunkPatch.patch(header: current.header, hunk: target, reverse: op != .stage)
+        var args = ["apply", "--recount", "--whitespace=nowarn"]
+        switch op {
+        case .stage: args.append("--cached")
+        case .unstage: args += ["--cached", "-R"]
+        case .discard: args.append("-R")
+        }
+        args.append("-")
+        try await git.runData(args, stdin: HunkPatch.data(patch))
+    }
+
     func commit(message: String, amend: Bool = false) async throws {
         var args = ["commit", "-F", "-"]
         if amend { args.append("--amend") }
@@ -269,6 +303,9 @@ struct GitRepository: Sendable {
     // MARK: - Branches / remotes
 
     func checkout(_ ref: String) async throws { try await git.run(["checkout", ref]) }
+
+    /// Detaches HEAD at a commit.
+    func checkoutDetached(_ sha: String) async throws { try await git.run(["checkout", "--detach", sha]) }
 
     /// Checks out a remote branch as a new local tracking branch.
     func checkoutRemote(_ remoteBranch: String) async throws {
@@ -285,20 +322,180 @@ struct GitRepository: Sendable {
         try await git.run(["branch", force ? "-D" : "-d", name])
     }
 
+    func renameBranch(_ old: String, to new: String) async throws {
+        try await git.run(["branch", "-m", old, new])
+    }
+
+    /// Deletes a branch on its remote (`remoteBranch` is the short ref name, e.g. `origin/feature/x`).
+    func deleteRemoteBranch(_ remoteBranch: String) async throws {
+        let parts = remoteBranch.split(separator: "/", maxSplits: 1).map(String.init)
+        guard parts.count == 2 else {
+            throw GitError(command: "push --delete", status: 1, stderr: "\(remoteBranch) is not a remote branch.")
+        }
+        try await git.run(["push", parts[0], "--delete", parts[1]])
+    }
+
     func createTag(_ name: String, at sha: String) async throws { try await git.run(["tag", name, sha]) }
 
-    func fetch() async throws { try await git.run(["fetch", "--all", "--prune"]) }
-    func pull() async throws { try await git.run(["pull", "--ff", "--no-rebase"]) }
-    func push(setUpstream branch: String? = nil) async throws {
-        if let branch { try await git.run(["push", "-u", "origin", branch]) }
-        else { try await git.run(["push"]) }
+    func pushTag(_ name: String) async throws {
+        let remote = try await defaultRemote(for: nil)
+        try await git.run(["push", remote, "refs/tags/\(name)"])
     }
+
+    /// Deletes a tag locally and, optionally, on the remote (remote first, so a failure leaves the local tag intact).
+    func deleteTag(_ name: String, alsoRemote: Bool) async throws {
+        if alsoRemote {
+            let remote = try await defaultRemote(for: nil)
+            do {
+                try await git.run(["push", remote, "--delete", "refs/tags/\(name)"])
+            } catch let e as GitError where e.stderr.contains("remote ref does not exist") {
+                // Never pushed: nothing to delete remotely.
+            }
+        }
+        try await git.run(["tag", "-d", name])
+    }
+
+    // MARK: Remote operations
+
+    enum PullMode: String, CaseIterable, Identifiable, Sendable {
+        case merge, rebase, fastForwardOnly
+        var id: String { rawValue }
+        var title: String {
+            switch self {
+            case .merge: "Merge"
+            case .rebase: "Rebase"
+            case .fastForwardOnly: "Fast-forward only"
+            }
+        }
+        var flag: String {
+            switch self {
+            case .merge: "--no-rebase"
+            case .rebase: "--rebase"
+            case .fastForwardOnly: "--ff-only"
+            }
+        }
+    }
+
+    func fetch() async throws { try await git.run(["fetch", "--all", "--prune"]) }
+
+    func pull(mode: PullMode = .merge) async throws {
+        var args = ["pull", mode.flag]
+        if mode == .merge { args.append("--no-edit") }
+        try await git.run(args)
+    }
+
+    /// Upstream of a local branch as `remote/branch`, or nil when it has none.
+    func upstream(of branch: String) async throws -> String? {
+        let s = try await git.run(["rev-parse", "--abbrev-ref", "\(branch)@{upstream}"], allowedExitCodes: [0, 128])
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        return s.isEmpty ? nil : s
+    }
+
+    /// Remote used to publish a branch (or tags when `branch` is nil): the branch's push remote,
+    /// `remote.pushDefault`, `origin`, the only remote, or the first one.
+    func defaultRemote(for branch: String?) async throws -> String {
+        func config(_ key: String) async throws -> String? {
+            let v = try await git.run(["config", "--get", key], allowedExitCodes: [0, 1]).trimmingCharacters(in: .whitespacesAndNewlines)
+            return v.isEmpty ? nil : v
+        }
+        let remotes = try await self.remotes()
+        guard !remotes.isEmpty else {
+            throw GitError(command: "push", status: 1, stderr: "No remote is configured. Add one with `git remote add origin <url>`.")
+        }
+        if let branch {
+            if let r = try await config("branch.\(branch).pushRemote"), remotes.contains(r) { return r }
+            if let r = try await config("branch.\(branch).remote"), remotes.contains(r) { return r }
+        }
+        if let r = try await config("remote.pushDefault"), remotes.contains(r) { return r }
+        if remotes.contains("origin") { return "origin" }
+        return remotes[0]
+    }
+
+    /// Pushes the current branch. Branches without an upstream are published with `--set-upstream`
+    /// to their default remote. Returns the upstream that was newly configured, if any.
+    @discardableResult
+    func push(forceWithLease: Bool = false) async throws -> String? {
+        guard let branch = try await currentBranch() else {
+            throw GitError(command: "push", status: 1, stderr: "HEAD is detached. Check out a branch before pushing.")
+        }
+        var args = ["push"]
+        if forceWithLease { args.append("--force-with-lease") }
+        if try await upstream(of: branch) != nil {
+            try await git.run(args)
+            return nil
+        }
+        let remote = try await defaultRemote(for: branch)
+        args += ["--set-upstream", remote, branch]
+        try await git.run(args)
+        return "\(remote)/\(branch)"
+    }
+
+    /// Pushes `branch` to `remote` and sets it as upstream (sidebar "Push (Set Upstream)").
+    func push(setUpstream branch: String) async throws {
+        let remote = try await defaultRemote(for: branch)
+        try await git.run(["push", "--set-upstream", remote, branch])
+    }
+
+    func rebase(onto ref: String) async throws { try await git.run(["rebase", ref]) }
 
     func merge(_ ref: String) async throws { try await git.run(["merge", "--no-edit", ref]) }
     func mergeAbort() async throws { try await git.run(["merge", "--abort"]) }
     func cherryPick(_ sha: String) async throws { try await git.run(["cherry-pick", sha]) }
     func revert(_ sha: String) async throws { try await git.run(["revert", "--no-edit", sha]) }
     func reset(to sha: String, mode: String = "--mixed") async throws { try await git.run(["reset", mode, sha]) }
+
+    /// True when HEAD is already contained in some remote-tracking branch.
+    func isHeadPublished() async throws -> Bool {
+        guard try await headSHA() != nil else { return false }
+        let out = try await git.run(["branch", "-r", "--contains", "HEAD"], allowedExitCodes: [0, 128])
+        return out.split(separator: "\n").contains { !$0.contains("->") && !$0.trimmingCharacters(in: .whitespaces).isEmpty }
+    }
+
+    /// `git reset --soft HEAD~1`; returns the undone commit's message so it can be put back in the composer.
+    func undoLastCommit() async throws -> String {
+        guard try await headSHA() != nil else {
+            throw GitError(command: "reset", status: 1, stderr: "There is no commit to undo.")
+        }
+        let message = try await git.run(["log", "-1", "--format=%B", "HEAD"]).trimmingCharacters(in: .whitespacesAndNewlines)
+        let hasParent = !(try await git.run(["rev-parse", "-q", "--verify", "HEAD~1"], allowedExitCodes: [0, 1]))
+            .trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        if hasParent { try await git.run(["reset", "--soft", "HEAD~1"]) }
+        else { try await git.run(["update-ref", "-d", "HEAD"]) }      // root commit: leave the index intact
+        return message
+    }
+
+    // MARK: Operations in progress
+
+    /// Detects a paused merge / rebase / cherry-pick / revert (worktree-aware via `--git-path`).
+    func currentOperation() async throws -> RepoOperation? {
+        let names = ["MERGE_HEAD", "rebase-merge", "rebase-apply", "CHERRY_PICK_HEAD", "REVERT_HEAD"]
+        var args = ["rev-parse"]
+        for n in names { args += ["--git-path", n] }
+        let out = try await git.run(args)
+        let paths = out.components(separatedBy: "\n")
+        guard paths.count >= names.count else { return nil }
+        func resolve(_ p: String) -> URL { p.hasPrefix("/") ? URL(fileURLWithPath: p) : url.appendingPathComponent(p) }
+        let fm = FileManager.default
+        func exists(_ i: Int) -> Bool { fm.fileExists(atPath: resolve(paths[i]).path) }
+        // `rebase-apply/applying` marks `git am`, which is not a rebase.
+        let isAm = fm.fileExists(atPath: resolve(paths[2]).appendingPathComponent("applying").path)
+        if exists(1) || (exists(2) && !isAm) { return .rebase }
+        if exists(0) { return .merge }
+        if exists(3) { return .cherryPick }
+        if exists(4) { return .revert }
+        return nil
+    }
+
+    func continueOperation(_ op: RepoOperation) async throws {
+        try await git.run([op.command, "--continue"])
+    }
+    func skipOperation(_ op: RepoOperation) async throws {
+        guard op.canSkip else { return }
+        try await git.run([op.command, "--skip"])
+    }
+    func abortOperation(_ op: RepoOperation) async throws {
+        try await git.run([op.command, "--abort"])
+    }
 
     // MARK: - Stash
 
