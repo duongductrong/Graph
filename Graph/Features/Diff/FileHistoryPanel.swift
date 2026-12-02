@@ -300,6 +300,7 @@ struct CommitInfoPopover: View {
                     model.compareWithPrevious(sha: commit.id, path: model.sideB.path)
                 }
                 .glassButtonStyle()
+                .pointingHandCursor()
             }
 
             HStack {
@@ -310,7 +311,7 @@ struct CommitInfoPopover: View {
                     ProgressView().controlSize(.small)
                 }
                 Spacer()
-                Menu("Open Changeset") {
+                Menu {
                     ForEach(files ?? []) { f in
                         Button {
                             model.setSource(.commit(sha: commit.id, path: f.path))
@@ -318,9 +319,17 @@ struct CommitInfoPopover: View {
                             Text("\(f.status.letter)  \(f.path)  +\(f.additions) −\(f.deletions)")
                         }
                     }
+                } label: {
+                    GlassMenuLabel {
+                        Text("Open Changeset").appFont(.control)
+                    }
                 }
+                .menuStyle(.button)
+                .buttonStyle(.plain)
+                .menuIndicator(.hidden)
                 .fixedSize()
                 .disabled(files?.isEmpty ?? true)
+                .pointingHandCursor(!(files?.isEmpty ?? true))
             }
 
             Divider()
@@ -346,5 +355,6 @@ struct CommitInfoPopover: View {
         }
         .glassButtonStyle(prominent: active)
         .tint(active ? Palette.accent : nil)
+        .pointingHandCursor()
     }
 }

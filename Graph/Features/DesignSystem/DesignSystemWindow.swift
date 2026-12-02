@@ -169,6 +169,16 @@ struct DesignSystemView: View {
                     Text("glassCapsule").appFont(.control).padding(.horizontal, Spacing.xxl).padding(.vertical, Spacing.m).glassCapsule()
                     Button("Secondary") {}.glassButtonStyle()
                     Button("Prominent") {}.glassButtonStyle(prominent: true)
+                    Menu {
+                        Button("Action 1") {}
+                        Button("Action 2") {}
+                    } label: {
+                        GlassMenuLabel { Text("Menu").appFont(.control) }
+                    }
+                    .menuStyle(.button)
+                    .buttonStyle(.plain)
+                    .menuIndicator(.hidden)
+                    .fixedSize()
                 }
             }
             .padding(Spacing.xl)

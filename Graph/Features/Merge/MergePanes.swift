@@ -461,7 +461,7 @@ private struct HunkMarkerButton: View {
             model.popoverHunk = hunk
         } label: {
             ZStack {
-                RoundedRectangle(cornerRadius: Radius.badge, style: .continuous)
+                Circle()
                     .fill(resolved ? Palette.addition : Palette.conflict)
                     .brightness(isHovered ? 0.08 : 0)
                 if resolved {
@@ -472,7 +472,7 @@ private struct HunkMarkerButton: View {
             }
             .frame(width: 18, height: 18)
             .overlay(
-                RoundedRectangle(cornerRadius: Radius.badge, style: .continuous)
+                Circle()
                     .strokeBorder(.primary.opacity(isHovered ? 0.35 : 0), lineWidth: 1)
             )
         }
@@ -510,14 +510,14 @@ private struct HunkInlinePill: View {
                 }
             }
             .foregroundStyle(active ? Palette.onFill : (isHovered ? .primary : tint))
-            .padding(.horizontal, title == nil ? 5 : 7)
+            .padding(.horizontal, title == nil ? Spacing.s : Spacing.m)
             .frame(height: 18)
             .background(
                 active ? tint : tint.opacity(isHovered ? 0.24 : 0.13),
-                in: RoundedRectangle(cornerRadius: Radius.badge, style: .continuous)
+                in: Capsule()
             )
             .overlay(
-                RoundedRectangle(cornerRadius: Radius.badge, style: .continuous)
+                Capsule()
                     .strokeBorder(tint.opacity(active ? 0 : (isHovered ? 0.55 : 0.25)), lineWidth: 1)
             )
         }
@@ -552,9 +552,9 @@ struct HunkActionButton: View {
                 .foregroundStyle(active ? Palette.onFill : tint)
                 .frame(width: 18, height: 18)
                 .background(active ? tint : tint.opacity(isHovered ? 0.28 : 0.14),
-                            in: RoundedRectangle(cornerRadius: Radius.badge, style: .continuous))
+                            in: Circle())
                 .overlay(
-                    RoundedRectangle(cornerRadius: Radius.badge, style: .continuous)
+                    Circle()
                         .strokeBorder(tint.opacity(active ? 0 : (isHovered ? 0.55 : 0.22)), lineWidth: 1)
                 )
         }

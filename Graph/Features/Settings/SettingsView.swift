@@ -85,6 +85,7 @@ struct AISettingsView: View {
             Section {
                 HStack(alignment: .top) {
                     Button(testState == .running ? "Cancel" : "Test") { runTest() }
+                        .glassButtonStyle()
                     if testState == .running { ProgressView().controlSize(.small) }
                     Spacer(minLength: 0)
                 }

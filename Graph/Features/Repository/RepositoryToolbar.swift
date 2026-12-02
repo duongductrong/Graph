@@ -141,11 +141,17 @@ struct RepositoryToolbar: ToolbarContent {
                 .onSubmit(createBranch)
             HStack {
                 Spacer()
-                Button("Cancel") { store.showNewBranchPopover = false }
-                    .keyboardShortcut(.cancelAction)
-                Button("Create", action: createBranch)
-                    .keyboardShortcut(.defaultAction)
-                    .disabled(newBranchName.trimmingCharacters(in: .whitespaces).isEmpty)
+                GlassGroup(spacing: Spacing.m) {
+                    HStack(spacing: Spacing.m) {
+                        Button("Cancel") { store.showNewBranchPopover = false }
+                            .glassButtonStyle()
+                            .keyboardShortcut(.cancelAction)
+                        Button("Create", action: createBranch)
+                            .glassButtonStyle(prominent: true)
+                            .keyboardShortcut(.defaultAction)
+                            .disabled(newBranchName.trimmingCharacters(in: .whitespaces).isEmpty)
+                    }
+                }
             }
         }
         .padding(16)

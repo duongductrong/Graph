@@ -86,7 +86,8 @@ toast and badge maximums. (`Layout` is taken by SwiftUI's protocol.)
 |-----|-----|
 | `.glassCard(cornerRadius:tint:interactive:)` | inline cards, inspectors, composers; `tint` carries meaning (conflict) |
 | `.glassCapsule(tint:interactive:)` | toasts, status chips |
-| `.glassButtonStyle(prominent:)` | `.glass` / `.glassProminent` on macOS 26, bordered before |
+| `.glassButtonStyle(prominent:)` | `.glass` / `.glassProminent` on macOS 26, bordered before; enforces `.buttonBorderShape(.capsule)` |
+| `GlassMenuLabel` | capsule glass label for `Menu` controls (pair with `.menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden)`) |
 | `GlassGroup` | wraps neighbouring glass so it blends on macOS 26 |
 
 macOS 26 uses the native `glassEffect`; macOS 14–15 fall back to `.regularMaterial` with a rim and

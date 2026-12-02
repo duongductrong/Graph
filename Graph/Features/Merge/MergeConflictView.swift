@@ -45,12 +45,18 @@ struct MergeConflictView: View {
         } description: {
             resolvedDescription
         } actions: {
-            HStack(spacing: 8) {
-                Button("Abort Merge…", role: .destructive) { showAbortConfirm = true }
-                    .glassButtonStyle()
-                Button("Review in Changes") { store.sidebarSelection = .changes }
-                    .glassButtonStyle(prominent: true)
-                    .keyboardShortcut(.defaultAction)
+            GlassGroup(spacing: Spacing.m) {
+                HStack(spacing: Spacing.m) {
+                    Button("Abort Merge…", role: .destructive) { showAbortConfirm = true }
+                        .glassButtonStyle()
+                        .controlSize(.large)
+                        .pointingHandCursor()
+                    Button("Review in Changes") { store.sidebarSelection = .changes }
+                        .glassButtonStyle(prominent: true)
+                        .controlSize(.large)
+                        .pointingHandCursor()
+                        .keyboardShortcut(.defaultAction)
+                }
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -221,39 +227,41 @@ struct MergeConflictView: View {
     private var fileActions: some View {
         let s = model.session
         let fileLevel = s?.fileLevel != nil
-        HStack(spacing: 8) {
-            if s?.edited == true {
-                Button { model.resetResult() } label: { Label("Reset", systemImage: "arrow.counterclockwise") }
-                    .help("Discard manual edits and reload the conflict from the working tree")
-                    .glassButtonStyle()
-                    .pointingHandCursor()
-            }
-            resolveAllMenu
+        GlassGroup(spacing: Spacing.m) {
+            HStack(spacing: Spacing.m) {
+                if s?.edited == true {
+                    Button { model.resetResult() } label: { Label("Reset", systemImage: "arrow.counterclockwise") }
+                        .help("Discard manual edits and reload the conflict from the working tree")
+                        .glassButtonStyle()
+                        .pointingHandCursor()
+                }
+                resolveAllMenu
 
-            Button { model.toggleEdit() } label: {
-                Label(model.isEditing ? "Done Editing" : "Edit Result", systemImage: model.isEditing ? "checkmark" : "pencil")
-            }
-            .help("Edit the merged result as plain text (⌘E)")
-            .keyboardShortcut("e", modifiers: .command)
-            .glassButtonStyle()
-            .disabled(s == nil || fileLevel)
-            .pointingHandCursor(s != nil && !fileLevel)
+                Button { model.toggleEdit() } label: {
+                    Label(model.isEditing ? "Done Editing" : "Edit Result", systemImage: model.isEditing ? "checkmark" : "pencil")
+                }
+                .help("Edit the merged result as plain text (⌘E)")
+                .keyboardShortcut("e", modifiers: .command)
+                .glassButtonStyle()
+                .disabled(s == nil || fileLevel)
+                .pointingHandCursor(s != nil && !fileLevel)
 
-            Button { Task { await model.markResolved() } } label: {
-                Label("Mark as Resolved", systemImage: "checkmark.circle")
-            }
-            .help("Write the result and stage \(model.selectedPath ?? "the file") (⌘↩)")
-            .keyboardShortcut(.return, modifiers: .command)
-            .glassButtonStyle(prominent: true)
-            .disabled(!model.canMarkResolved)
-            .pointingHandCursor(model.canMarkResolved)
+                Button { Task { await model.markResolved() } } label: {
+                    Label("Mark as Resolved", systemImage: "checkmark.circle")
+                }
+                .help("Write the result and stage \(model.selectedPath ?? "the file") (⌘↩)")
+                .keyboardShortcut(.return, modifiers: .command)
+                .glassButtonStyle(prominent: true)
+                .disabled(!model.canMarkResolved)
+                .pointingHandCursor(model.canMarkResolved)
 
-            Button(role: .destructive) { showAbortConfirm = true } label: {
-                Label("Abort Merge", systemImage: "xmark.octagon")
+                Button(role: .destructive) { showAbortConfirm = true } label: {
+                    Label("Abort Merge", systemImage: "xmark.octagon")
+                }
+                .help("Abort the merge and discard all resolutions")
+                .glassButtonStyle()
+                .pointingHandCursor()
             }
-            .help("Abort the merge and discard all resolutions")
-            .glassButtonStyle()
-            .pointingHandCursor()
         }
     }
 
@@ -275,11 +283,13 @@ struct MergeConflictView: View {
                     .disabled(model.readyFileCount == 0)
             }
         } label: {
-            Label("Resolve All", systemImage: "checklist")
+            GlassMenuLabel {
+                Label("Resolve All", systemImage: "checklist")
+            }
         }
         .menuStyle(.button)
-        .glassButtonStyle()
-        .menuIndicator(.visible)
+        .buttonStyle(.plain)
+        .menuIndicator(.hidden)
         .fixedSize()
         .disabled(model.isEditing || model.session == nil)
         .pointingHandCursor(!model.isEditing && model.session != nil)
@@ -294,7 +304,7 @@ struct MergeConflictView: View {
             .disabled(!enabled)
             .pointingHandCursor(enabled)
             .overlay(
-                RoundedRectangle(cornerRadius: Radius.control, style: .continuous)
+                Capsule()
                     .strokeBorder(Palette.accent, lineWidth: current == r ? 2 : 0)
             )
     }

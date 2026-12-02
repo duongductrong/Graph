@@ -66,6 +66,8 @@ struct ChangesView: View {
                 } actions: {
                     Button("View History") { store.sidebarSelection = .history }
                         .glassButtonStyle()
+                        .controlSize(.large)
+                        .pointingHandCursor()
                 }
             } else {
                 HSplitView {
@@ -402,17 +404,22 @@ private struct CommitComposer: View {
                 Toggle("Amend", isOn: $amend).toggleStyle(.checkbox).controlSize(.small)
                     .help("Amend the previous commit (⌥⌘A)")
                 Spacer()
-                Button {
-                    commit()
-                } label: {
-                    Text(amend ? "Amend Commit" : (store.status.mergeInProgress ? "Commit Merge" : "Commit"))
-                        .frame(minWidth: 70)
+                GlassGroup(spacing: Spacing.s) {
+                    HStack(spacing: Spacing.s) {
+                        Button {
+                            commit()
+                        } label: {
+                            Text(amend ? "Amend Commit" : (store.status.mergeInProgress ? "Commit Merge" : "Commit"))
+                                .frame(minWidth: 70)
+                        }
+                        .glassButtonStyle(prominent: true)
+                        .keyboardShortcut(.return, modifiers: .command)
+                        .disabled(!canCommit)
+                        .pointingHandCursor(canCommit)
+                        .help("Commit staged changes (⌘↩)")
+                        commitMenu
+                    }
                 }
-                .glassButtonStyle(prominent: true)
-                .keyboardShortcut(.return, modifiers: .command)
-                .disabled(!canCommit)
-                .help("Commit staged changes (⌘↩)")
-                commitMenu
             }
         }
         .background {
@@ -473,12 +480,16 @@ private struct CommitComposer: View {
             Button("Undo Last Commit") { Task { await store.undoLastCommit() } }
                 .disabled(store.headSHA == nil)
         } label: {
-            Image(systemName: "chevron.down")
+            GlassMenuLabel(showIndicator: false, horizontalPadding: Spacing.m) {
+                Image(systemName: "chevron.down")
+                    .appFont(.micro, .semibold)
+            }
         }
         .menuStyle(.button)
+        .buttonStyle(.plain)
         .menuIndicator(.hidden)
-        .glassButtonStyle()
         .fixedSize()
+        .pointingHandCursor()
         .help("More commit actions: Commit & Push (⇧⌘↩), Undo Last Commit (⌥⌘Z)")
     }
 
@@ -634,21 +645,29 @@ private struct OperationBanner: View {
                 Text(detail).appFont(.micro).foregroundStyle(.secondary).lineLimit(2)
             }
             Spacer(minLength: 8)
-            if conflictCount > 0 {
-                Button("Resolve Conflicts") { store.sidebarSelection = .conflicts }
-                    .glassButtonStyle()
+            GlassGroup(spacing: Spacing.s) {
+                HStack(spacing: Spacing.s) {
+                    if conflictCount > 0 {
+                        Button("Resolve Conflicts") { store.sidebarSelection = .conflicts }
+                            .glassButtonStyle()
+                            .pointingHandCursor()
+                    }
+                    if operation.canSkip {
+                        Button("Skip") { Task { await store.advanceOperation(.skip) } }
+                            .glassButtonStyle()
+                            .pointingHandCursor()
+                            .help("Drop the current step and move on")
+                    }
+                    Button("Abort…", role: .destructive) { confirmAbort = true }
+                        .glassButtonStyle()
+                        .pointingHandCursor()
+                    Button("Continue") { Task { await store.advanceOperation(.continue) } }
+                        .glassButtonStyle(prominent: true)
+                        .disabled(conflictCount > 0)
+                        .pointingHandCursor(conflictCount == 0)
+                        .help(conflictCount > 0 ? "Resolve all conflicts first" : "Continue the \(operation.command)")
+                }
             }
-            if operation.canSkip {
-                Button("Skip") { Task { await store.advanceOperation(.skip) } }
-                    .glassButtonStyle()
-                    .help("Drop the current step and move on")
-            }
-            Button("Abort…", role: .destructive) { confirmAbort = true }
-                .glassButtonStyle()
-            Button("Continue") { Task { await store.advanceOperation(.continue) } }
-                .glassButtonStyle(prominent: true)
-                .disabled(conflictCount > 0)
-                .help(conflictCount > 0 ? "Resolve all conflicts first" : "Continue the \(operation.command)")
         }
         .controlSize(.small)
         .padding(.horizontal, 12).padding(.vertical, 8)
@@ -763,14 +782,17 @@ struct StashDetailView: View {
                         Task { await store.perform("Applying stash…", success: "Stash applied") { try await $0.stashApply(ref) } }
                     }
                     .glassButtonStyle()
+                    .pointingHandCursor()
                     Button("Pop") {
                         let ref = stash.ref
                         store.sidebarSelection = .changes
                         Task { await store.perform("Popping stash…", success: "Stash popped") { try await $0.stashPop(ref) } }
                     }
                     .glassButtonStyle(prominent: true)
+                    .pointingHandCursor()
                     Button("Drop", role: .destructive) { confirmDrop = true }
                         .glassButtonStyle()
+                        .pointingHandCursor()
                 }
             }
         }

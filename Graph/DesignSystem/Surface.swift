@@ -28,13 +28,19 @@ extension View {
         }
     }
 
-    /// Glass button style on macOS 26, bordered elsewhere.
+    /// Capsule glass button style on macOS 26, capsule bordered elsewhere.
     @ViewBuilder
     func glassButtonStyle(prominent: Bool = false) -> some View {
         if #available(macOS 26.0, *) {
-            if prominent { self.buttonStyle(.glassProminent) } else { self.buttonStyle(.glass) }
+            Group {
+                if prominent { self.buttonStyle(.glassProminent) } else { self.buttonStyle(.glass) }
+            }
+            .buttonBorderShape(.capsule)
         } else {
-            if prominent { self.buttonStyle(.borderedProminent) } else { self.buttonStyle(.bordered) }
+            Group {
+                if prominent { self.buttonStyle(.borderedProminent) } else { self.buttonStyle(.bordered) }
+            }
+            .buttonBorderShape(.capsule)
         }
     }
 
@@ -94,5 +100,30 @@ struct GlassGroup<Content: View>: View {
         } else {
             content
         }
+    }
+}
+
+/// Capsule glass label for `Menu` controls.
+/// Pair with `.menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden)` on `Menu`
+/// so AppKit's pull-down bezel doesn't override Liquid Glass.
+struct GlassMenuLabel<Content: View>: View {
+    var showIndicator: Bool = true
+    var horizontalPadding: CGFloat = Spacing.l
+    @ViewBuilder var content: () -> Content
+
+    var body: some View {
+        HStack(spacing: Spacing.s) {
+            content()
+            if showIndicator {
+                Image(systemName: "chevron.down")
+                    .appFont(.nano, .semibold)
+                    .foregroundStyle(.secondary)
+            }
+        }
+        .padding(.horizontal, horizontalPadding)
+        .padding(.vertical, Spacing.xs)
+        .frame(minHeight: 24)
+        .glassCapsule(interactive: true)
+        .contentShape(Capsule())
     }
 }
