@@ -8,6 +8,8 @@ struct RepositoryToolbar: ToolbarContent {
     @FocusState private var branchNameFocused: Bool
 
     var body: some ToolbarContent {
+        QuickLaunchToolbar(store: store)
+
         ToolbarItem(placement: .principal) {
             RepositorySwitcherPill(store: store, onSwitchRepository: onSwitchRepository)
         }

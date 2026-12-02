@@ -33,12 +33,41 @@ extension FocusedValues {
 /// "Repository" menu: remote, branch, stash, staging, and refresh operations with their keyboard shortcuts.
 struct RepositoryCommands: Commands {
     @FocusedValue(\.repositoryStore) private var store
+    private var launcher: QuickLaunchStore { QuickLaunchStore.shared }
 
     var body: some Commands {
         CommandMenu("Repository") {
             Button("Switch Repository…") { store?.showRepoSwitcher = true }
                 .keyboardShortcut("o", modifiers: [.command, .shift])
                 .disabled(store == nil)
+            Menu("Open In") {
+                Button("Finder") {
+                    if let store { launcher.openInFinder(store.repo.url) }
+                }
+                if let terminal = launcher.preferredTerminal {
+                    Button(terminal.name) { launch(terminal) }
+                }
+                if !launcher.editorAndCustomApps.isEmpty {
+                    Divider()
+                    ForEach(launcher.editorAndCustomApps) { app in
+                        Button(app.name) { launch(app) }
+                    }
+                }
+                Divider()
+                Button("Other App…") {
+                    guard let store,
+                          let appURL = launcher.chooseCustomApp(for: store.name) else { return }
+                    let app = launcher.addCustomApp(url: appURL)
+                    launch(app)
+                }
+                Button("Copy Repository Path") {
+                    guard let store else { return }
+                    NSPasteboard.general.clearContents()
+                    NSPasteboard.general.setString(store.repo.url.path, forType: .string)
+                    store.toast = Toast(kind: .info, message: "Copied repository path")
+                }
+            }
+            .disabled(store == nil)
             Divider()
             Button("Fetch All") { run { await $0.fetch() } }
                 .keyboardShortcut("f", modifiers: [.command, .shift])
@@ -87,6 +116,18 @@ struct RepositoryCommands: Commands {
     private func run(_ action: @escaping @MainActor (RepositoryStore) async -> Void) {
         guard let store else { return }
         Task { await action(store) }
+    }
+
+    private func launch(_ app: QuickLaunchApp) {
+        guard let store else { return }
+        let repoURL = store.repo.url
+        Task {
+            do {
+                try await launcher.open(repoURL, with: app)
+            } catch {
+                store.toast = Toast(kind: .error, message: "Could not open \(app.name): \(error.localizedDescription)")
+            }
+        }
     }
 }
 

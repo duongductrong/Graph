@@ -1,0 +1,136 @@
+import XCTest
+@testable import Graph
+
+@MainActor
+final class QuickLaunchTests: XCTestCase {
+    private var suiteName: String!
+    private var defaults: UserDefaults!
+
+    override func setUp() {
+        super.setUp()
+        suiteName = "com.trongduong.graph.tests.quicklaunch.\(UUID().uuidString)"
+        defaults = UserDefaults(suiteName: suiteName)!
+    }
+
+    override func tearDown() {
+        if let suiteName {
+            defaults?.removePersistentDomain(forName: suiteName)
+        }
+        defaults = nil
+        suiteName = nil
+        super.tearDown()
+    }
+
+    func testDiscoversInstalledTerminalsAndEditors() {
+        let map: [String: URL] = [
+            "com.apple.Terminal": URL(fileURLWithPath: "/System/Applications/Utilities/Terminal.app"),
+            "com.mitchellh.ghostty": URL(fileURLWithPath: "/Applications/Ghostty.app"),
+            "com.todesktop.230313mzl4w4u92": URL(fileURLWithPath: "/Applications/Cursor.app"),
+            "com.microsoft.VSCode": URL(fileURLWithPath: "/Applications/Visual Studio Code.app")
+        ]
+
+        let store = QuickLaunchStore(
+            defaults: defaults,
+            resolveBundleID: { map[$0] },
+            fileExists: { path in map.values.contains { $0.path == path } }
+        )
+
+        XCTAssertEqual(store.terminals.map(\.name), ["Terminal", "Ghostty"])
+        XCTAssertEqual(store.editors.map(\.name), ["Cursor", "Visual Studio Code"])
+        XCTAssertEqual(store.preferredTerminal?.name, "Terminal")
+        XCTAssertEqual(store.preferredEditor?.name, "Cursor")
+    }
+
+    func testAddAndRemoveCustomAppPersistsAndDeduplicates() {
+        let customURL = URL(fileURLWithPath: "/Applications/Fork.app")
+        let existingPaths: Set<String> = [customURL.path]
+
+        let store = QuickLaunchStore(
+            defaults: defaults,
+            resolveBundleID: { _ in nil },
+            fileExists: { existingPaths.contains($0) }
+        )
+
+        let added = store.addCustomApp(url: customURL)
+        XCTAssertEqual(added.name, "Fork")
+        XCTAssertTrue(added.isCustom)
+        XCTAssertEqual(store.customApps.count, 1)
+
+        // Adding the same custom app again does not duplicate it.
+        _ = store.addCustomApp(url: customURL)
+        XCTAssertEqual(store.customApps.count, 1)
+
+        // Persisted across reloads.
+        let reloaded = QuickLaunchStore(
+            defaults: defaults,
+            resolveBundleID: { _ in nil },
+            fileExists: { existingPaths.contains($0) }
+        )
+        XCTAssertEqual(reloaded.customApps.map(\.id), [customURL.path])
+
+        reloaded.noteLaunched(added)
+        XCTAssertEqual(reloaded.preferredEditor?.id, customURL.path)
+
+        reloaded.removeCustomApp(added)
+        XCTAssertTrue(reloaded.customApps.isEmpty)
+        XCTAssertNil(reloaded.preferredEditor)
+    }
+
+    func testAddingKnownAppAsCustomDoesNotDuplicate() {
+        let vscodeURL = URL(fileURLWithPath: "/Applications/Visual Studio Code.app")
+        let map = ["com.microsoft.VSCode": vscodeURL]
+
+        let store = QuickLaunchStore(
+            defaults: defaults,
+            resolveBundleID: { map[$0] },
+            fileExists: { $0 == vscodeURL.path }
+        )
+
+        let returned = store.addCustomApp(url: vscodeURL)
+        XCTAssertEqual(returned.id, vscodeURL.path)
+        XCTAssertFalse(returned.isCustom)
+        XCTAssertTrue(store.customApps.isEmpty)
+        XCTAssertEqual(store.editors.count, 1)
+    }
+
+    func testPreferredAppFallsBackWhenUninstalled() {
+        let terminalURL = URL(fileURLWithPath: "/System/Applications/Utilities/Terminal.app")
+        let ghosttyURL = URL(fileURLWithPath: "/Applications/Ghostty.app")
+        let cursorURL = URL(fileURLWithPath: "/Applications/Cursor.app")
+        let vscodeURL = URL(fileURLWithPath: "/Applications/Visual Studio Code.app")
+
+        var installed: [String: URL] = [
+            "com.apple.Terminal": terminalURL,
+            "com.mitchellh.ghostty": ghosttyURL,
+            "com.todesktop.230313mzl4w4u92": cursorURL,
+            "com.microsoft.VSCode": vscodeURL
+        ]
+
+        let store = QuickLaunchStore(
+            defaults: defaults,
+            resolveBundleID: { installed[$0] },
+            fileExists: { path in installed.values.contains { $0.path == path } }
+        )
+
+        let ghostty = store.terminals.first { $0.name == "Ghostty" }!
+        let vscode = store.editors.first { $0.name == "Visual Studio Code" }!
+        store.noteLaunched(ghostty)
+        store.noteLaunched(vscode)
+
+        XCTAssertEqual(store.preferredTerminal?.name, "Ghostty")
+        XCTAssertEqual(store.preferredEditor?.name, "Visual Studio Code")
+
+        // Simulate Ghostty and VS Code being uninstalled.
+        installed.removeValue(forKey: "com.mitchellh.ghostty")
+        installed.removeValue(forKey: "com.microsoft.VSCode")
+        store.refreshInstalledApps()
+
+        XCTAssertEqual(store.preferredTerminal?.name, "Terminal")
+        XCTAssertEqual(store.preferredEditor?.name, "Cursor")
+    }
+
+    func testDisplayNameStripsAppExtension() {
+        let url = URL(fileURLWithPath: "/Applications/My Custom Editor.app")
+        XCTAssertEqual(QuickLaunchApp.displayName(for: url), "My Custom Editor")
+    }
+}
