@@ -145,7 +145,11 @@ struct CommitGraphView: View {
         .inspector(isPresented: inspectorBinding) {
             if let commit = store.selectedCommit {
                 CommitDetailView(store: store, commit: commit, accent: accent(for: commit.id))
-                    .inspectorColumnWidth(min: 270, ideal: 340, max: 520)
+                    .inspectorColumnWidth(
+                        min: Sizing.commitInspectorWidth.min,
+                        ideal: Sizing.commitInspectorWidth.ideal,
+                        max: Sizing.commitInspectorWidth.max
+                    )
             }
         }
         .task {

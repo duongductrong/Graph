@@ -52,6 +52,10 @@ enum Sizing {
     // Sidebar
     static let sidebarWidth = (min: CGFloat(220), ideal: CGFloat(250), max: CGFloat(340))
 
+    // Inspector
+    /// Default width frames the trailing floating toolbar cleanly; `min`/`max` preserve user resizing.
+    static let commitInspectorWidth = (min: CGFloat(270), ideal: CGFloat(380), max: CGFloat(520))
+
     // Changes: file list | detail
     static let changesListWidth = (min: CGFloat(280), ideal: CGFloat(330), max: CGFloat(480))
     static let changesDetailMinWidth: CGFloat = 300
