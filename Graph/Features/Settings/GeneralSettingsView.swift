@@ -50,6 +50,8 @@ struct GeneralSettingsView: View {
 
             openIn
 
+            UpdatesSettingsSection()
+
             Section("Privacy") {
                 Toggle(isOn: $loadAvatars) {
                     SettingLabel("Show author profile pictures",

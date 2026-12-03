@@ -1,0 +1,939 @@
+#!/usr/bin/env bash
+# release — single entry point for every Graph release task on this machine.
+#
+#   ./release                    show status and the suggested next step
+#   ./release setup              one-time: .env.release, Sparkle key, update feed URL
+#   ./release doctor             check that this machine is ready to release
+#   ./release notes              scaffold release-notes/<version>.md
+#   ./release dry-run            build + sign + DMG locally (no notarize/upload/push)
+#   ./release ship               publish for real (with safety gates)
+#   ./release verify [version]   verify a published release
+#
+# All release logic still lives in scripts/release/*; this file only orchestrates.
+# Guide: docs/RELEASE_GUIDE.md
+set -euo pipefail
+
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+RS="$ROOT/scripts/release"
+# shellcheck source=scripts/release/lib.sh
+source "$RS/lib.sh"
+load_env_release
+cd "$ROOT"
+
+LOG_DIR="$GRAPH_BUILD_DIR/logs"
+DRYRUN_MARK="$GRAPH_BUILD_DIR/.dry-run-ok"
+
+usage() {
+  cat <<'EOF'
+Usage: ./release <command> [channel] [bump|version] [options]
+       ./release <command> --channel stable|beta --bump patch|minor|major [options]
+       ./release <command> --channel stable|beta --version X.Y.Z[-beta.N] [options]
+
+Commands:
+  status                      current version, live feed, commits not yet released
+  setup  [--url https://…]    one-time, safe to re-run: create .env.release, create (or read) the
+                              Sparkle key in the login Keychain and write its public half plus the
+                              feed URL into project.yml and the Xcode project (commit the result)
+  doctor                      check the environment (tools, certificate, notarization, keys, R2, git)
+  preview [channel] [bump]    show the version/build/tag that would be produced; writes nothing
+  notes   [channel] [bump]    scaffold release-notes/<version>.md for you to write
+  dry-run [channel] [bump]    full local test run, publishes nothing (same as `ship --dry-run`, ~3 min)
+  ship    [channel] [bump]    publish for real: doctor > notes > dry-run > confirm > release > verify
+  verify  [version] [--quick] check the feed, DMG, notarization and the version inside the app
+  github-release [version]    create/complete the GitHub Release of a pushed tag (recovery; safe to re-run)
+  sync                        upload the committed appcast.xml to R2 (used when recovering)
+  test                        run the release tooling's unit tests
+
+  channel: stable | beta        bump: patch | minor | major
+  Pass them positionally (`ship stable patch`), as flags (`ship --channel beta --bump minor`,
+  or `--stable` / `--beta`), or leave them out and you will be asked.
+  Exact version instead of a bump: `--version X` (alias `--tag vX`), or positionally
+  (`ship beta 1.0.0`). On beta a plain X.Y.Z becomes X.Y.Z-beta.N (next N), because beta
+  versions always carry -beta.N and tag vX.Y.Z stays free for the stable release:
+    ./release ship beta --version 1.0.0          -> 1.0.0-beta.1 (tag v1.0.0-beta.1)
+    ./release ship beta --tag v1.0.0-beta.3      -> exactly 1.0.0-beta.3
+    ./release ship stable --version 1.0.0        -> 1.0.0 (tag v1.0.0)
+  Applies to: preview, notes, dry-run, ship.
+
+Options for `ship`:
+  --dry-run         test only: doctor + notes preview + local build/sign/DMG. Never notarizes,
+                    uploads, commits or pushes; problems the real run would reject are warnings
+  --yes             skip typing the version back to confirm (only when you are sure)
+  --skip-dry-run    do not require a successful dry run first
+  --no-github-release  publish without the GitHub Release (create it later: ./release github-release)
+  --require-notes   fail when release-notes/<version>.md is missing instead of generating the
+                    notes from commit messages (feat/fix) since the previous tag
+
+Release notes: if release-notes/<version>.md exists it is used as written. Otherwise the notes
+are generated from git log, exactly as scripts/release/release.sh does, and previewed first.
+
+What a real `ship` publishes (the same scripts/release/release.sh the CI workflow runs):
+  version bump > build + sign > DMG notarized + stapled > Sparkle EdDSA signature >
+  release notes (appcast HTML + CHANGELOG.md) > DMG on R2 > commit "chore(release): vX.Y.Z"
+  + annotated tag > push > appcast.xml on R2 > GitHub Release (notes + DMG) > verify
+
+Examples:
+  ./release doctor
+  ./release dry-run beta --version 1.0.0
+  ./release dry-run --channel stable --bump patch
+  ./release ship stable patch
+  ./release ship --beta --bump minor --dry-run
+EOF
+}
+
+# ---------------------------------------------------------------------------
+# helpers
+# ---------------------------------------------------------------------------
+
+ERRORS=0 WARNINGS=0
+pass() { printf '  %s✓%s %s\n' "$_C_GRN" "$_C_RST" "$*" >&2; }
+warn() { printf '  %s!%s %s\n' "$_C_YEL" "$_C_RST" "$*" >&2; WARNINGS=$((WARNINGS + 1)); }
+fail() { printf '  %s✗%s %s\n' "$_C_RED" "$_C_RST" "$*" >&2; ERRORS=$((ERRORS + 1)); }
+hint() { printf '      %s→ %s%s\n' "$_C_BLD" "$*" "$_C_RST" >&2; }
+
+is_tty() { [[ -t 0 && -t 2 ]]; }
+
+# choose "Question" opt1 opt2 ... -> prints the first word of the chosen option
+choose() {
+  local prompt="$1"
+  shift
+  is_tty || die "missing arguments and no terminal to ask on. See ./release --help"
+  local i=1 opt ans
+  printf '\n%s\n' "$prompt" >&2
+  for opt in "$@"; do
+    printf '  %d) %s\n' "$i" "$opt" >&2
+    i=$((i + 1))
+  done
+  while true; do
+    read -r -p "> " ans </dev/tty
+    if [[ "$ans" =~ ^[0-9]+$ ]] && ((ans >= 1 && ans <= $#)); then
+      i=1
+      for opt in "$@"; do
+        if ((i == ans)); then
+          printf '%s\n' "${opt%% *}"
+          return 0
+        fi
+        i=$((i + 1))
+      done
+    fi
+    for opt in "$@"; do
+      if [[ "${opt%% *}" == "$ans" ]]; then
+        printf '%s\n' "${opt%% *}"
+        return 0
+      fi
+    done
+    echo "  pick a number from 1 to $#" >&2
+  done
+}
+
+confirm() { # confirm "Question" [default y|n]
+  local def="${2:-n}" ans prompt="[y/N]"
+  [[ "$def" == y ]] && prompt="[Y/n]"
+  is_tty || return 1
+  read -r -p "$1 $prompt " ans </dev/tty
+  ans="${ans:-$def}"
+  [[ "$ans" =~ ^[Yy] ]]
+}
+
+CHANNEL="" BUMP="" EXACT="" TARGET_ARGS=() TARGET_CLI=""
+pick_target() {
+  # reads channel and bump/version from flags or positionals, asks for whatever is missing
+  CHANNEL="$OPT_CHANNEL"
+  BUMP="$OPT_BUMP"
+  EXACT="$OPT_EXACT"
+  local p
+  for p in ${POSITIONAL[@]+"${POSITIONAL[@]}"}; do
+    case "$p" in
+      stable | beta) [[ -z "$CHANNEL" ]] && CHANNEL="$p" ;;
+      patch | minor | major) [[ -z "$BUMP" ]] && BUMP="$p" ;;
+      *)
+        if [[ "$p" =~ ^v?[0-9]+\.[0-9]+\.[0-9]+(-beta\.[0-9]+)?$ ]]; then
+          [[ -z "$EXACT" ]] && EXACT="$p"
+        else
+          die "unexpected argument '$p' (expected stable|beta, patch|minor|major, or a version like 1.0.0)"
+        fi
+        ;;
+    esac
+  done
+  [[ -n "$BUMP" && -n "$EXACT" ]] && die "use either a bump ($BUMP) or an exact version ($EXACT), not both"
+  if [[ -z "$CHANNEL" ]]; then
+    CHANNEL="$(choose "Which channel?" "stable (all users)" "beta (only users who opted into Beta)")"
+  fi
+  case "$CHANNEL" in stable | beta) ;; *) die "channel must be stable or beta (got '$CHANNEL')" ;; esac
+  if [[ -z "$BUMP" && -z "$EXACT" ]]; then
+    local opts=() b v
+    for b in patch minor major; do
+      v="$(version_field version "$CHANNEL" --bump "$b" 2>/dev/null || echo '?')"
+      opts+=("$b -> $v")
+    done
+    opts+=("exact (type a version, e.g. 1.0.0)")
+    BUMP="$(choose "Which version? (currently $(current_version))" "${opts[@]}")"
+    if [[ "$BUMP" == exact ]]; then
+      BUMP=""
+      read -r -p "Version (X.Y.Z or X.Y.Z-beta.N): " EXACT </dev/tty
+      [[ -n "$EXACT" ]] || die "no version given"
+    fi
+  fi
+  if [[ -n "$EXACT" ]]; then
+    EXACT="${EXACT#v}"
+    TARGET_ARGS=(--version "$EXACT")
+    TARGET_CLI="$CHANNEL --version $EXACT"
+    # validates channel/format/ordering; prints the reason when refused
+    "$RS/version.sh" --channel "$CHANNEL" --version "$EXACT" >/dev/null || exit 1
+  else
+    case "$BUMP" in patch | minor | major) ;; *) die "bump must be patch, minor or major (got '$BUMP')" ;; esac
+    TARGET_ARGS=(--bump "$BUMP")
+    TARGET_CLI="$CHANNEL $BUMP"
+  fi
+  log_info "target: channel ${_C_BLD}$CHANNEL${_C_RST}, ${TARGET_ARGS[0]#--} ${_C_BLD}${TARGET_ARGS[1]}${_C_RST} -> $(version_field version "$CHANNEL" "${TARGET_ARGS[@]}") (tag $(version_field tag "$CHANNEL" "${TARGET_ARGS[@]}"))"
+}
+
+current_version() { yml_value MARKETING_VERSION | head -1; }
+current_build() { yml_value CURRENT_PROJECT_VERSION | head -1; }
+
+# version_field KEY CHANNEL (--bump B | --version X) -> a value from version.sh (writes nothing)
+version_field() {
+  local key="$1" channel="$2"
+  shift 2
+  "$RS/version.sh" --channel "$channel" "$@" 2>/dev/null | sed -n "s/^${key}=//p" | head -1
+}
+
+parse_args() { # split flags from positional arguments
+  POSITIONAL=() OPT_YES=0 OPT_SKIP_DRY=0 OPT_REQUIRE_NOTES=0 OPT_QUICK=0 OPT_DRY=0
+  OPT_CHANNEL="" OPT_BUMP="" OPT_EXACT="" OPT_NO_GH=0 OPT_URL=""
+  while (($#)); do
+    case "$1" in
+      --yes) OPT_YES=1 ;;
+      --skip-dry-run) OPT_SKIP_DRY=1 ;;
+      --require-notes) OPT_REQUIRE_NOTES=1 ;;
+      --quick) OPT_QUICK=1 ;;
+      --dry-run) OPT_DRY=1 ;;
+      --no-github-release) OPT_NO_GH=1 ;;
+      --url) shift; [[ $# -gt 0 ]] || die "--url needs a value (https://updates.example.com)"; OPT_URL="$1" ;;
+      --url=*) OPT_URL="${1#*=}" ;;
+      --stable) OPT_CHANNEL=stable ;;
+      --beta) OPT_CHANNEL=beta ;;
+      --channel) shift; [[ $# -gt 0 ]] || die "--channel needs a value (stable|beta)"; OPT_CHANNEL="$1" ;;
+      --channel=*) OPT_CHANNEL="${1#*=}" ;;
+      --bump) shift; [[ $# -gt 0 ]] || die "--bump needs a value (patch|minor|major)"; OPT_BUMP="$1" ;;
+      --bump=*) OPT_BUMP="${1#*=}" ;;
+      --version | --tag) shift; [[ $# -gt 0 ]] || die "--version needs a value (e.g. 1.0.0)"; OPT_EXACT="$1" ;;
+      --version=* | --tag=*) OPT_EXACT="${1#*=}" ;;
+      -h | --help) usage; exit 0 ;;
+      -*) die "unknown option: $1 (see ./release --help)" ;;
+      *) POSITIONAL+=("$1") ;;
+    esac
+    shift
+  done
+}
+
+feed_url() { printf '%s/appcast.xml' "$(updates_base_url)"; }
+
+# ---------------------------------------------------------------------------
+# doctor
+# ---------------------------------------------------------------------------
+
+doctor_checks() {
+  ERRORS=0 WARNINGS=0
+
+  log_step "Tools"
+  local t
+  for t in git python3 xcodebuild xcrun codesign security ditto plutil hdiutil spctl curl create-dmg aws md5 caffeinate; do
+    if command -v "$t" >/dev/null 2>&1; then :; else
+      fail "missing '$t'"
+      case "$t" in create-dmg | aws) hint "brew install create-dmg awscli" ;; esac
+    fi
+  done
+  ((ERRORS)) || pass "all tools present (git, python3, xcodebuild, create-dmg, aws, ...)"
+  command -v xcodegen >/dev/null 2>&1 || { warn "'xcodegen' is not installed: cannot check that the Xcode project matches project.yml"; hint "brew install xcodegen"; }
+  if command -v xcodebuild >/dev/null 2>&1; then
+    pass "$(xcodebuild -version 2>/dev/null | tr '\n' ' ')· macOS SDK $(xcrun --sdk macosx --show-sdk-version 2>/dev/null)"
+  fi
+  if ! command -v gh >/dev/null 2>&1; then
+    fail "'gh' is not installed (needed for the GitHub Release step)"
+    hint "brew install gh && gh auth login"
+  elif ! gh auth status >/dev/null 2>&1; then
+    fail "gh is not authenticated"
+    hint "gh auth login"
+  elif ! gh repo view --json viewerPermission --jq .viewerPermission 2>/dev/null | grep -qE 'ADMIN|MAINTAIN|WRITE'; then
+    fail "gh cannot write to this repository (needed to create GitHub Releases)"
+  else
+    pass "gh is authenticated with write access to $(gh repo view --json nameWithOwner --jq .nameWithOwner 2>/dev/null)"
+  fi
+
+  log_step "Configuration (.env.release)"
+  if [[ ! -f "$ROOT/.env.release" ]]; then
+    fail ".env.release does not exist"
+    hint "./release setup, then fill in .env.release"
+  fi
+  local v missing=()
+  for v in GRAPH_SIGN_IDENTITY R2_ACCOUNT_ID R2_ACCESS_KEY_ID R2_SECRET_ACCESS_KEY R2_BUCKET GRAPH_UPDATES_BASE_URL; do
+    [[ -n "${!v:-}" ]] || missing+=("$v")
+  done
+  if ((${#missing[@]})); then
+    fail "empty variables: ${missing[*]}"
+  else
+    pass "all required variables set (values are never printed)"
+  fi
+  local base
+  base="$(updates_base_url)"
+  if [[ -n "$base" && "$base" != https://* ]]; then
+    fail "GRAPH_UPDATES_BASE_URL must be https (is '$base')"
+  elif [[ "$base" == "$GRAPH_PLACEHOLDER_BASE_URL" || "$base" == "https://graph-updates.example.com" ]]; then
+    fail "GRAPH_UPDATES_BASE_URL is still a placeholder ($base)"
+  fi
+
+  log_step "Signing and notarization"
+  local sha
+  if sha="$(resolve_sign_identity 2>/dev/null)" && [[ -n "$sha" ]]; then
+    pass "Developer ID certificate: $(identity_name_for_sha "$sha")"
+  else
+    fail "could not resolve a Developer ID certificate"
+    hint "security find-identity -v -p codesigning | grep 'Developer ID Application' -> GRAPH_SIGN_IDENTITY=<SHA-1>"
+  fi
+  if [[ -n "${ASC_API_KEY_PATH:-}" ]]; then
+    [[ -f "$ASC_API_KEY_PATH" ]] && pass "notarizing with API key: $ASC_API_KEY_PATH" || fail "ASC_API_KEY_PATH does not exist: $ASC_API_KEY_PATH"
+  else
+    local prof="${GRAPH_NOTARY_PROFILE:-$GRAPH_DEFAULT_NOTARY_PROFILE}"
+    if xcrun notarytool history --keychain-profile "$prof" >/dev/null 2>&1; then
+      pass "notarytool profile '$prof' works"
+    else
+      fail "notarytool profile '$prof' is missing or invalid"
+      hint "xcrun notarytool store-credentials $prof --apple-id <apple-id> --team-id $GRAPH_TEAM_ID --password <app-specific-password>"
+    fi
+  fi
+
+  log_step "Project"
+  local drift
+  drift="$(project_settings_drift)"
+  if [[ -n "$drift" ]]; then
+    fail "project.yml and the Xcode project disagree: $drift"
+    hint "xcodegen generate, then commit"
+  elif command -v xcodegen >/dev/null 2>&1; then
+    if xcodeproj_in_sync; then pass "the Xcode project matches project.yml"; else
+      fail "Graph.xcodeproj is not what 'xcodegen generate' produces from project.yml"
+      hint "xcodegen generate, then commit"
+    fi
+  fi
+
+  log_step "Sparkle key"
+  local project_key signing_key=""
+  project_key="$(yml_value SPARKLE_PUBLIC_ED_KEY | head -1)"
+  if [[ -n "${SPARKLE_PRIVATE_KEY_PATH:-}" ]]; then
+    signing_key="$(python3 -I "$GRAPH_APPCAST_PY" public-key --key-file "$SPARKLE_PRIVATE_KEY_PATH" 2>/dev/null || true)"
+  else
+    signing_key="$("$RS/sparkle-tool.sh" generate_keys -p 2>/dev/null | tail -1 | tr -d '[:space:]' || true)"
+    [[ "$signing_key" =~ ^[A-Za-z0-9+/]{43}=$ ]] || signing_key=""
+  fi
+  if [[ -z "$project_key" ]]; then
+    fail "SPARKLE_PUBLIC_ED_KEY in project.yml is empty"
+    hint "./release setup"
+  elif [[ -z "$signing_key" ]]; then
+    fail "could not read the Sparkle signing key from the Keychain"
+    hint "new machine: scripts/release/sparkle-tool.sh generate_keys -f <backup file>"
+  elif [[ "$signing_key" != "$project_key" ]]; then
+    fail "signing key ($signing_key) DIFFERS from SPARKLE_PUBLIC_ED_KEY in the project ($project_key)"
+    hint "do not change the project's public key: installed copies would never update again. Import the right key instead."
+  else
+    pass "signing key matches the project's public key"
+  fi
+  local feed_setting
+  feed_setting="$(yml_value GRAPH_UPDATE_FEED_URL | head -1)"
+  if [[ -z "$base" ]]; then
+    warn "cannot check the feed URL: GRAPH_UPDATES_BASE_URL is not set"
+  elif [[ "$feed_setting" != "$base/appcast.xml" ]]; then
+    fail "GRAPH_UPDATE_FEED_URL in project.yml ('$feed_setting') differs from '$base/appcast.xml'"
+    hint "./release setup --url $base"
+  else
+    pass "feed URL in the project matches"
+  fi
+
+  log_step "Cloudflare R2"
+  if [[ -n "${R2_ACCOUNT_ID:-}" && -n "${R2_ACCESS_KEY_ID:-}" && -n "${R2_SECRET_ACCESS_KEY:-}" && -n "${R2_BUCKET:-}" ]] && command -v aws >/dev/null 2>&1; then
+    if (
+      unset AWS_PROFILE AWS_SESSION_TOKEN AWS_SECURITY_TOKEN AWS_DEFAULT_PROFILE
+      export AWS_ACCESS_KEY_ID="$R2_ACCESS_KEY_ID" AWS_SECRET_ACCESS_KEY="$R2_SECRET_ACCESS_KEY"
+      export AWS_REGION=auto AWS_DEFAULT_REGION=auto AWS_EC2_METADATA_DISABLED=true AWS_PAGER=""
+      export AWS_CONFIG_FILE=/dev/null AWS_SHARED_CREDENTIALS_FILE=/dev/null
+      export AWS_REQUEST_CHECKSUM_CALCULATION=when_required AWS_RESPONSE_CHECKSUM_VALIDATION=when_required
+      aws --endpoint-url "https://${R2_ACCOUNT_ID}.r2.cloudflarestorage.com" --region auto --no-cli-pager \
+        s3api head-bucket --bucket "$R2_BUCKET" >/dev/null 2>&1
+    ); then
+      pass "R2 token can access bucket '$R2_BUCKET'"
+    else
+      fail "R2 token cannot access bucket '$R2_BUCKET' (wrong key, wrong account, or offline)"
+    fi
+  else
+    warn "skipping the R2 check (missing variables or aws)"
+  fi
+  if [[ -n "$base" ]]; then
+    local code
+    code="$(curl -s -o /dev/null -w '%{http_code}' --max-time 15 "$base/appcast.xml" || true)"
+    case "$code" in
+      200) pass "public feed answers 200: $base/appcast.xml" ;;
+      404) warn "no feed on R2 yet (expected before the first release)" ;;
+      *) fail "public feed answers '$code' ($base/appcast.xml)" ;;
+    esac
+  fi
+
+  log_step "Git and appcast"
+  local branch
+  branch="$(git symbolic-ref --quiet --short HEAD || true)"
+  if [[ "$branch" == master ]]; then pass "on master"; else warn "on '${branch:-detached HEAD}' (stable releases are cut from master)"; fi
+  if [[ -z "$(git status --porcelain --untracked-files=normal)" ]]; then
+    pass "working tree is clean"
+  else
+    fail "working tree is not clean"
+    git status --short >&2
+    hint "commit or stash before releasing"
+  fi
+  if git fetch --quiet --tags origin 2>/dev/null; then
+    local up behind ahead
+    up="$(git rev-parse --abbrev-ref --symbolic-full-name '@{u}' 2>/dev/null || true)"
+    if [[ -n "$up" ]]; then
+      behind="$(git rev-list --count "HEAD..$up")"
+      ahead="$(git rev-list --count "$up..HEAD")"
+      ((behind == 0)) && pass "not behind $up" || { fail "behind $up by $behind commit(s)"; hint "git pull"; }
+      ((ahead == 0)) || warn "ahead of $up by $ahead commit(s) (they will be pushed with the release)"
+    else
+      warn "$branch has no upstream"
+    fi
+  else
+    fail "git fetch origin failed (offline?)"
+  fi
+  if python3 -I "$GRAPH_APPCAST_PY" validate >/dev/null 2>&1; then
+    pass "appcast.xml is valid"
+  else
+    fail "appcast.xml is invalid"
+    hint "python3 -I scripts/release/appcast.py validate"
+  fi
+
+  log_step "Resources"
+  local free_gb
+  free_gb="$(df -g "$ROOT" | awk 'NR==2 {print $4}')"
+  if [[ "$free_gb" =~ ^[0-9]+$ ]] && ((free_gb < 10)); then warn "only ${free_gb} GB free (a build needs a few GB)"; else pass "${free_gb:-?} GB free"; fi
+  if [[ "$(pmset -g batt 2>/dev/null | head -1)" == *"Battery Power"* ]]; then
+    warn "running on battery; plug in while notarization runs"
+  fi
+
+  echo >&2
+  if ((ERRORS)); then
+    printf '%s%d error(s)%s, %d warning(s). Fix the ✗ items, then run ./release doctor again.\n' "$_C_RED" "$ERRORS" "$_C_RST" "$WARNINGS" >&2
+    return 1
+  fi
+  printf '%sReady%s (%d warning(s)).\n' "$_C_GRN" "$_C_RST" "$WARNINGS" >&2
+}
+
+cmd_doctor() { doctor_checks; }
+
+# ---------------------------------------------------------------------------
+# setup
+# ---------------------------------------------------------------------------
+
+# One-time configuration that ends up in the repository. Safe to run again: it never replaces an
+# existing public key, because copies already installed would stop accepting updates.
+cmd_setup() {
+  log_step "Local environment"
+  if [[ -f "$ROOT/.env.release" ]]; then
+    pass ".env.release exists"
+  else
+    (umask 077 && cp "$ROOT/.env.release.example" "$ROOT/.env.release")
+    pass "created .env.release from the example: fill it in (it is gitignored)"
+    load_env_release
+  fi
+
+  log_step "Update feed URL"
+  local base="${OPT_URL:-$(updates_base_url)}"
+  base="${base%/}"
+  if [[ -z "$base" || "$base" == *.example.com ]]; then
+    warn "no public URL yet: set GRAPH_UPDATES_BASE_URL in .env.release, or pass --url https://…, then run setup again"
+  else
+    [[ "$base" =~ ^https://[A-Za-z0-9.-]+(:[0-9]+)?(/[A-Za-z0-9._~/-]*)?$ ]] || die "not a usable https URL: $base"
+    set_project_setting GRAPH_UPDATE_FEED_URL "$base/appcast.xml"
+    pass "feed URL: $base/appcast.xml"
+    [[ "$(updates_base_url)" == "$base" ]] || warn "set GRAPH_UPDATES_BASE_URL=$base in .env.release too"
+  fi
+
+  log_step "Sparkle key (Keychain account ${GRAPH_SPARKLE_ACCOUNT:-$GRAPH_BUNDLE_ID})"
+  local project_key public_key
+  project_key="$(yml_value SPARKLE_PUBLIC_ED_KEY | head -1)"
+  if [[ -n "${SPARKLE_PRIVATE_KEY_PATH:-}" ]]; then
+    public_key="$(python3 -I "$GRAPH_APPCAST_PY" public-key --key-file "$SPARKLE_PRIVATE_KEY_PATH")" ||
+      die "SPARKLE_PRIVATE_KEY_PATH is not a Sparkle private key"
+  else
+    "$RS/sparkle-tool.sh" --path >/dev/null || die "could not get Sparkle's tools"
+    public_key="$("$RS/sparkle-tool.sh" generate_keys -p 2>/dev/null | tail -1 | tr -d '[:space:]' || true)"
+    if [[ ! "$public_key" =~ ^[A-Za-z0-9+/]{43}=$ ]]; then
+      [[ -z "$project_key" ]] ||
+        die "project.yml already has a public key but its private key is not in this Keychain. Import your backup: scripts/release/sparkle-tool.sh generate_keys -f <file>"
+      log_info "creating a new EdDSA key pair in the login Keychain"
+      "$RS/sparkle-tool.sh" generate_keys >&2 || die "generate_keys failed"
+      public_key="$("$RS/sparkle-tool.sh" generate_keys -p | tail -1 | tr -d '[:space:]')"
+    fi
+  fi
+  [[ "$public_key" =~ ^[A-Za-z0-9+/]{43}=$ ]] || die "could not read the public key"
+  if [[ -z "$project_key" ]]; then
+    set_project_setting SPARKLE_PUBLIC_ED_KEY "$public_key"
+    pass "wrote the public key $public_key"
+  elif [[ "$project_key" == "$public_key" ]]; then
+    pass "public key already set and matches"
+  else
+    die "the signing key ($public_key) differs from SPARKLE_PUBLIC_ED_KEY in project.yml ($project_key). Not replacing it: installed copies would never update again."
+  fi
+
+  cat >&2 <<EOF
+
+Next:
+  1. BACK UP THE PRIVATE KEY now and keep it in a password manager (losing it strands every installed copy):
+       scripts/release/sparkle-tool.sh generate_keys -x <file outside the repo>
+  2. git diff project.yml Graph.xcodeproj   then commit and push
+  3. ./release doctor
+EOF
+}
+
+# ---------------------------------------------------------------------------
+# status / preview
+# ---------------------------------------------------------------------------
+
+cmd_status() {
+  local last_tag n
+  last_tag="$(git describe --tags --abbrev=0 --match 'v*' 2>/dev/null || true)"
+  log_step "Graph on this machine"
+  printf '  project version    : %s (build %s)\n' "$(current_version)" "$(current_build)" >&2
+  printf '  branch             : %s\n' "$(git symbolic-ref --quiet --short HEAD || echo detached)" >&2
+  printf '  latest release tag : %s\n' "${last_tag:-none yet}" >&2
+  if [[ -n "$last_tag" ]]; then
+    n="$(git rev-list --count "$last_tag..HEAD" --no-merges)"
+    printf '  unreleased commits : %s\n' "$n" >&2
+  else
+    printf '  unreleased commits : %s (no tag yet)\n' "$(git rev-list --count HEAD --no-merges)" >&2
+  fi
+
+  log_step "Live feed"
+  local base live
+  base="$(updates_base_url)"
+  if [[ -z "$base" ]]; then
+    echo "  GRAPH_UPDATES_BASE_URL is not set" >&2
+  else
+    live="$(curl -sf --max-time 15 "$base/appcast.xml" || true)"
+    if [[ -z "$live" ]]; then
+      echo "  no public feed yet ($base/appcast.xml)" >&2
+    else
+      printf '%s' "$live" | python3 -I -c '
+import sys, re
+x = sys.stdin.read()
+items = re.findall(r"<item>.*?</item>", x, re.S)
+print("  %d item(s) in the feed" % len(items))
+for it in items[:3]:
+    v = re.search(r"shortVersionString>([^<]+)", it)
+    b = re.search(r"<sparkle:version>([^<]+)", it)
+    c = re.search(r"<sparkle:channel>([^<]+)", it)
+    print("   - %s (build %s, %s)" % (v and v.group(1), b and b.group(1), c.group(1) if c else "stable"))
+' >&2
+    fi
+  fi
+
+  log_step "Next"
+  if [[ -n "$(git status --porcelain)" ]]; then
+    echo "  working tree is not clean: commit first." >&2
+  else
+    echo "  ./release doctor          check the environment" >&2
+    echo "  ./release ship            publish" >&2
+  fi
+}
+
+cmd_preview() {
+  pick_target
+  "$RS/version.sh" --channel "$CHANNEL" "${TARGET_ARGS[@]}"
+}
+
+# ---------------------------------------------------------------------------
+# notes
+# ---------------------------------------------------------------------------
+
+notes_path() { printf '%s/release-notes/%s.md' "$ROOT" "$1"; }
+
+# notes_preview VERSION [LINES] — show what the appcast will carry, rendered by the same
+# code release.sh uses (the hand-written file when present, else git log since the last tag).
+notes_preview() {
+  local version="$1" lines="${2:-15}" tmp
+  tmp="$(mktemp)"
+  if python3 -I "$GRAPH_APPCAST_PY" notes --version "$version" --repo "$ROOT" --out "$tmp" >/dev/null 2>&1; then
+    sed -e 's/<style>.*<\/style>//' "$tmp" |
+      sed -e 's/<\/li>/\n/g' -e 's/<li>/- /g' -e 's/<[^>]*>//g' -e 's/&amp;/\&/g' |
+      grep -v '^[[:space:]]*$' | head -n "$lines" | sed 's/^/      | /' >&2
+  else
+    warn "could not render the release notes"
+  fi
+  rm -f "$tmp"
+}
+
+cmd_notes() {
+  pick_target
+  local version path last_tag
+  version="$(version_field version "$CHANNEL" "${TARGET_ARGS[@]}")"
+  [[ -n "$version" ]] || die "could not compute the version"
+  path="$(notes_path "$version")"
+  if [[ -f "$path" ]]; then
+    log_info "already exists: $path"
+    echo "Edit it, then commit: git add release-notes && git commit -m 'docs: release notes $version'" >&2
+    return 0
+  fi
+  mkdir -p "$ROOT/release-notes"
+  last_tag="$(git describe --tags --abbrev=0 --match 'v*' 2>/dev/null || true)"
+  {
+    echo "### New"
+    echo
+    if [[ -n "$last_tag" ]]; then
+      git log "$last_tag..HEAD" --no-merges --format='%s' | grep -E '^feat' | sed -E 's/^feat(\([^)]*\))?!?: */- /' || true
+    fi
+    echo "- TODO: describe what is new, one line per item"
+    echo
+    echo "### Fixed"
+    echo
+    if [[ -n "$last_tag" ]]; then
+      git log "$last_tag..HEAD" --no-merges --format='%s' | grep -E '^fix' | sed -E 's/^fix(\([^)]*\))?!?: */- /' || true
+    fi
+    echo "- TODO: describe what was fixed (delete this section if nothing)"
+  } >"$path"
+  log_ok "created ${path#"$ROOT"/}"
+  if [[ -z "$last_tag" ]]; then
+    log_warn "the repo has no tags yet, so nothing was pre-filled from git log: write the notes by hand, keep them short"
+  fi
+  cat >&2 <<EOF
+
+Next:
+  1. Edit the file (headings, bullets, **bold**, \`code\` work); remove every TODO line
+  2. git add release-notes && git commit -m "docs: release notes $version" && git push
+EOF
+}
+
+# ---------------------------------------------------------------------------
+# dry-run
+# ---------------------------------------------------------------------------
+
+run_release() { # run_release LOGFILE args... -> runs release.sh, logs it, keeps the Mac awake
+  local logfile="$1"
+  shift
+  mkdir -p "$LOG_DIR"
+  log_info "log: ${logfile#"$ROOT"/}"
+  local rc=0
+  if command -v caffeinate >/dev/null 2>&1; then
+    caffeinate -i "$RS/release.sh" "$@" 2>&1 | tee "$logfile" || rc=$?
+  else
+    "$RS/release.sh" "$@" 2>&1 | tee "$logfile" || rc=$?
+  fi
+  # with pipefail, rc is the failing exit code of release.sh (or tee)
+  return "$rc"
+}
+
+cmd_dry_run() {
+  OPT_DRY=1
+  cmd_ship
+}
+
+# ---------------------------------------------------------------------------
+# ship
+# ---------------------------------------------------------------------------
+
+cmd_ship() {
+  pick_target
+  local version build tag branch notes
+  version="$(version_field version "$CHANNEL" "${TARGET_ARGS[@]}")"
+  build="$(version_field build_number "$CHANNEL" "${TARGET_ARGS[@]}")"
+  tag="$(version_field tag "$CHANNEL" "${TARGET_ARGS[@]}")"
+  [[ -n "$version" && -n "$build" && -n "$tag" ]] || die "could not compute the version (version.sh failed)"
+  branch="$(git symbolic-ref --quiet --short HEAD || echo detached)"
+  notes="$(notes_path "$version")"
+
+  EXTRA_ARGS=()
+  ((OPT_NO_GH)) && EXTRA_ARGS+=(--no-github-release)
+  local total=5
+  ((OPT_DRY)) && total=3
+  ((OPT_DRY)) && log_warn "DRY RUN: nothing will be notarized, uploaded, committed or pushed"
+
+  log_step "1/$total Environment check"
+  if ! doctor_checks; then
+    if ((OPT_DRY)); then
+      warn "doctor found problems; a real release would stop here. Continuing because this is a dry run."
+    else
+      die "the environment is not ready. Fix the ✗ items and run again."
+    fi
+  fi
+
+  log_step "2/$total Release notes"
+  if [[ -f "$notes" ]]; then
+    local notes_problem=""
+    if grep -q 'TODO' "$notes"; then
+      notes_problem="${notes#"$ROOT"/} still has TODO lines. Finish (or delete) them."
+    elif ! git ls-files --error-unmatch "$notes" >/dev/null 2>&1; then
+      notes_problem="${notes#"$ROOT"/} is not committed (git add release-notes && git commit -m 'docs: release notes $version')."
+    fi
+    if [[ -n "$notes_problem" ]]; then
+      if ((OPT_DRY)); then warn "$notes_problem A real release would stop here."; else die "$notes_problem"; fi
+    else
+      pass "using your hand-written release-notes/$version.md"
+    fi
+  elif ((OPT_REQUIRE_NOTES)); then
+    die "release-notes/$version.md does not exist (--require-notes). Run: ./release notes $TARGET_CLI"
+  else
+    warn "no release-notes/$version.md: notes will be generated from commit messages"
+    echo "      (feat/fix since the previous tag; write release-notes/$version.md to override)" >&2
+  fi
+  echo "    Notes users will see:" >&2
+  notes_preview "$version"
+
+  log_step "3/$total Dry run"
+  local mark="" want
+  want="$(git rev-parse HEAD) $CHANNEL $version"
+  [[ -f "$DRYRUN_MARK" ]] && mark="$(cat "$DRYRUN_MARK")"
+  if ((OPT_DRY)); then
+    if run_release "$LOG_DIR/dry-run-${version}-$(date +%Y%m%d-%H%M%S).log" --channel "$CHANNEL" "${TARGET_ARGS[@]}" --dry-run ${EXTRA_ARGS[@]+"${EXTRA_ARGS[@]}"}; then
+      mkdir -p "$GRAPH_BUILD_DIR"
+      printf '%s\n' "$want" >"$DRYRUN_MARK"
+      log_ok "dry run succeeded for $version (DMG: build/release/Graph-$version.dmg, not notarized: never publish it)."
+      echo "  Publish for real with: ./release ship $TARGET_CLI" >&2
+      return 0
+    fi
+    rm -f "$DRYRUN_MARK"
+    die "dry run failed. See the output above."
+  fi
+  if [[ "$mark" == "$want" ]]; then
+    pass "a dry run already succeeded on this exact commit for $version"
+  elif ((OPT_SKIP_DRY)); then
+    warn "skipping the dry run (--skip-dry-run)"
+  else
+    echo "  no successful dry run for this commit yet (~3 min, no notarize/upload)." >&2
+    if confirm "  Run the dry run now?" y; then
+      run_release "$LOG_DIR/dry-run-${version}-$(date +%Y%m%d-%H%M%S).log" --channel "$CHANNEL" "${TARGET_ARGS[@]}" --dry-run ${EXTRA_ARGS[@]+"${EXTRA_ARGS[@]}"} ||
+        die "dry run failed, stopping."
+      printf '%s\n' "$want" >"$DRYRUN_MARK"
+      pass "dry run succeeded"
+    else
+      die "a dry run is required first (or pass --skip-dry-run)"
+    fi
+  fi
+
+  log_step "4/$total Confirm"
+  cat >&2 <<EOF
+  About to publish FOR REAL:
+
+    version   $version  (build $build, channel $CHANNEL)
+    tag       $tag
+    branch    $branch
+    DMG       $(updates_base_url)/releases/Graph-$version.dmg
+    feed      $(feed_url)
+
+  What happens: notarize with Apple (a few minutes) > upload the DMG to R2 >
+  CHANGELOG.md entry > commit "chore(release): $tag" + tag > push to origin >
+  publish the feed > GitHub Release $tag$( [[ "$CHANNEL" == beta ]] && printf ' (pre-release)') with the DMG > verify.
+  Right after the last step, users will be offered this version on update check.
+  Users who already updated cannot be downgraded; a DMG on R2 is never overwritten.
+
+EOF
+  if ((OPT_YES)); then
+    warn "--yes: skipping the type-the-version confirmation"
+  else
+    is_tty || die "a terminal is required to confirm (or pass --yes)"
+    local typed
+    read -r -p "  Type '$version' to confirm (Enter to cancel): " typed </dev/tty
+    [[ "$typed" == "$version" ]] || die "cancelled, nothing was changed."
+  fi
+
+  log_step "5/$total Release"
+  local logfile
+  logfile="$LOG_DIR/release-${version}-$(date +%Y%m%d-%H%M%S).log"
+  if run_release "$logfile" --channel "$CHANNEL" "${TARGET_ARGS[@]}" ${EXTRA_ARGS[@]+"${EXTRA_ARGS[@]}"}; then
+    rm -f "$DRYRUN_MARK"
+    log_ok "released $version"
+    cmd_verify "$version" || {
+      log_warn "released, but verification found problems: see above"
+      return 1
+    }
+  else
+    cat >&2 <<EOF
+
+${_C_RED}The release stopped part-way.${_C_RST}
+  - Full log: ${logfile#"$ROOT"/}
+  - release.sh printed the exact recovery commands for the failed step: scroll up and follow them.
+  - Before upload  -> git checkout -- project.yml Graph.xcodeproj/project.pbxproj appcast.xml CHANGELOG.md, then run again.
+  - After upload   -> commit/tag/push as instructed, then ./release sync
+  - Only the GitHub Release failed -> the release is live; run ./release github-release $version
+  - Details: docs/RELEASE_GUIDE.md
+EOF
+    return 1
+  fi
+}
+
+# ---------------------------------------------------------------------------
+# verify
+# ---------------------------------------------------------------------------
+
+cmd_verify() {
+  local version="${1:-}"
+  if [[ -z "$version" ]]; then
+    version="$(git describe --tags --abbrev=0 --match 'v*' 2>/dev/null | sed 's/^v//' || true)"
+    [[ -n "$version" ]] || die "no tags yet; pass a version: ./release verify 1.0.1"
+    log_info "verifying the latest release: $version"
+  fi
+  ERRORS=0 WARNINGS=0
+  local base tag="v$version" dmg_url tmp live code length tmp_gh line
+  tmp_gh="$(mktemp)"
+  base="$(updates_base_url)"
+  [[ -n "$base" ]] || die "GRAPH_UPDATES_BASE_URL is not set"
+  dmg_url="$base/releases/Graph-$version.dmg"
+
+  log_step "Git"
+  git fetch --quiet --tags origin 2>/dev/null || warn "git fetch failed"
+  git rev-parse --verify --quiet "refs/tags/$tag" >/dev/null && pass "tag $tag exists locally" || fail "tag $tag not found"
+  if git ls-remote --exit-code --tags origin "refs/tags/$tag" >/dev/null 2>&1; then
+    pass "tag $tag is on origin"
+  else
+    fail "tag $tag is NOT on origin"
+  fi
+  python3 -I "$GRAPH_APPCAST_PY" validate >/dev/null 2>&1 && pass "appcast.xml (git) is valid" || fail "appcast.xml (git) is invalid"
+  grep -q "shortVersionString>$version<" "$GRAPH_APPCAST" && pass "appcast.xml in git contains $version" || fail "appcast.xml in git does not contain $version"
+
+  if python3 -I "$GRAPH_APPCAST_PY" changelog --version "$version" --extract >/dev/null 2>&1; then
+    pass "CHANGELOG.md has an entry for $version"
+  else
+    fail "CHANGELOG.md has no entry for $version"
+  fi
+
+  log_step "GitHub Release"
+  local gh_json expect_pre
+  expect_pre=false
+  [[ "$version" == *-beta.* ]] && expect_pre=true
+  if ! command -v gh >/dev/null 2>&1; then
+    fail "gh is not installed; cannot check the GitHub Release"
+  elif gh_json="$(gh release view "$tag" --json url,isPrerelease,isDraft,assets 2>/dev/null)"; then
+    pass "GitHub Release $tag exists: $(printf '%s' "$gh_json" | python3 -I -c 'import json,sys; print(json.load(sys.stdin)["url"])')"
+    printf '%s' "$gh_json" | python3 -I -c '
+import json, sys
+d = json.load(sys.stdin)
+expect_pre, asset, length = sys.argv[1] == "true", sys.argv[2], sys.argv[3]
+problems = []
+if d["isDraft"]:
+    problems.append("it is still a draft")
+if d["isPrerelease"] != expect_pre:
+    problems.append("pre-release flag is %s, expected %s" % (d["isPrerelease"], expect_pre))
+sizes = {a["name"]: str(a["size"]) for a in d["assets"]}
+if asset not in sizes:
+    problems.append("asset %s is not attached" % asset)
+elif length and sizes[asset] != length:
+    problems.append("asset is %s bytes, appcast says %s" % (sizes[asset], length))
+print("\n".join(problems))
+sys.exit(1 if problems else 0)
+' "$expect_pre" "Graph-$version.dmg" "$(grep -o "Graph-$version.dmg\" length=\"[0-9]*" "$GRAPH_APPCAST" | grep -o '[0-9]*$' || true)" >"$tmp_gh" 2>&1 &&
+      pass "GitHub Release is $( [[ $expect_pre == true ]] && echo pre-release || echo published) with Graph-$version.dmg attached (size matches)" ||
+      { while IFS= read -r line; do fail "GitHub Release: $line"; done <"$tmp_gh"; hint "./release github-release $version"; }
+  else
+    fail "no GitHub Release for $tag"
+    hint "./release github-release $version"
+  fi
+
+  log_step "Public feed"
+  tmp="$(mktemp -d)"
+  # The trap removes itself: a RETURN trap would otherwise fire again in the caller, where $tmp is gone.
+  trap 'hdiutil detach "$tmp/mnt" -quiet >/dev/null 2>&1 || true; rm -rf "$tmp"; trap - RETURN' RETURN
+  live="$tmp/live-appcast.xml"
+  if curl -sf --max-time 20 -o "$live" "$base/appcast.xml"; then
+    if grep -q "shortVersionString>$version<" "$live"; then pass "public feed contains $version"; else fail "public feed does NOT contain $version yet"; fi
+    if diff -q "$live" "$GRAPH_APPCAST" >/dev/null 2>&1; then
+      pass "public feed is identical to appcast.xml in git"
+    else
+      warn "public feed differs from appcast.xml in git (CDN cache is 60s? retry in a minute)"
+    fi
+  else
+    fail "could not download $base/appcast.xml"
+  fi
+
+  log_step "DMG"
+  code="$(curl -sI --max-time 20 -o /dev/null -w '%{http_code}' "$dmg_url" || true)"
+  if [[ "$code" == 200 ]]; then pass "DMG answers 200: $dmg_url"; else fail "DMG answers '$code': $dmg_url"; fi
+
+  if ((OPT_QUICK)); then
+    warn "--quick: skipping the DMG download and notarization checks"
+  elif [[ "$code" == 200 ]]; then
+    local dmg="$tmp/Graph-$version.dmg"
+    if curl -sfL --max-time 300 -o "$dmg" "$dmg_url"; then
+      length="$(file_size "$dmg")"
+      if grep -q "length=\"$length\"" "$GRAPH_APPCAST"; then pass "size matches the appcast ($length bytes)"; else fail "DMG size ($length) differs from length in the appcast"; fi
+      if spctl -a -t open --context context:primary-signature -v "$dmg" 2>&1 | tee "$tmp/spctl.txt" | grep -q accepted; then
+        pass "Gatekeeper accepts the DMG ($(grep -o 'source=.*' "$tmp/spctl.txt" | head -1))"
+      else
+        fail "Gatekeeper rejects the DMG"
+      fi
+      if xcrun stapler validate "$dmg" >/dev/null 2>&1; then pass "notarization ticket is stapled"; else fail "the DMG is not stapled/notarized"; fi
+      mkdir -p "$tmp/mnt"
+      if hdiutil attach "$dmg" -mountpoint "$tmp/mnt" -nobrowse -readonly -quiet >/dev/null 2>&1; then
+        local app="$tmp/mnt/$GRAPH_APP_NAME.app"
+        if [[ -d "$app" ]]; then
+          local sv bv
+          sv="$(plist_value "$app/Contents/Info.plist" CFBundleShortVersionString)"
+          bv="$(plist_value "$app/Contents/Info.plist" CFBundleVersion)"
+          [[ "$sv" == "$version" ]] && pass "app reports version $sv (build $bv)" || fail "app reports version '$sv', expected $version"
+          grep -q "<sparkle:version>$bv<" "$GRAPH_APPCAST" && pass "build $bv matches sparkle:version in the appcast" || fail "build $bv is not in the appcast"
+          codesign --verify --deep --strict "$app" >/dev/null 2>&1 && pass "app code signature is valid" || fail "app code signature is invalid"
+        else
+          fail "$GRAPH_APP_NAME.app not found inside the DMG"
+        fi
+        hdiutil detach "$tmp/mnt" -quiet >/dev/null 2>&1 || true
+      else
+        fail "could not mount the DMG"
+      fi
+    else
+      fail "could not download the DMG"
+    fi
+  fi
+
+  rm -f "$tmp_gh"
+  echo >&2
+  if ((ERRORS)); then
+    printf '%s%d error(s)%s while verifying %s\n' "$_C_RED" "$ERRORS" "$_C_RST" "$version" >&2
+    return 1
+  fi
+  printf '%s%s looks good%s. One manual step left: on a Mac with the previous version, Graph > Check for Updates… (docs/RELEASE_GUIDE.md).\n' "$_C_GRN" "$version" "$_C_RST" >&2
+}
+
+# ---------------------------------------------------------------------------
+# sync / test
+# ---------------------------------------------------------------------------
+
+cmd_sync() { exec "$RS/sync-appcast.sh" "$@"; }
+cmd_github_release() {
+  local version="${1:-}"
+  if [[ -z "$version" ]]; then
+    version="$(git describe --tags --abbrev=0 --match 'v*' 2>/dev/null | sed 's/^v//' || true)"
+    [[ -n "$version" ]] || die "no tags yet; pass a version: ./release github-release 1.0.1"
+  fi
+  shift || true
+  exec "$RS/github-release.sh" --version "$version" "$@"
+}
+cmd_test() { exec python3 -I -m unittest discover "$RS/tests"; }
+
+# ---------------------------------------------------------------------------
+# main
+# ---------------------------------------------------------------------------
+
+main() {
+  local cmd="${1:-status}"
+  [[ $# -gt 0 ]] && shift
+  case "$cmd" in
+    status) cmd_status ;;
+    setup) parse_args "$@"; cmd_setup ;;
+    doctor) cmd_doctor ;;
+    preview) parse_args "$@"; cmd_preview ;;
+    notes) parse_args "$@"; cmd_notes ;;
+    dry-run | dryrun) parse_args "$@"; cmd_dry_run ;;
+    ship) parse_args "$@"; cmd_ship ;;
+    verify) parse_args "$@"; cmd_verify "${POSITIONAL[0]:-}" ;;
+    sync) cmd_sync "$@" ;;
+    github-release | gh-release) cmd_github_release "$@" ;;
+    test) cmd_test ;;
+    help | -h | --help) usage ;;
+    *) usage >&2; die "unknown command: $cmd" ;;
+  esac
+}
+
+main "$@"

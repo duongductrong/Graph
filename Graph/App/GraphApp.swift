@@ -49,6 +49,7 @@ struct GraphApp: App {
 final class GraphAppDelegate: NSObject, NSApplicationDelegate {
     func applicationDidFinishLaunching(_ notification: Notification) {
         AppTheme.current().apply()
+        AppUpdater.shared.start()
     }
 }
 
@@ -59,6 +60,9 @@ struct GraphCommands: Commands {
     @FocusedValue(\.workspaceStore) private var workspace
 
     var body: some Commands {
+        CommandGroup(after: .appInfo) {
+            CheckForUpdatesButton()
+        }
         CommandGroup(replacing: .newItem) {
             Button("New Tab…") {
                 WorkspaceStore.shared.presentOpenRepository()
@@ -197,5 +201,13 @@ struct GraphCommands: Commands {
         }
 
         return .none
+    }
+}
+
+/// "Check for Updates…" in the app menu. A view of its own so that the menu item follows the updater's state.
+private struct CheckForUpdatesButton: View {
+    var body: some View {
+        Button("Check for Updates…") { AppUpdater.shared.checkForUpdates() }
+            .disabled(!AppUpdater.shared.canCheckForUpdates)
     }
 }

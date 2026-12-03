@@ -2,7 +2,16 @@
   "object": {
     "pins": [
       {
-        "package": "swift-tree-sitter",
+        "package": "Sparkle",
+        "repositoryURL": "https://github.com/sparkle-project/Sparkle",
+        "state": {
+          "branch": null,
+          "revision": "ab7d71291238df6e0492143b120c9b696a35f603",
+          "version": "2.10.1"
+        }
+      },
+      {
+        "package": "SwiftTreeSitter",
         "repositoryURL": "https://github.com/tree-sitter/swift-tree-sitter",
         "state": {
           "branch": null,
@@ -11,7 +20,7 @@
         }
       },
       {
-        "package": "tree-sitter",
+        "package": "TreeSitter",
         "repositoryURL": "https://github.com/tree-sitter/tree-sitter",
         "state": {
           "branch": null,
@@ -29,7 +38,7 @@
         }
       },
       {
-        "package": "tree-sitter-typescript",
+        "package": "TreeSitterTypeScript",
         "repositoryURL": "https://github.com/tree-sitter/tree-sitter-typescript",
         "state": {
           "branch": null,

@@ -13,6 +13,9 @@ settings:
     CODE_SIGN_STYLE: Automatic
     CODE_SIGN_IDENTITY: "-"
 packages:
+  Sparkle:
+    url: https://github.com/sparkle-project/Sparkle
+    from: 2.10.1
   SwiftTreeSitter:
     url: https://github.com/tree-sitter/swift-tree-sitter
     from: 0.9.0
@@ -40,6 +43,7 @@ targets:
         codeSign: true
         copy:
           destination: executables
+      - package: Sparkle
       - package: SwiftTreeSitter
       - package: TreeSitterSwift
       - package: TreeSitterPython
@@ -50,6 +54,11 @@ targets:
         PRODUCT_BUNDLE_IDENTIFIER: com.trongduong.graph
         PRODUCT_NAME: Graph
         GENERATE_INFOPLIST_FILE: YES
+        # Merged with the generated keys; holds the ones that have no INFOPLIST_KEY_ form.
+        INFOPLIST_FILE: Config/Info.plist
+        # In-app updates. `./release setup` writes both (docs/RELEASE_GUIDE.md); keep them quoted.
+        GRAPH_UPDATE_FEED_URL: "https://updates.example.com/appcast.xml"
+        SPARKLE_PUBLIC_ED_KEY: ""
         INFOPLIST_KEY_CFBundleDisplayName: Graph
         INFOPLIST_KEY_LSApplicationCategoryType: public.app-category.developer-tools
         INFOPLIST_KEY_NSHumanReadableCopyright: "© 2026 Trong Duong"

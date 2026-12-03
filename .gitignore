@@ -8,3 +8,10 @@ xcuserdata/
 .swiftpm/
 **/xcshareddata/swiftpm/configuration/
 .claude/settings.local.json
+
+# Release tooling (scripts/release)
+.env.release
+*.p8
+*.p12
+sparkle_private_key*
+__pycache__/

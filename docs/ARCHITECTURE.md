@@ -25,7 +25,9 @@ Graph/
   Core/           No UI. Git, Diff, Merge, Graph layout, AI, Avatars, Settings, Models, Formatting
   Resources/      Asset catalog
 GraphTests/       Unit and workflow tests (Core + store)
-docs/             DESIGN_SYSTEM.md, ARCHITECTURE.md
+Config/           Info.plist keys merged into the generated one (update feed and key)
+scripts/release/  Release tooling, driven by ./release and .github/workflows/release.yml
+docs/             DESIGN_SYSTEM.md, ARCHITECTURE.md, RELEASE_GUIDE.md
 ```
 
 A feature folder holds everything for that screen: its views, its view model or session
@@ -84,6 +86,14 @@ and `RowControlButton` in `Components/RowControls.swift`.
 path), Diff (`WindowGroup(for: DiffWindowRequest.self)`), Settings, and in Debug the Design System
 window. Menu commands live in `App/` and reach the active repository through
 `focusedSceneValue(\.repositoryStore)`.
+
+## Releases and updates
+
+`./release` (local) and `.github/workflows/release.yml` (CI) both call `scripts/release/release.sh`;
+see `RELEASE_GUIDE.md`. `project.yml` holds the version, build number, update feed URL and Sparkle
+public key, and the tooling writes the same values into the committed pbxproj. In the app,
+`App/AppUpdater` wraps Sparkle and is off in Debug builds; `Core/Updates` decides whether a build can
+update and which channel it follows.
 
 ## Adding a feature
 
