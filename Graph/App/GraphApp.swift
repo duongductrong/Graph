@@ -3,6 +3,7 @@ import SwiftUI
 
 @main
 struct GraphApp: App {
+    @NSApplicationDelegateAdaptor(GraphAppDelegate.self) private var appDelegate
     @State private var appState = AppState.shared
     @State private var workspace = WorkspaceStore.shared
 
@@ -13,6 +14,9 @@ struct GraphApp: App {
             WorkspaceWindow()
                 .environment(appState)
                 .environment(workspace)
+                #if DEBUG
+                .opensSettingsOnLaunch()
+                #endif
         }
         .defaultSize(width: 1440, height: 900)
         .windowToolbarStyle(.unified(showsTitle: false))
@@ -39,6 +43,12 @@ struct GraphApp: App {
         #endif
 
         Settings { SettingsView() }
+    }
+}
+
+final class GraphAppDelegate: NSObject, NSApplicationDelegate {
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        AppTheme.current().apply()
     }
 }
 

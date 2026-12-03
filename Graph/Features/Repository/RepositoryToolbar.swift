@@ -3,7 +3,7 @@ import SwiftUI
 struct RepositoryToolbar: ToolbarContent {
     @Bindable var store: RepositoryStore
     @Bindable var workspace: WorkspaceStore
-    @AppStorage("graph.pullMode") private var pullModeRaw = GitRepository.PullMode.merge.rawValue
+    @AppStorage(GitSettings.pullModeKey) private var pullModeRaw = GitRepository.PullMode.merge.rawValue
     @FocusState private var branchNameFocused: Bool
 
     var body: some ToolbarContent {

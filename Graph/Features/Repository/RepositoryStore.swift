@@ -149,7 +149,7 @@ final class RepositoryStore {
     var focusCommitSummaryToken = 0
     var toggleAmendToken = 0
     var jumpToHeadToken = 0
-    var showRemoteBranches = true
+    var showRemoteBranches = HistorySettings.showsRemoteBranches()
     var branchFilter: String? = nil        // nil = show all
     var searchText = ""
 
@@ -362,9 +362,9 @@ final class RepositoryStore {
         do {
             let list: [Commit]
             if let filter = branchFilter {
-                list = try await repo.log(all: false, ref: filter)
+                list = try await repo.log(limit: HistorySettings.limit(), all: false, ref: filter)
             } else {
-                list = try await repo.log(all: true, includeRemotes: showRemoteBranches)
+                list = try await repo.log(limit: HistorySettings.limit(), all: true, includeRemotes: showRemoteBranches)
             }
             AvatarStore.shared.register(commits: list, remotes: remotes)
             // Everything below that scales with the history runs off the main thread, on value-type snapshots.
@@ -517,8 +517,8 @@ final class RepositoryStore {
     // MARK: - Remote operations
 
     var pullMode: GitRepository.PullMode {
-        get { GitRepository.PullMode(rawValue: UserDefaults.standard.string(forKey: "graph.pullMode") ?? "") ?? .merge }
-        set { UserDefaults.standard.set(newValue.rawValue, forKey: "graph.pullMode") }
+        get { GitRepository.PullMode(rawValue: UserDefaults.standard.string(forKey: GitSettings.pullModeKey) ?? "") ?? .merge }
+        set { UserDefaults.standard.set(newValue.rawValue, forKey: GitSettings.pullModeKey) }
     }
 
     func presentAddRemote() {
@@ -530,11 +530,15 @@ final class RepositoryStore {
         remoteEditor = .edit(remote)
     }
 
-    func fetch() async { await perform("Fetching…", success: "Fetched all remotes") { try await $0.fetch() } }
+    func fetch() async {
+        let prune = GitSettings.prunesOnFetch()
+        await perform("Fetching…", success: "Fetched all remotes") { try await $0.fetch(prune: prune) }
+    }
 
     func fetch(remote name: String, failurePrefix: String? = nil) async {
+        let prune = GitSettings.prunesOnFetch()
         await perform("Fetching \(name)…", success: "Fetched \(name)", remote: name, failurePrefix: failurePrefix) {
-            try await $0.fetch(remote: name)
+            try await $0.fetch(remote: name, prune: prune)
         }
     }
 

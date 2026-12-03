@@ -19,8 +19,7 @@ struct DiffContentView: View {
         self.repo = repo
         self.source = source
         self.refreshToken = refreshToken
-        let m = DiffViewModel(repo: repo, source: source)
-        m.hunkEditing = hunkActions != nil
+        let m = DiffViewModel(repo: repo, source: source, hunkEditing: hunkActions != nil)
         m.hunkHandler = hunkActions
         _model = State(initialValue: m)
     }

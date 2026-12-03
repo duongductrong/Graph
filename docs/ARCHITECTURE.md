@@ -20,9 +20,9 @@ Graph/
     Changes/      Working copy, staging, commit composer, stash detail
     Diff/         Diff viewer, diff window, file history panel
     Merge/        Three-way conflict resolver
-    Settings/     Settings scene
+    Settings/     Settings window, one file per pane
     DesignSystem/ Living catalogue (Debug only)
-  Core/           No UI. Git, Diff, Merge, Graph layout, AI, Avatars, Models, Formatting
+  Core/           No UI. Git, Diff, Merge, Graph layout, AI, Avatars, Settings, Models, Formatting
   Resources/      Asset catalog
 GraphTests/       Unit and workflow tests (Core + store)
 docs/             DESIGN_SYSTEM.md, ARCHITECTURE.md
@@ -100,6 +100,7 @@ window. Menu commands live in `App/` and reach the active repository through
 |----------|--------|
 | `GRAPH_OPEN_REPO=/path` | open a repository at launch |
 | `GRAPH_OPEN_DESIGN_SYSTEM=1` | (Debug) open the catalogue at launch |
+| `GRAPH_OPEN_SETTINGS=<pane>` | (Debug) open Settings on `general`, `history`, `diff`, `git`, `accounts` or `ai` |
 
 ```
 open -n Graph.app --env GRAPH_OPEN_REPO=$PWD --env GRAPH_OPEN_DESIGN_SYSTEM=1

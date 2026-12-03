@@ -524,9 +524,12 @@ struct GitRepository: Sendable {
         }
     }
 
-    func fetch() async throws { try await git.run(["fetch", "--all", "--prune"]) }
+    /// Without `prune` the flag is left off, so git's own `fetch.prune` setting decides.
+    func fetch(prune: Bool = true) async throws { try await git.run(["fetch", "--all"] + (prune ? ["--prune"] : [])) }
 
-    func fetch(remote: String) async throws { try await git.run(["fetch", "--prune", "--", remote]) }
+    func fetch(remote: String, prune: Bool = true) async throws {
+        try await git.run(["fetch"] + (prune ? ["--prune"] : []) + ["--", remote])
+    }
 
     func pull(mode: PullMode = .merge) async throws {
         var args = ["pull", mode.flag]

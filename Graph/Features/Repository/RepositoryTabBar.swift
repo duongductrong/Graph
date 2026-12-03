@@ -6,7 +6,7 @@ import SwiftUI
 struct WorkspaceTabBar: View {
     @Bindable var workspace: WorkspaceStore
     @Environment(\.dismissWindow) private var dismissWindow
-    @AppStorage("graph.showTabBar") private var showTabBar = true
+    @AppStorage(WorkspaceSettings.showTabBarKey) private var showTabBar = WorkspaceSettings.showTabBarDefault
 
     var body: some View {
         if showTabBar || workspace.tabs.count > 1 {

@@ -540,12 +540,16 @@ final class WorkspaceStore {
         let pinnedSet = Set(defaults.stringArray(forKey: pinnedKey) ?? [])
         let activePath = defaults.string(forKey: activeKey)
 
+        // Pinned tabs always come back; the rest only when the user wants the last session reopened.
+        let reopensAll = WorkspaceSettings.reopensTabs(defaults)
+
         var seen = Set<String>()
         var restored: [RepositoryTab] = []
         for path in paths {
             let standardized = URL(fileURLWithPath: path).standardizedFileURL
             let stdPath = standardized.path
             guard !seen.contains(stdPath),
+                  reopensAll || pinnedSet.contains(stdPath),
                   FileManager.default.fileExists(atPath: stdPath) else { continue }
             seen.insert(stdPath)
             restored.append(

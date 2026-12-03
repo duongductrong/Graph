@@ -25,6 +25,26 @@ struct HunkEntry: Equatable, Sendable {
     let hunk: RawHunk?
 }
 
+/// How a newly opened diff starts out. The buttons in a diff's bottom bar change only that diff.
+struct DiffPreferences: Equatable, Sendable {
+    static let modeKey = "graph.diff.mode"
+    static let wrapLinesKey = "graph.diff.wrapLines"
+    static let ignoreWhitespaceKey = "graph.diff.ignoreWhitespace"
+    static let defaultMode = DiffViewMode.sideBySide
+    static let defaultWrapLines = false
+    static let defaultIgnoreWhitespace = false
+
+    var mode = defaultMode
+    var wrapLines = defaultWrapLines
+    var ignoreWhitespace = defaultIgnoreWhitespace
+
+    static func load(_ defaults: UserDefaults = .standard) -> DiffPreferences {
+        DiffPreferences(mode: defaults.string(forKey: modeKey).flatMap(DiffViewMode.init(rawValue:)) ?? defaultMode,
+                        wrapLines: defaults.object(forKey: wrapLinesKey) as? Bool ?? defaultWrapLines,
+                        ignoreWhitespace: defaults.object(forKey: ignoreWhitespaceKey) as? Bool ?? defaultIgnoreWhitespace)
+    }
+}
+
 /// State of one diff (shared by the standalone window and the embeddable view).
 @Observable @MainActor
 final class DiffViewModel {
@@ -38,9 +58,9 @@ final class DiffViewModel {
     private(set) var isLoading = false
     private var sidesResolved = false
 
-    var mode: DiffViewMode = .sideBySide
-    var ignoreWhitespace = false { didSet { if oldValue != ignoreWhitespace { reload() } } }
-    var wrapLines = false
+    var mode = DiffPreferences.defaultMode
+    var ignoreWhitespace = DiffPreferences.defaultIgnoreWhitespace { didSet { if oldValue != ignoreWhitespace { reload() } } }
+    var wrapLines = DiffPreferences.defaultWrapLines
     var currentChange = 0
     /// Bumped to ask the content view to scroll to `currentChange`.
     var scrollRequest = 0
@@ -58,7 +78,13 @@ final class DiffViewModel {
     private var reloadDebounce: Task<Void, Never>?
     private var generation = 0
 
-    init(repo: GitRepository, source: DiffSource) {
+    /// - Parameter hunkEditing: offers Stage / Unstage / Discard per hunk. Such a diff never starts out ignoring
+    ///   whitespace, because the buttons can't be offered then.
+    init(repo: GitRepository, source: DiffSource, hunkEditing: Bool = false, preferences: DiffPreferences = .load()) {
+        mode = preferences.mode
+        wrapLines = preferences.wrapLines
+        ignoreWhitespace = preferences.ignoreWhitespace && !hunkEditing
+        self.hunkEditing = hunkEditing
         self.repo = repo
         self.source = source
         let p = source.path

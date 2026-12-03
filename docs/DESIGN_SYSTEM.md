@@ -79,7 +79,10 @@ Roughly concentric: **sheet 22** → **panel 14** → **card 12** → **row 10**
 
 Spacing is a 2 pt grid, because a dense tool needs 6 and 10: xxs 2 · xs 4 · s 6 · m 8 · l 10 ·
 xl 12 · xxl 14 · huge 16. `Sizing` holds window minimums, sidebar and list column widths, tab strip
-dimensions, and the toast and badge maximums.
+dimensions, the toast and badge maximums, and the Settings pane sizes (`settingsSize`, `choiceTileHeight`).
+
+Settings panes are grouped forms built with `Features/Settings/SettingsKit.swift`: `SettingLabel` (title plus one plain
+sentence), `ChoiceTiles` (a choice made by picture), `RestoreDefaultsSection` and `.settingsPane()`.
 
 Tab strip: `tabBarHeight` 44 holds a `tabHeight` 32 capsule (above the toolbar's 28 pt controls, because tabs are
 primary navigation) in `.body` text. Tabs share the strip equally between `tabMinWidth` 128 and `tabMaxWidth` 220.

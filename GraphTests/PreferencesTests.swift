@@ -1,0 +1,102 @@
+import XCTest
+@testable import Graph
+
+@MainActor
+final class PreferencesTests: XCTestCase {
+    private var suiteName: String!
+    private var defaults: UserDefaults!
+
+    override func setUp() {
+        super.setUp()
+        suiteName = "com.trongduong.graph.tests.preferences.\(UUID().uuidString)"
+        defaults = UserDefaults(suiteName: suiteName)!
+    }
+
+    override func tearDown() {
+        defaults.removePersistentDomain(forName: suiteName)
+        super.tearDown()
+    }
+
+    private func temporaryFolder() throws -> URL {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("prefs-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
+        addTeardownBlock { try? FileManager.default.removeItem(at: url) }
+        return url
+    }
+
+    func testDefaultsMatchEarlierBehaviour() {
+        XCTAssertTrue(WorkspaceSettings.reopensTabs(defaults))
+        XCTAssertEqual(HistorySettings.limit(defaults), 2000)
+        XCTAssertTrue(HistorySettings.showsRemoteBranches(defaults))
+        XCTAssertTrue(GitSettings.prunesOnFetch(defaults))
+        XCTAssertEqual(AppTheme.current(defaults), .system)
+        XCTAssertEqual(DiffPreferences.load(defaults),
+                       DiffPreferences(mode: .sideBySide, wrapLines: false, ignoreWhitespace: false))
+    }
+
+    func testDiffStartsFromPreferences() {
+        defaults.set(DiffViewMode.unified.rawValue, forKey: DiffPreferences.modeKey)
+        defaults.set(true, forKey: DiffPreferences.wrapLinesKey)
+        defaults.set(true, forKey: DiffPreferences.ignoreWhitespaceKey)
+        let preferences = DiffPreferences.load(defaults)
+        let repo = GitRepository(url: FileManager.default.temporaryDirectory)
+        let source = DiffSource.workingTree(path: "a.txt")
+
+        let viewer = DiffViewModel(repo: repo, source: source, preferences: preferences)
+        XCTAssertEqual(viewer.mode, .unified)
+        XCTAssertTrue(viewer.wrapLines)
+        XCTAssertTrue(viewer.ignoreWhitespace)
+
+        // Ignoring whitespace would take away the per-hunk buttons.
+        let staging = DiffViewModel(repo: repo, source: source, hunkEditing: true, preferences: preferences)
+        XCTAssertTrue(staging.hunkEditing)
+        XCTAssertFalse(staging.ignoreWhitespace)
+    }
+
+    func testTurningOffReopenKeepsOnlyPinnedTabs() throws {
+        let root = try temporaryFolder()
+        let urls = ["pinned", "other"].map { root.appendingPathComponent($0) }
+        for url in urls { try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true) }
+        let paths = urls.map { $0.standardizedFileURL.path }
+        defaults.set(paths, forKey: "workspace.openTabs")
+        defaults.set([paths[0]], forKey: "workspace.pinnedTabs")
+
+        XCTAssertEqual(WorkspaceStore(defaults: defaults).tabs.count, 2)
+
+        defaults.set(false, forKey: WorkspaceSettings.reopenTabsKey)
+        let store = WorkspaceStore(defaults: defaults)
+        XCTAssertEqual(store.tabs.compactMap { $0.url?.standardizedFileURL.path }, [paths[0]])
+    }
+
+    func testFetchPrunesOnlyWhenAsked() async throws {
+        let root = try temporaryFolder()
+        let server = root.appendingPathComponent("server")
+        let client = root.appendingPathComponent("client")
+        func git(_ args: [String], in dir: URL) throws {
+            let process = Process()
+            process.executableURL = URL(fileURLWithPath: "/usr/bin/git")
+            process.arguments = ["-c", "user.name=T", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false"] + args
+            process.currentDirectoryURL = dir
+            process.standardOutput = FileHandle.nullDevice
+            process.standardError = FileHandle.nullDevice
+            try process.run()
+            process.waitUntilExit()
+            XCTAssertEqual(process.terminationStatus, 0, args.joined(separator: " "))
+        }
+        try git(["init", "-q", "-b", "main", "server"], in: root)
+        try git(["commit", "-q", "--allow-empty", "-m", "one"], in: server)
+        try git(["branch", "gone"], in: server)
+        try git(["clone", "-q", "server", "client"], in: root)
+        try git(["config", "fetch.prune", "false"], in: client)
+        try git(["branch", "-q", "-D", "gone"], in: server)
+        let repo = GitRepository(url: client)
+
+        try await repo.fetch(prune: false)
+        let kept = try await repo.raw(["branch", "-r"])
+        XCTAssertTrue(kept.contains("origin/gone"))
+
+        try await repo.fetch(prune: true)
+        let pruned = try await repo.raw(["branch", "-r"])
+        XCTAssertFalse(pruned.contains("origin/gone"))
+    }
+}

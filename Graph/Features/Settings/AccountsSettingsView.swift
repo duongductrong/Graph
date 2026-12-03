@@ -24,7 +24,7 @@ struct AccountsSettingsView: View {
                         Label(errorMessage, systemImage: "exclamationmark.triangle.fill").foregroundStyle(Palette.critical)
                     }
                     Spacer(minLength: 0)
-                    Button("Refresh") {
+                    Button("Check Again") {
                         overview = nil
                         generation += 1
                     }
@@ -33,11 +33,10 @@ struct AccountsSettingsView: View {
                 }
                 .appFont(.control)
             } footer: {
-                Text("Graph stores no passwords or tokens. To choose an account or key for one repository, right-click a remote and pick HTTPS Account… or SSH Key….")
+                Text("Graph keeps no passwords or tokens of its own; this shows what git and SSH already use on this Mac. To pick an account or key for one repository, right-click its remote and choose HTTPS Account… or SSH Key….")
             }
         }
-        .formStyle(.grouped)
-        .frame(height: Sizing.accountsSettingsHeight)
+        .settingsPane()
         .task(id: generation) { await load() }
         .sheet(isPresented: $isAddingToken) {
             AddTokenSheet { savedMessage = $0 }
@@ -64,24 +63,39 @@ struct AccountsSections: View {
     let onAddToken: () -> Void
 
     var body: some View {
-        Section("GitHub CLI") { gitHub }
+        Section {
+            gitHub
+        } header: {
+            Text("GitHub")
+        } footer: {
+            Text("Accounts signed in with GitHub’s command-line tool, gh.")
+        }
         Section {
             helpers
         } header: {
-            Text("HTTPS Credential Helpers")
+            Text("Web Sign-ins (HTTPS)")
         } footer: {
-            if overview.usesHttpPath {
-                Text("credential.useHttpPath is on: sign-ins are kept per repository, where the helper supports it.")
+            VStack(alignment: .leading, spacing: Spacing.xs) {
+                Text("For remotes that start with https://. The helper listed here is what remembers your password or token.")
+                if overview.usesHttpPath {
+                    Text("credential.useHttpPath is on: sign-ins are kept per repository, where the helper supports it.")
+                }
             }
         }
-        Section("SSH") { ssh }
+        Section {
+            ssh
+        } header: {
+            Text("SSH Keys")
+        } footer: {
+            Text("For remotes such as git@github.com:… The agent holds unlocked keys so you aren’t asked for a passphrase each time.")
+        }
     }
 
     @ViewBuilder
     private var gitHub: some View {
         switch overview.github {
         case .notInstalled:
-            Text("Not installed.").foregroundStyle(.secondary).appFont(.control)
+            Text("The gh tool isn’t installed. You only need it to manage GitHub accounts here.").foregroundStyle(.secondary).appFont(.control)
         case .unavailable(let why):
             Text(why).foregroundStyle(.secondary).appFont(.control).textSelection(.enabled)
         case .accounts(let accounts):
@@ -129,7 +143,7 @@ struct AccountsSections: View {
 
     @ViewBuilder
     private var ssh: some View {
-        LabeledContent("Agent") {
+        LabeledContent("SSH agent") {
             switch overview.agent {
             case .unreachable: Text("Not running")
             case .keys(let keys): Text(keys.isEmpty ? "Running, holds no keys" : "Running, holds \(keys.count) key\(keys.count == 1 ? "" : "s")")

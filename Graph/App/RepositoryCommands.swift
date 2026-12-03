@@ -159,7 +159,7 @@ struct ViewCommands: Commands {
     @FocusedValue(\.repositoryStore) private var store
     @FocusedValue(\.workspaceStore) private var workspace
     @FocusedValue(\.diffWindowActions) private var diffActions
-    @AppStorage("graph.showTabBar") private var showTabBar = true
+    @AppStorage(WorkspaceSettings.showTabBarKey) private var showTabBar = WorkspaceSettings.showTabBarDefault
     @AppStorage(CommitInspectorStyle.storageKey) private var inspectorStyleRaw = CommitInspectorStyle.rightPanel.rawValue
 
     private static func key(_ item: SidebarItem) -> KeyEquivalent {
