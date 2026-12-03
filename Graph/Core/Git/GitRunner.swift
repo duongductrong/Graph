@@ -12,7 +12,7 @@ struct GitError: LocalizedError, Sendable {
     }
 
     enum Failure: Equatable, Sendable {
-        case authentication, nonFastForward, staleLease, noUpstream, noRemote, network, localChangesOverwritten, other
+        case authentication, nonFastForward, staleLease, noUpstream, noRemote, network, localChangesOverwritten, branchInWorktree, other
     }
 
     /// Classifies well-known failures so the UI can explain them and suggest a next step.
@@ -31,6 +31,7 @@ struct GitError: LocalizedError, Sendable {
         if has("could not resolve host", "failed to connect", "connection timed out", "network is unreachable",
                "unable to access") { return .network }
         if has("would be overwritten by checkout", "would be overwritten by merge") { return .localChangesOverwritten }
+        if has("is already used by worktree at", "is already checked out at", "used by worktree at", "checked out at '") { return .branchInWorktree }
         return .other
     }
 
@@ -48,6 +49,8 @@ struct GitError: LocalizedError, Sendable {
             return "No usable remote is configured for this repository."
         case .network:
             return "Couldn't reach the remote. Check your network connection and the remote URL."
+        case .branchInWorktree:
+            return "That branch is checked out in another worktree. \(rawMessage)"
         case .localChangesOverwritten, .other:
             return rawMessage
         }
@@ -99,6 +102,16 @@ struct GitRunner: Sendable {
                 let inPipe: Pipe? = stdin != nil ? Pipe() : nil
                 if let inPipe { process.standardInput = inPipe } else { process.standardInput = FileHandle.nullDevice }
 
+                // Launch before starting the readers: after a failed launch (a missing working directory, such as a
+                // removed worktree) nothing closes the pipes, and two blocked readers would leak per attempt until
+                // the dispatch pool ran out and every git call hung.
+                do {
+                    try process.run()
+                } catch {
+                    cont.resume(throwing: GitError(command: args.joined(separator: " "), status: -1, stderr: error.localizedDescription))
+                    return
+                }
+
                 // Read pipes concurrently to avoid deadlocks on large output.
                 var outData = Data(), errData = Data()
                 let group = DispatchGroup()
@@ -106,13 +119,6 @@ struct GitRunner: Sendable {
                 DispatchQueue.global().async { outData = out.fileHandleForReading.readDataToEndOfFile(); group.leave() }
                 group.enter()
                 DispatchQueue.global().async { errData = err.fileHandleForReading.readDataToEndOfFile(); group.leave() }
-
-                do {
-                    try process.run()
-                } catch {
-                    cont.resume(throwing: GitError(command: args.joined(separator: " "), status: -1, stderr: error.localizedDescription))
-                    return
-                }
                 if let inPipe, let stdin {
                     try? inPipe.fileHandleForWriting.write(contentsOf: stdin)
                     try? inPipe.fileHandleForWriting.close()

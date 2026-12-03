@@ -108,8 +108,18 @@ final class RepositoryStore {
     var stashes: [Stash] = [] {
         didSet { stashesVersion &+= 1 }
     }
+    var worktrees: [GitWorktree] = [] {
+        didSet { worktreesVersion &+= 1 }
+    }
+    /// Bumped whenever `worktrees` changes.
+    private(set) var worktreesVersion = 0
+    /// Uncommitted-changes flag per linked worktree path, filled lazily by `checkWorktreeChanges`.
+    var worktreeDirty: [String: Bool] = [:]
+    @ObservationIgnored var worktreeCheck: Task<Void, Never>?
     var status = WorkingTreeStatus()
     var headSHA: String?
+    /// The window's tabs, for opening worktrees and keeping tabs of the same repository in step.
+    @ObservationIgnored weak var workspace: WorkspaceStore?
 
     var sidebarSelection: SidebarItem? = .history
     var selectedCommitID: String?
@@ -123,6 +133,7 @@ final class RepositoryStore {
     var showBranchSwitcher = false
     var activeRepoSheet: RepoActionSheet? = nil
     var remoteEditor: RemoteEditorMode? = nil
+    var worktreeEditor: WorktreeEditorMode? = nil
     var focusSearchToken = 0
     var focusSidebarFilterToken = 0
     var focusCommitSummaryToken = 0
@@ -303,7 +314,10 @@ final class RepositoryStore {
             async let s = repo.status()
             async let st = repo.stashes()
             async let h = repo.headSHA()
+            async let w = repo.worktrees()
             let (refs, remotes, status, stashes, head) = try await (r, rem, s, st, h)
+            // Never fail the whole reload over the worktree list: keep what was shown.
+            let worktrees = (try? await w) ?? self.worktrees
             // `@Observable` notifies on every assignment, equal or not: skip no-ops so views that read these
             // don't re-render (and the commit graph isn't rebuilt) when nothing changed.
             let refsChanged = self.refs != refs
@@ -320,6 +334,7 @@ final class RepositoryStore {
             }
             if self.status != status { self.status = status }
             if self.stashes != stashes { self.stashes = stashes }
+            if self.worktrees != worktrees { self.worktrees = worktrees }
             if self.headSHA != head { self.headSHA = head }
             await reloadCommits()
             markLoaded()
@@ -420,6 +435,13 @@ final class RepositoryStore {
 
     /// Checks out a target. If local changes block it, asks whether to stash them first.
     func checkout(_ target: CheckoutTarget) async {
+        // Git refuses a branch another worktree holds: show that worktree instead of the error.
+        if case .local(let name) = target,
+           let ref = localBranches.first(where: { $0.name == name }), ref.isCheckedOutElsewhere,
+           let path = ref.worktreePath {
+            openWorktree(at: path)
+            return
+        }
         busyOperation = "Checking out \(target.label)…"
         defer { busyOperation = nil }
         do {

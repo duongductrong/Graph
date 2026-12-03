@@ -275,6 +275,9 @@ struct RepositoryContentView: View {
         .sheet(item: $store.remoteEditor) { mode in
             RemoteEditorSheet(store: store, mode: mode)
         }
+        .sheet(item: $store.worktreeEditor) { mode in
+            WorktreeEditorSheet(store: store, mode: mode)
+        }
         .onChange(of: store.diffRequest) { _, source in
             guard let source else { return }
             openWindow(id: "diff", value: DiffWindowRequest(repoPath: store.repo.url.path, source: source))

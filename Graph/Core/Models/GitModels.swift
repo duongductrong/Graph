@@ -29,6 +29,11 @@ struct GitRef: Identifiable, Hashable, Sendable {
     var upstream: String? = nil
     var ahead: Int = 0
     var behind: Int = 0
+    /// Folder of the worktree that has this local branch checked out, this one included.
+    var worktreePath: String? = nil
+
+    /// A worktree other than this one holds the branch, so git refuses to check it out or delete it here.
+    var isCheckedOutElsewhere: Bool { kind == .localBranch && !isCurrent && worktreePath != nil }
 
     var remoteName: String? {
         guard kind == .remoteBranch else { return nil }
@@ -53,6 +58,29 @@ struct Stash: Identifiable, Hashable, Sendable {
     let sha: String
     let message: String
     let date: Date
+}
+
+/// One entry of `git worktree list`.
+struct GitWorktree: Identifiable, Hashable, Sendable {
+    var id: String { path }
+    let path: String
+    var head: String? = nil
+    var branch: String? = nil           // nil = detached
+    var isMain = false
+    var isBare = false
+    /// The worktree open in this repository window.
+    var isCurrent = false
+    /// Non-nil when locked; empty when no reason was given.
+    var lockReason: String? = nil
+    /// Non-nil when the folder is gone and `git worktree prune` would forget it.
+    var prunableReason: String? = nil
+
+    var name: String { (path as NSString).lastPathComponent }
+    var isLocked: Bool { lockReason != nil }
+    var isPrunable: Bool { prunableReason != nil }
+    var refLabel: String { branch ?? head.map { String($0.prefix(8)) } ?? "bare" }
+    var canOpen: Bool { !isCurrent && !isPrunable && !isBare }
+    var canRemove: Bool { !isMain && !isCurrent && !isPrunable && !isLocked }
 }
 
 enum FileStatusCode: Character, Sendable {

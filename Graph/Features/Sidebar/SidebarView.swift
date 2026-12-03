@@ -4,7 +4,7 @@ import AppKit
 // MARK: - Virtualized sidebar model
 
 enum SidebarSection: String, Hashable, Sendable {
-    case branches, remotes, tags, stashes
+    case branches, worktrees, remotes, tags, stashes
 }
 
 /// Pre-sorted & grouped snapshot of `RepositoryStore.refs`, built once per ref reload (off the main thread in
@@ -82,6 +82,7 @@ struct SidebarRefIndex: Equatable, Sendable {
 
 struct SidebarExpansionState: Equatable, Sendable {
     var branches = true
+    var worktrees = true
     var remotes = true
     var tags = false
     var stashes = true
@@ -90,6 +91,7 @@ struct SidebarExpansionState: Equatable, Sendable {
     func isExpanded(_ section: SidebarSection) -> Bool {
         switch section {
         case .branches: branches
+        case .worktrees: worktrees
         case .remotes: remotes
         case .tags: tags
         case .stashes: stashes
@@ -99,6 +101,7 @@ struct SidebarExpansionState: Equatable, Sendable {
     mutating func toggle(_ section: SidebarSection) {
         switch section {
         case .branches: branches.toggle()
+        case .worktrees: worktrees.toggle()
         case .remotes: remotes.toggle()
         case .tags: tags.toggle()
         case .stashes: stashes.toggle()
@@ -115,6 +118,7 @@ struct SidebarExpansionState: Equatable, Sendable {
 enum SidebarRow: Identifiable, Equatable, Sendable {
     case sectionHeader(SidebarSection, title: String, isExpanded: Bool)
     case localBranch(GitRef)
+    case worktree(GitWorktree)
     case remoteGroup(remote: GitRemote, isExpanded: Bool)
     case remoteBranch(ref: GitRef, shortName: String)
     case remoteEmptyHint(remoteName: String)
@@ -126,6 +130,7 @@ enum SidebarRow: Identifiable, Equatable, Sendable {
         switch self {
         case .sectionHeader(let section, _, _): "section:\(section.rawValue)"
         case .localBranch(let ref): "local:\(ref.id)"
+        case .worktree(let worktree): "worktree:\(worktree.path)"
         case .remoteGroup(let remote, _): "remote-group:\(remote.name)"
         case .remoteBranch(let ref, _): "remote:\(ref.id)"
         case .remoteEmptyHint(let remoteName): "empty-remote:\(remoteName)"
@@ -140,7 +145,7 @@ enum SidebarRow: Identifiable, Equatable, Sendable {
         case .localBranch(let ref), .remoteBranch(let ref, _): .branch(ref)
         case .tag(let ref): .tag(ref)
         case .stash(let stash): .stash(stash)
-        case .sectionHeader, .remoteGroup, .remoteEmptyHint, .emptyHint: nil
+        case .sectionHeader, .worktree, .remoteGroup, .remoteEmptyHint, .emptyHint: nil
         }
     }
 }
@@ -149,6 +154,7 @@ enum SidebarRowsBuilder {
     static func build(
         index: SidebarRefIndex,
         stashes: [Stash],
+        worktrees: [GitWorktree] = [],
         filter: String,
         expansion: SidebarExpansionState
     ) -> [SidebarRow] {
@@ -157,8 +163,9 @@ enum SidebarRowsBuilder {
 
         var rows: [SidebarRow] = []
         rows.reserveCapacity(
-            4
+            5
             + (expansion.branches ? index.locals.count : 0)
+            + (expansion.worktrees ? worktrees.count : 0)
             + (expansion.remotes ? index.remoteGroups.count : 0)
             + (expansion.stashes ? stashes.count : 0)
         )
@@ -172,6 +179,17 @@ enum SidebarRowsBuilder {
                 count += 1
             }
             if count == 0 { rows.append(.emptyHint(.branches, "No branches")) }
+        }
+
+        // Worktrees. The main one alone is just the repository, so it only shows next to linked ones.
+        rows.append(.sectionHeader(.worktrees, title: "Worktrees", isExpanded: expansion.worktrees))
+        if expansion.worktrees {
+            let listed = worktrees.contains { !$0.isMain } ? worktrees.filter { !$0.isBare } : []
+            let matches = listed.filter {
+                !isFiltering || $0.name.lowercased().contains(query) || $0.refLabel.lowercased().contains(query)
+            }
+            rows.append(contentsOf: matches.map(SidebarRow.worktree))
+            if matches.isEmpty { rows.append(.emptyHint(.worktrees, "No linked worktrees")) }
         }
 
         // Remotes
@@ -269,6 +287,8 @@ struct SidebarView: View {
     @State private var remoteBranchToDelete: GitRef?
     @State private var remoteToRemove: GitRemote?
     @State private var tagToDelete: GitRef?
+    @State private var worktreeToRemove: GitWorktree?
+    @State private var confirmPrune = false
     @FocusState private var filterFocused: Bool
     @FocusState private var listFocused: Bool
 
@@ -282,6 +302,7 @@ struct SidebarView: View {
     private struct RebuildKey: Equatable {
         let refsVersion: Int
         let stashesVersion: Int
+        let worktreesVersion: Int
         let filter: String
         let expansion: SidebarExpansionState
     }
@@ -290,6 +311,7 @@ struct SidebarView: View {
         RebuildKey(
             refsVersion: store.sidebarRefsVersion,
             stashesVersion: store.stashesVersion,
+            worktreesVersion: store.worktreesVersion,
             filter: filter,
             expansion: expansion
         )
@@ -306,6 +328,8 @@ struct SidebarView: View {
             deleteRemoteBranch: { remoteBranchToDelete = $0 },
             removeRemote: { remoteToRemove = $0 },
             deleteTag: { tagToDelete = $0 },
+            removeWorktree: { worktreeToRemove = $0 },
+            pruneWorktrees: { confirmPrune = true },
             dropStash: { stashAction = StashAction(kind: .drop, stash: $0) },
             run: { label, success, op in run(label, success: success, op) },
             copy: { copy($0) }
@@ -338,6 +362,7 @@ struct SidebarView: View {
             rows = SidebarRowsBuilder.build(
                 index: store.sidebarRefs,
                 stashes: store.stashes,
+                worktrees: store.worktrees,
                 filter: filter,
                 expansion: expansion
             )
@@ -426,6 +451,27 @@ struct SidebarView: View {
         } message: {
             Text("Deleting from the remote affects everyone who fetches it.")
         }
+        .confirmationDialog("Remove worktree “\(worktreeToRemove?.name ?? "")”?",
+                            isPresented: Binding(get: { worktreeToRemove != nil }, set: { if !$0 { worktreeToRemove = nil } }),
+                            titleVisibility: .visible) {
+            Button("Remove Worktree", role: .destructive) {
+                if let w = worktreeToRemove { Task { await store.removeWorktree(w, force: false) } }
+                worktreeToRemove = nil
+            }
+            Button("Force Remove", role: .destructive) {
+                if let w = worktreeToRemove { Task { await store.removeWorktree(w, force: true) } }
+                worktreeToRemove = nil
+            }
+            Button("Cancel", role: .cancel) { worktreeToRemove = nil }
+        } message: {
+            Text(removeWorktreeMessage)
+        }
+        .confirmationDialog("Prune missing worktrees?", isPresented: $confirmPrune, titleVisibility: .visible) {
+            Button("Prune", role: .destructive) { Task { await store.pruneWorktrees() } }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("Git forgets: \(store.worktrees.filter(\.isPrunable).map(\.path).joined(separator: ", ")). Branches are kept. If a folder is only on a disconnected drive, reconnect it instead.")
+        }
         .alert("Rename Branch", isPresented: Binding(get: { renaming != nil }, set: { if !$0 { renaming = nil } })) {
             TextField("New name", text: $renameInput)
             Button("Rename") {
@@ -457,6 +503,12 @@ struct SidebarView: View {
     }
 
     // MARK: - Pieces
+
+    private var removeWorktreeMessage: String {
+        guard let worktree = worktreeToRemove else { return "" }
+        let changes = store.worktreeDirty[worktree.path] == true ? "It has uncommitted changes. " : ""
+        return "\(changes)Deletes the folder \(worktree.path). Its branch is kept. Force Remove also discards uncommitted and untracked files, which cannot be undone."
+    }
 
     private var filterField: some View {
         HStack(spacing: Spacing.s) {
@@ -663,6 +715,8 @@ private struct SidebarRowActions {
     let deleteRemoteBranch: (GitRef) -> Void
     let removeRemote: (GitRemote) -> Void
     let deleteTag: (GitRef) -> Void
+    let removeWorktree: (GitWorktree) -> Void
+    let pruneWorktrees: () -> Void
     let dropStash: (Stash) -> Void
     let run: (String, String, @escaping @Sendable (GitRepository) async throws -> Void) -> Void
     let copy: (String) -> Void
@@ -682,18 +736,24 @@ private struct SidebarRowHost: View {
         switch row {
         case .sectionHeader(let section, let title, let isExpanded):
             let isRemotes = section == .remotes
+            let isWorktrees = section == .worktrees
             SidebarSectionHeaderRow(
                 title: title,
                 isExpanded: isExpanded,
-                addHelp: isRemotes ? "Add Remote…" : nil,
+                addHelp: isRemotes ? "Add Remote…" : isWorktrees ? "New Worktree…" : nil,
                 alwaysShowAdd: isRemotes && store.remotes.isEmpty,
                 onToggle: { actions.toggleSection(section) },
-                onAdd: isRemotes ? { store.presentAddRemote() } : nil
+                onAdd: isRemotes ? { store.presentAddRemote() } : isWorktrees ? { store.presentNewWorktree() } : nil
             )
             .equatable()
             .contextMenu {
                 if isRemotes {
                     Button("Add Remote…") { store.presentAddRemote() }
+                }
+                if isWorktrees {
+                    Button("New Worktree…") { store.presentNewWorktree() }
+                    Button("Prune Missing Worktrees…") { actions.pruneWorktrees() }
+                        .disabled(!store.worktrees.contains(where: \.isPrunable))
                 }
             }
 
@@ -701,6 +761,7 @@ private struct SidebarRowHost: View {
             let item = SidebarItem.branch(ref)
             LocalBranchRow(ref: ref, isSelected: store.sidebarSelection == item, isWindowActive: isWindowActive)
                 .equatable()
+                .help(ref.isCheckedOutElsewhere ? "Checked out in \(ref.worktreePath ?? "")" : ref.name)
                 .gesture(TapGesture(count: 2).onEnded {
                     if !ref.isCurrent { Task { await store.checkout(.local(ref.name)) } }
                 })
@@ -709,6 +770,16 @@ private struct SidebarRowHost: View {
                     store.sidebarSelection = item
                 })
                 .contextMenu { branchMenu(ref) }
+
+        case .worktree(let worktree):
+            WorktreeRow(worktree: worktree,
+                        isDirty: worktree.isCurrent ? !store.status.isClean : store.worktreeDirty[worktree.path] == true)
+                .equatable()
+                .help(worktreeHelp(worktree))
+                .onTapGesture(count: 2) { if worktree.canOpen { store.openWorktree(at: worktree.path) } }
+                .contextMenu { worktreeMenu(worktree) }
+                // Re-checked after every reload of this repository.
+                .task(id: store.lastLoadedAt) { await store.checkWorktreeChanges(worktree) }
 
         case .remoteGroup(let remote, let isExpanded):
             RemoteGroupRow(remote: remote, isExpanded: isExpanded)
@@ -771,21 +842,9 @@ private struct SidebarRowHost: View {
 
         case .emptyHint(let section, let text):
             if section == .remotes && store.remotes.isEmpty {
-                Button { store.presentAddRemote() } label: {
-                    HStack(spacing: Spacing.xs) {
-                        Image(systemName: "plus")
-                            .appFont(.mini, .semibold)
-                        Text("Add Remote…")
-                            .appFont(.micro, .medium)
-                    }
-                    .foregroundStyle(.secondary)
-                    .padding(.horizontal, Spacing.m)
-                    .frame(height: SidebarMetrics.emptyHintHeight)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .pointingHandCursor()
+                addHint("Add Remote…") { store.presentAddRemote() }
+            } else if section == .worktrees && !store.worktrees.contains(where: { !$0.isMain }) {
+                addHint("New Worktree…") { store.presentNewWorktree() }
             } else {
                 Text(text)
                     .appFont(.micro)
@@ -797,11 +856,80 @@ private struct SidebarRowHost: View {
         }
     }
 
+    private func addHint(_ title: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            HStack(spacing: Spacing.xs) {
+                Image(systemName: "plus")
+                    .appFont(.mini, .semibold)
+                Text(title)
+                    .appFont(.micro, .medium)
+            }
+            .foregroundStyle(.secondary)
+            .padding(.horizontal, Spacing.m)
+            .frame(height: SidebarMetrics.emptyHintHeight)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .pointingHandCursor()
+    }
+
+    private func worktreeHelp(_ worktree: GitWorktree) -> String {
+        var lines = [worktree.path]
+        if let reason = worktree.lockReason { lines.append(reason.isEmpty ? "Locked" : "Locked: \(reason)") }
+        if let reason = worktree.prunableReason { lines.append("Missing: \(reason)") }
+        return lines.joined(separator: "\n")
+    }
+
+    @ViewBuilder
+    private func worktreeMenu(_ worktree: GitWorktree) -> some View {
+        let url = URL(fileURLWithPath: worktree.path)
+        let launcher = QuickLaunchStore.shared
+        Button("Open in Tab") { store.openWorktree(at: worktree.path) }
+            .disabled(!worktree.canOpen)
+        if !worktree.isPrunable {
+            Menu("Open With") {
+                ForEach(launcher.terminals + launcher.editorAndCustomApps) { app in
+                    Button(app.name) {
+                        Task {
+                            do { try await launcher.open(url, with: app) } catch { store.show(error) }
+                        }
+                    }
+                }
+            }
+            Button("Reveal in Finder") { NSWorkspace.shared.activateFileViewerSelecting([url]) }
+        }
+        Button("Copy Path") { actions.copy(worktree.path) }
+        Divider()
+        Button("New Worktree…") { store.presentNewWorktree() }
+        if worktree.isPrunable {
+            Button("Prune Missing Worktrees…") { actions.pruneWorktrees() }
+        }
+        if !worktree.isMain {
+            Button(worktree.isLocked ? "Unlock" : "Lock") {
+                Task { await store.setWorktreeLocked(worktree, !worktree.isLocked) }
+            }
+            Divider()
+            Button("Remove Worktree…", role: .destructive) { actions.removeWorktree(worktree) }
+                .disabled(!worktree.canRemove)
+        }
+    }
+
     @ViewBuilder
     private func branchMenu(_ ref: GitRef) -> some View {
         let name = ref.name
-        Button("Checkout") { Task { await store.checkout(.local(name)) } }
-            .disabled(ref.isCurrent)
+        if ref.isCheckedOutElsewhere, let path = ref.worktreePath {
+            if store.worktrees.contains(where: { $0.path == path && $0.isPrunable }) {
+                Button("Prune Missing Worktrees…") { actions.pruneWorktrees() }
+            } else {
+                Button("Open Worktree") { store.openWorktree(at: path) }
+            }
+        } else {
+            Button("Checkout") { Task { await store.checkout(.local(name)) } }
+                .disabled(ref.isCurrent)
+            Button("Check Out in New Worktree…") { store.presentNewWorktree(.branch(name)) }
+                .disabled(ref.isCurrent)
+        }
         Button("Merge into Current") { actions.run("Merging…", "Merged \(name)") { try await $0.merge(name) } }
             .disabled(ref.isCurrent)
         Button("Rebase Current onto This") { actions.run("Rebasing…", "Rebased onto \(name)") { try await $0.rebase(onto: name) } }
@@ -814,7 +942,7 @@ private struct SidebarRowHost: View {
         Divider()
         Button("Copy Name") { actions.copy(name) }
         Button("Delete…", role: .destructive) { actions.deleteBranch(ref) }
-            .disabled(ref.isCurrent)
+            .disabled(ref.isCurrent || ref.isCheckedOutElsewhere)
     }
 
     @ViewBuilder
@@ -835,6 +963,7 @@ private struct SidebarRowHost: View {
     private func remoteMenu(_ ref: GitRef) -> some View {
         let name = ref.name
         Button("Checkout as Local Tracking Branch") { Task { await store.checkoutRemoteBranch(ref) } }
+        Button("Review in New Worktree…") { store.reviewInNewWorktree(ref) }
         Button("Merge into Current") { actions.run("Merging…", "Merged \(name)") { try await $0.merge(name) } }
         Button("Rebase Current onto This") { actions.run("Rebasing…", "Rebased onto \(name)") { try await $0.rebase(onto: name) } }
         Button("Create Branch from…") { actions.createBranchFrom(ref) }
@@ -984,6 +1113,12 @@ private struct LocalBranchRow: View, Equatable {
                 .lineLimit(1)
                 .truncationMode(.tail)
             Spacer(minLength: Spacing.xs)
+            if ref.isCheckedOutElsewhere {
+                Image(systemName: "square.on.square")
+                    .appFont(.micro)
+                    .foregroundStyle(emphasized ? Palette.onFill.opacity(0.85) : .secondary)
+                    .accessibilityLabel("Checked out in another worktree")
+            }
             if ref.ahead > 0 { counter("arrow.up", ref.ahead) }
             if ref.behind > 0 { counter("arrow.down", ref.behind) }
             if ref.isCurrent {
@@ -1007,6 +1142,60 @@ private struct LocalBranchRow: View, Equatable {
             Text("\(n)").appFont(.micro, .medium).monospacedDigit()
         }
         .foregroundStyle(emphasized ? Palette.onFill.opacity(0.85) : .secondary)
+    }
+}
+
+private struct WorktreeRow: View, Equatable {
+    let worktree: GitWorktree
+    let isDirty: Bool
+    @State private var hovering = false
+
+    static func == (a: WorktreeRow, b: WorktreeRow) -> Bool {
+        a.worktree == b.worktree && a.isDirty == b.isDirty
+    }
+
+    var body: some View {
+        HStack(spacing: Spacing.s) {
+            Image(systemName: worktree.isPrunable ? "exclamationmark.triangle" : "square.on.square")
+                .appFont(.row)
+                .foregroundStyle(worktree.isPrunable ? Palette.warning : .primary)
+                .frame(width: SidebarMetrics.iconSlot, alignment: .center)
+            Text(worktree.name)
+                .appFont(.row, worktree.isCurrent ? .semibold : .regular)
+                .foregroundStyle(worktree.isPrunable ? .secondary : .primary)
+                .lineLimit(1)
+                .truncationMode(.middle)
+                .layoutPriority(1)
+            Spacer(minLength: Spacing.xs)
+            Text(worktree.isPrunable ? "missing" : worktree.refLabel)
+                .appFont(.micro)
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
+                .truncationMode(.middle)
+            if isDirty {
+                Circle()
+                    .fill(Palette.warning)
+                    .frame(width: 6, height: 6)
+                    .accessibilityLabel("Uncommitted changes")
+            }
+            if worktree.isLocked {
+                Image(systemName: "lock.fill")
+                    .appFont(.micro)
+                    .foregroundStyle(.secondary)
+                    .accessibilityLabel("Locked")
+            }
+            if worktree.isCurrent {
+                Image(systemName: "checkmark")
+                    .appFont(.micro, .bold)
+                    .foregroundStyle(Palette.accent)
+            }
+        }
+        .padding(.horizontal, Spacing.m)
+        .frame(height: SidebarMetrics.itemRowHeight)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(SidebarRowBackground(isSelected: false, isWindowActive: true, hovering: hovering))
+        .contentShape(RoundedRectangle(cornerRadius: Radius.row, style: .continuous))
+        .onHover { hovering = $0 }
     }
 }
 

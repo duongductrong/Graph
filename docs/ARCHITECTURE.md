@@ -15,7 +15,7 @@ Graph/
   Features/
     Repository/   Window shell, RepositoryStore, toolbar, toasts
     Welcome/      First window: recents, open folder, app mark
-    Sidebar/      Workspace, branches, remotes, tags, stashes
+    Sidebar/      Workspace, branches, worktrees, remotes, tags, stashes
     History/      Commit graph, ref badges, commit inspector
     Changes/      Working copy, staging, commit composer, stash detail
     Diff/         Diff viewer, diff window, file history panel

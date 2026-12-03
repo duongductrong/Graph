@@ -54,19 +54,21 @@ final class SidebarVirtualizationTests: XCTestCase {
 
         var expansion = SidebarExpansionState()
         expansion.branches = false
+        expansion.worktrees = false
         expansion.remotes = false
         expansion.tags = false
         expansion.stashes = false
 
         let collapsed = SidebarRowsBuilder.build(index: index, stashes: stashes, filter: "", expansion: expansion)
-        XCTAssertEqual(collapsed.count, 4)
-        XCTAssertEqual(collapsed.map(\.id), ["section:branches", "section:remotes", "section:tags", "section:stashes"])
+        XCTAssertEqual(collapsed.count, 5)
+        XCTAssertEqual(collapsed.map(\.id), ["section:branches", "section:worktrees", "section:remotes", "section:tags", "section:stashes"])
 
         // Expand remotes section, but keep `origin` collapsed: only remote header row should appear.
         expansion.remotes = true
         let remoteCollapsed = SidebarRowsBuilder.build(index: index, stashes: stashes, filter: "", expansion: expansion)
         XCTAssertEqual(remoteCollapsed.map(\.id), [
             "section:branches",
+            "section:worktrees",
             "section:remotes",
             "remote-group:origin",
             "section:tags",
@@ -78,6 +80,7 @@ final class SidebarVirtualizationTests: XCTestCase {
         let remoteExpanded = SidebarRowsBuilder.build(index: index, stashes: stashes, filter: "", expansion: expansion)
         XCTAssertEqual(remoteExpanded.map(\.id), [
             "section:branches",
+            "section:worktrees",
             "section:remotes",
             "remote-group:origin",
             "remote:refs/remotes/origin/dev",
@@ -106,6 +109,8 @@ final class SidebarVirtualizationTests: XCTestCase {
         XCTAssertEqual(filtered.map(\.id), [
             "section:branches",
             "local:refs/heads/feat/sidebar",
+            "section:worktrees",
+            "empty:worktrees",
             "section:remotes",
             "remote-group:origin",
             "remote:refs/remotes/origin/feat/sidebar",
@@ -119,6 +124,8 @@ final class SidebarVirtualizationTests: XCTestCase {
         XCTAssertEqual(noMatches.map(\.id), [
             "section:branches",
             "empty:branches",
+            "section:worktrees",
+            "empty:worktrees",
             "section:remotes",
             "empty:remotes",
             "section:tags",
@@ -154,8 +161,8 @@ final class SidebarVirtualizationTests: XCTestCase {
         expansion.expandedRemotes = ["fork", "origin", "pr"]
 
         let rows = SidebarRowsBuilder.build(index: store.sidebarRefs, stashes: store.stashes, filter: "", expansion: expansion)
-        // 4 section headers + 300 locals + 3 remote groups + 1500 remote branches + 600 tags + 50 stashes = 2457
-        XCTAssertEqual(rows.count, 2457)
+        // 5 section headers + 1 worktree hint + 300 locals + 3 remote groups + 1500 remote branches + 600 tags + 50 stashes = 2459
+        XCTAssertEqual(rows.count, 2459)
         XCTAssertEqual(Set(rows.map(\.id)).count, rows.count)
     }
 
@@ -185,5 +192,23 @@ final class SidebarVirtualizationTests: XCTestCase {
         let filtered = SidebarRowsBuilder.build(index: index, stashes: [], filter: "orig", expansion: expansion)
         XCTAssertTrue(filtered.contains(.remoteGroup(remote: origin, isExpanded: false)))
         XCTAssertFalse(filtered.contains(.remoteGroup(remote: upstream, isExpanded: true)))
+    }
+
+    func testWorktreeRowsAppearOnlyBesideLinkedOnesAndFilter() {
+        let main = GitWorktree(path: "/code/app", branch: "main", isMain: true, isCurrent: true)
+        let review = GitWorktree(path: "/code/app-review", branch: "feature/login")
+        var expansion = SidebarExpansionState()
+        expansion.branches = false
+        expansion.remotes = false
+        expansion.stashes = false
+
+        func ids(_ worktrees: [GitWorktree], filter: String = "") -> [String] {
+            SidebarRowsBuilder.build(index: .empty, stashes: [], worktrees: worktrees, filter: filter, expansion: expansion)
+                .map(\.id).filter { $0.hasPrefix("worktree:") || $0 == "empty:worktrees" }
+        }
+
+        XCTAssertEqual(ids([main]), ["empty:worktrees"])
+        XCTAssertEqual(ids([main, review]), ["worktree:/code/app", "worktree:/code/app-review"])
+        XCTAssertEqual(ids([main, review], filter: "login"), ["worktree:/code/app-review"])
     }
 }

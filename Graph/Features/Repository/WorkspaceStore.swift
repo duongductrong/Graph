@@ -217,6 +217,35 @@ final class WorkspaceStore {
         openRepository(url, replacingTabID: replacing)
     }
 
+    /// Opens a worktree folder, reusing a tab that already shows it under another spelling of the path.
+    func openWorktree(_ url: URL) {
+        let path = GitRepository.canonicalPath(url.path)
+        if let tab = tabs.first(where: { $0.url.map { GitRepository.canonicalPath($0.path) } == path }) {
+            selectTab(tab.id)
+        } else {
+            openRepository(url)
+        }
+    }
+
+    /// Called after `source` added, removed, locked or pruned worktrees: closes the tabs of removed ones and
+    /// marks the other tabs of the same repository stale, since they share its refs.
+    func worktreesDidChange(from source: RepositoryStore, removed: [String] = []) {
+        let gone = Set(removed.map(GitRepository.canonicalPath))
+        let siblings = Set(source.worktrees.map { GitRepository.canonicalPath($0.path) })
+        for tab in tabs where tab.store !== source {
+            guard let url = tab.url else { continue }
+            let path = GitRepository.canonicalPath(url.path)
+            if gone.contains(path) { closeTab(tab.id) }
+            else if siblings.contains(path) { tab.store?.needsRefresh = true }
+        }
+        closedTabs.removeAll { gone.contains(GitRepository.canonicalPath($0.url.path)) }
+        if recordsRecents {
+            for url in AppState.shared.recentRepositories where gone.contains(GitRepository.canonicalPath(url.path)) {
+                AppState.shared.removeRecent(url)
+            }
+        }
+    }
+
     /// Shows the Open Repository dialog; the repository chosen there opens in a new tab.
     func presentOpenRepository() {
         activeSheet = .open
@@ -461,6 +490,7 @@ final class WorkspaceStore {
                 let repo = try await GitRepository.open(url)
                 guard let tab, tab.url?.standardizedFileURL == url.standardizedFileURL else { return }
                 let store = RepositoryStore(repo: repo)
+                store.workspace = self
                 tab.content = .repository(url: url, store: store, error: nil)
                 // The visible tab loads now; background tabs load one after another behind it, so a later visit
                 // finds history already in place instead of starting a load.
@@ -481,6 +511,7 @@ final class WorkspaceStore {
     func adoptTabsForTesting(_ newTabs: [RepositoryTab], active: UUID?) {
         tabs = newTabs
         activeTabID = active
+        for tab in newTabs { tab.store?.workspace = self }
     }
     #endif
 

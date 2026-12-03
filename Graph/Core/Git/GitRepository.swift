@@ -141,11 +141,11 @@ struct GitRepository: Sendable {
 
     func refs() async throws -> [GitRef] {
         let out = try await git.run(["for-each-ref",
-            "--format=%(refname)\u{1f}%(refname:short)\u{1f}%(objectname)\u{1f}%(*objectname)\u{1f}%(HEAD)\u{1f}%(upstream:short)\u{1f}%(upstream:track,nobracket)",
+            "--format=%(refname)\u{1f}%(refname:short)\u{1f}%(objectname)\u{1f}%(*objectname)\u{1f}%(HEAD)\u{1f}%(upstream:short)\u{1f}%(upstream:track,nobracket)\u{1f}%(worktreepath)",
             "refs/heads", "refs/remotes", "refs/tags"])
         return out.split(separator: "\n").compactMap { line in
             let f = line.components(separatedBy: Self.fieldSep)
-            guard f.count >= 7 else { return nil }
+            guard f.count >= 8 else { return nil }
             let full = f[0]
             if full.hasSuffix("/HEAD") { return nil }
             let kind: RefKind = full.hasPrefix("refs/heads/") ? .localBranch : full.hasPrefix("refs/remotes/") ? .remoteBranch : .tag
@@ -159,7 +159,8 @@ struct GitRepository: Sendable {
                 }
             }
             return GitRef(fullName: full, name: f[1], kind: kind, target: target,
-                          isCurrent: f[4] == "*", upstream: f[5].isEmpty ? nil : f[5], ahead: ahead, behind: behind)
+                          isCurrent: f[4] == "*", upstream: f[5].isEmpty ? nil : f[5], ahead: ahead, behind: behind,
+                          worktreePath: f[7].isEmpty ? nil : f[7])
         }
     }
 
