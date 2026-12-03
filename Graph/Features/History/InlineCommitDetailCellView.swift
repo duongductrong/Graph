@@ -785,7 +785,7 @@ final class InlineCommitMetadataView: NSView {
     ) {
         let commit = row.commit
 
-        avatarView.configure(initials: row.authorInitials, colorIndex: row.authorColorIndex)
+        avatarView.configure(email: commit.authorEmail, initials: row.authorInitials, colorIndex: row.authorColorIndex)
         authorNameLabel.stringValue = commit.authorName
         // One secondary line under the name: "email · date" (the inspector stacks the same two values).
         dateLabel.stringValue = [commit.authorEmail, commit.date.longGraphDate].filter { !$0.isEmpty }.joined(separator: " · ")
@@ -903,6 +903,7 @@ final class InlineCommitMetadataView: NSView {
 /// Pure-AppKit gradient circle avatar matching `AvatarView`.
 private final class InlineAvatarView: NSView {
     private static let colorSpace = CGColorSpaceCreateDeviceRGB()
+    private var email = ""
     private var initials = "?"
     private var colorIndex = 0
 
@@ -910,6 +911,7 @@ private final class InlineAvatarView: NSView {
         super.init(frame: frameRect)
         wantsLayer = true
         layerContentsRedrawPolicy = .onSetNeedsDisplay
+        NotificationCenter.default.addObserver(self, selector: #selector(avatarsDidChange), name: .avatarsDidChange, object: nil)
     }
 
     required init?(coder: NSCoder) {
@@ -918,8 +920,14 @@ private final class InlineAvatarView: NSView {
 
     override var isOpaque: Bool { false }
 
-    func configure(initials: String, colorIndex: Int) {
-        guard self.initials != initials || self.colorIndex != colorIndex else { return }
+    @objc private func avatarsDidChange(_ note: Notification) {
+        if let changed = note.object as? String, changed != AvatarSource.normalize(email) { return }
+        needsDisplay = true
+    }
+
+    func configure(email: String, initials: String, colorIndex: Int) {
+        guard self.email != email || self.initials != initials || self.colorIndex != colorIndex else { return }
+        self.email = email
         self.initials = initials
         self.colorIndex = colorIndex
         needsDisplay = true
@@ -931,6 +939,13 @@ private final class InlineAvatarView: NSView {
         ctx.saveGState()
         ctx.addEllipse(in: rect)
         ctx.clip()
+
+        if let picture = AvatarStore.shared.image(for: email) {
+            ctx.interpolationQuality = .high
+            ctx.draw(picture, in: rect)
+            ctx.restoreGState()
+            return
+        }
 
         let lane = Palette.laneNSColor(colorIndex)
         let colors = [lane.withAlphaComponent(0.9).cgColor, lane.withAlphaComponent(0.6).cgColor] as CFArray

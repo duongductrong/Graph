@@ -341,6 +341,7 @@ final class RepositoryStore {
             } else {
                 list = try await repo.log(all: true, includeRemotes: showRemoteBranches)
             }
+            AvatarStore.shared.register(commits: list, remotes: remotes)
             // Everything below that scales with the history runs off the main thread, on value-type snapshots.
             let refs = self.refs, showRemote = showRemoteBranches, head = headSHA
             let previous = commits, previousHead = history.head

@@ -1,8 +1,9 @@
 import SwiftUI
 
-/// Circle with author initials, colored deterministically from the name.
+/// The author's profile picture, or until there is one, a circle with initials coloured from the name.
 struct AvatarView: View {
     let name: String
+    var email: String = ""
     var size: CGFloat = 28
 
     static func initials(for name: String) -> String {
@@ -19,9 +20,16 @@ struct AvatarView: View {
 
     var body: some View {
         let color = Palette.lane(Self.colorIndex(for: name))
-        Circle()
-            .fill(LinearGradient(colors: [color.opacity(0.9), color.opacity(0.6)], startPoint: .top, endPoint: .bottom))
-            .overlay(Text(initials).font(.appScaled(size * 0.4, .semibold)).foregroundStyle(Palette.onFill))
-            .frame(width: size, height: size)
+        Group {
+            if let picture = AvatarStore.shared.image(for: email) {
+                Image(decorative: picture, scale: 1).resizable().interpolation(.high).scaledToFill()
+            } else {
+                Circle()
+                    .fill(LinearGradient(colors: [color.opacity(0.9), color.opacity(0.6)], startPoint: .top, endPoint: .bottom))
+                    .overlay(Text(initials).font(.appScaled(size * 0.4, .semibold)).foregroundStyle(Palette.onFill))
+            }
+        }
+        .frame(width: size, height: size)
+        .clipShape(Circle())
     }
 }

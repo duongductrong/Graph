@@ -37,7 +37,7 @@ struct CommitDetailView: View {
     private var header: some View {
         VStack(alignment: .leading, spacing: 12) {
             HStack(alignment: .top, spacing: 10) {
-                AvatarView(name: commit.authorName, size: 40)
+                AvatarView(name: commit.authorName, email: commit.authorEmail, size: 40)
                 VStack(alignment: .leading, spacing: 2) {
                     Text(commit.authorName).appFont(.subtitle, .semibold).lineLimit(1)
                     Text(commit.authorEmail)

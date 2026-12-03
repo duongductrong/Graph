@@ -108,7 +108,7 @@ shadow. Call these, never `.glassEffect` directly, so the look can change in one
 
 ## Shared components: `Components/`
 
-`AvatarView` (author initials, colour from the name), `FileStatusBadge` (M/A/D/R/U),
+`AvatarView` (author picture, falling back to initials coloured from the name), `FileStatusBadge` (M/A/D/R/U),
 `SideMarker` (A/B diff sides), `CanvasText` (CoreText helpers for drawn table cells),
 `GlassBackgroundView` and `RowControlButton` (AppKit glass and buttons for controls inside table rows, where
 SwiftUI would re-render on every scroll frame). A view goes in `Components/` only when two or more features use

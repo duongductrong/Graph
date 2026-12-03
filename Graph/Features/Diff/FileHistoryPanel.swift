@@ -270,7 +270,7 @@ struct CommitInfoPopover: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             HStack(alignment: .center, spacing: 10) {
-                AvatarView(name: commit.authorName, size: 44)
+                AvatarView(name: commit.authorName, email: commit.authorEmail, size: 44)
                 VStack(alignment: .leading, spacing: 2) {
                     Text(commit.authorName)
                         .appFont(.body, .bold)

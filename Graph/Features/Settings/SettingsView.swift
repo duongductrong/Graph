@@ -20,6 +20,7 @@ struct SettingsView: View {
 struct GeneralSettingsView: View {
     @AppStorage(CommitInspectorStyle.storageKey) private var inspectorStyleRaw = CommitInspectorStyle.rightPanel.rawValue
     @AppStorage(CommitFilesViewMode.storageKey) private var filesViewModeRaw = CommitFilesViewMode.tree.rawValue
+    @AppStorage(AvatarSettings.enabledKey) private var loadAvatars = true
 
     var body: some View {
         Form {
@@ -38,6 +39,13 @@ struct GeneralSettingsView: View {
                     }
                 }
             } header: { Text("Commit Graph") }
+
+            Section {
+                Toggle("Load profile pictures", isOn: $loadAvatars)
+                    .onChange(of: loadAvatars) { AvatarStore.shared.settingsChanged() }
+                Text("Looks up commit authors on GitHub (through the gh CLI when installed) and Gravatar. This sends the repository name, commit IDs and a hash of author emails to those services. Off shows initials only.")
+                    .appFont(.micro).foregroundStyle(.secondary)
+            } header: { Text("Authors") }
         }
         .formStyle(.grouped)
     }

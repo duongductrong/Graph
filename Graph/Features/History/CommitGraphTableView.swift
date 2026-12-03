@@ -1019,6 +1019,7 @@ final class CommitGraphCellView: NSView {
         super.init(frame: frameRect)
         wantsLayer = true
         layerContentsRedrawPolicy = .onSetNeedsDisplay
+        NotificationCenter.default.addObserver(self, selector: #selector(avatarsDidChange), name: .avatarsDidChange, object: nil)
     }
 
     required init?(coder: NSCoder) {
@@ -1027,6 +1028,12 @@ final class CommitGraphCellView: NSView {
 
     override var isFlipped: Bool { true }
     override var isOpaque: Bool { false }
+
+    @objc private func avatarsDidChange(_ note: Notification) {
+        guard case .commit(let row) = content else { return }
+        if let email = note.object as? String, email != AvatarSource.normalize(row.commit.authorEmail) { return }
+        needsDisplay = true
+    }
 
     override func setFrameSize(_ newSize: NSSize) {
         let changed = newSize != frame.size
@@ -1156,6 +1163,7 @@ enum CommitGraphRowRenderer {
         let initials: String
         let colorIndex: Int
         let scale: Int
+        let picture: ObjectIdentifier?
     }
     private static var avatarCache: [AvatarKey: CGImage] = [:]
 
@@ -1322,7 +1330,7 @@ enum CommitGraphRowRenderer {
             let avatarSize: CGFloat = 16
             let avatarY = floor((h - avatarSize) * 0.5)
             let avatarRect = CGRect(x: frames.authorX, y: avatarY, width: avatarSize, height: avatarSize)
-            if let avatarImage = cachedAvatar(initials: row.authorInitials, colorIndex: row.authorColorIndex, scale: scale) {
+            if let avatarImage = cachedAvatar(email: row.commit.authorEmail, initials: row.authorInitials, colorIndex: row.authorColorIndex, scale: scale) {
                 ctx.saveGState()
                 ctx.translateBy(x: 0, y: avatarRect.minY + avatarRect.maxY)
                 ctx.scaleBy(x: 1, y: -1)
@@ -1701,11 +1709,13 @@ enum CommitGraphRowRenderer {
         return base.withSymbolConfiguration(palette) ?? base
     }
 
-    private static func cachedAvatar(initials: String, colorIndex: Int, scale: CGFloat) -> CGImage? {
+    private static func cachedAvatar(email: String, initials: String, colorIndex: Int, scale: CGFloat) -> CGImage? {
         let intScale = max(1, Int(scale.rounded()))
         let paletteCount = Palette.laneNSColors.count
         let wrappedColor = ((colorIndex % paletteCount) + paletteCount) % paletteCount
-        let key = AvatarKey(initials: initials, colorIndex: wrappedColor, scale: intScale)
+        let picture = AvatarStore.shared.image(for: email)
+        let key = AvatarKey(initials: initials, colorIndex: wrappedColor, scale: intScale,
+                            picture: picture.map(ObjectIdentifier.init))
         if let cached = avatarCache[key] { return cached }
 
         let size: CGFloat = 16
@@ -1725,6 +1735,15 @@ enum CommitGraphRowRenderer {
         let circle = CGRect(x: 0, y: 0, width: size, height: size)
         ctx.addEllipse(in: circle)
         ctx.clip()
+
+        if let picture {
+            ctx.interpolationQuality = .high
+            ctx.draw(picture, in: circle)
+            guard let img = ctx.makeImage() else { return nil }
+            if avatarCache.count >= 256 { avatarCache.removeAll(keepingCapacity: true) }
+            avatarCache[key] = img
+            return img
+        }
 
         let lane = Palette.laneNSColor(wrappedColor)
         let colors = [lane.withAlphaComponent(0.9).cgColor, lane.withAlphaComponent(0.6).cgColor] as CFArray

@@ -22,7 +22,7 @@ Graph/
     Merge/        Three-way conflict resolver
     Settings/     Settings scene
     DesignSystem/ Living catalogue (Debug only)
-  Core/           No UI. Git, Diff, Merge, Graph layout, AI, Models, Formatting
+  Core/           No UI. Git, Diff, Merge, Graph layout, AI, Avatars, Models, Formatting
   Resources/      Asset catalog
 GraphTests/       Unit and workflow tests (Core + store)
 docs/             DESIGN_SYSTEM.md, ARCHITECTURE.md

@@ -463,7 +463,7 @@ private struct CommitCard: View {
     var body: some View {
         HStack(spacing: 10) {
             SideMarker(label: marker, color: sideColor)
-            AvatarView(name: commit?.authorName ?? "?", size: 30)
+            AvatarView(name: commit?.authorName ?? "?", email: commit?.authorEmail ?? "", size: 30)
             VStack(alignment: .leading, spacing: 2) {
                 Text(commit?.authorName ?? "—").appFont(.row, .bold).lineLimit(1)
                 Text(commit?.subject ?? (sha == nil ? "No commit" : "Loading…"))
