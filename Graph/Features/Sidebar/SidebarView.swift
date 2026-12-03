@@ -564,6 +564,46 @@ struct SidebarView: View {
     }
 }
 
+// MARK: - Placeholder
+
+/// The sidebar while no repository is shown: the same sections, empty and disabled.
+struct PlaceholderSidebarView: View {
+    private let rows = SidebarRowsBuilder.build(index: .empty, stashes: [], filter: "", expansion: SidebarExpansionState())
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: SidebarMetrics.rowSpacing) {
+                SidebarWorkspaceHeader()
+                row("History", systemImage: "clock.arrow.circlepath")
+                row("Changes", systemImage: "square.and.pencil")
+
+                ForEach(rows) { row in
+                    switch row {
+                    case .sectionHeader(_, let title, let isExpanded):
+                        SidebarSectionHeaderRow(title: title, isExpanded: isExpanded, addHelp: nil,
+                                                alwaysShowAdd: false, onToggle: {}, onAdd: nil)
+                    case .emptyHint(_, let text):
+                        SidebarEmptyHintRow(text: text)
+                    default:
+                        EmptyView()
+                    }
+                }
+            }
+            .padding(.horizontal, Spacing.l)
+            .padding(.top, Spacing.xs)
+            .padding(.bottom, Spacing.m)
+        }
+        .scrollContentBackground(.hidden)
+        .disabled(true)
+    }
+
+    private func row(_ title: String, systemImage: String) -> some View {
+        WorkspaceRow(title: title, systemImage: systemImage, iconTint: nil, badge: 0,
+                     isSelected: false, isWindowActive: false, shortcutHint: nil)
+            .opacity(0.5)
+    }
+}
+
 // MARK: - Workspace section (isolated from ref virtualization)
 
 /// Observes `store.status` and `store.sidebarSelection` on its own so staging/unstaging files only updates
@@ -583,12 +623,7 @@ private struct WorkspaceSectionView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: SidebarMetrics.rowSpacing) {
-            Text("Workspace")
-                .appFont(.caption, .semibold)
-                .foregroundStyle(.secondary)
-                .padding(.horizontal, Spacing.m)
-                .padding(.top, Spacing.xs)
-                .padding(.bottom, Spacing.xs)
+            SidebarWorkspaceHeader()
 
             WorkspaceRow(
                 title: "History",
@@ -640,6 +675,17 @@ private struct WorkspaceSectionView: View {
                 }
             }
         }
+    }
+}
+
+private struct SidebarWorkspaceHeader: View {
+    var body: some View {
+        Text("Workspace")
+            .appFont(.caption, .semibold)
+            .foregroundStyle(.secondary)
+            .padding(.horizontal, Spacing.m)
+            .padding(.top, Spacing.xs)
+            .padding(.bottom, Spacing.xs)
     }
 }
 
@@ -846,12 +892,7 @@ private struct SidebarRowHost: View {
             } else if section == .worktrees && !store.worktrees.contains(where: { !$0.isMain }) {
                 addHint("New Worktree…") { store.presentNewWorktree() }
             } else {
-                Text(text)
-                    .appFont(.micro)
-                    .foregroundStyle(.tertiary)
-                    .padding(.horizontal, Spacing.m)
-                    .frame(height: SidebarMetrics.emptyHintHeight)
-                    .frame(maxWidth: .infinity, alignment: .leading)
+                SidebarEmptyHintRow(text: text)
             }
         }
     }
@@ -1059,6 +1100,19 @@ private struct SidebarSectionHeaderRow: View, Equatable {
         .contentShape(Rectangle())
         .onHover { hovering = $0 }
         .accessibilityAddTraits(.isHeader)
+    }
+}
+
+private struct SidebarEmptyHintRow: View {
+    let text: String
+
+    var body: some View {
+        Text(text)
+            .appFont(.micro)
+            .foregroundStyle(.tertiary)
+            .padding(.horizontal, Spacing.m)
+            .frame(height: SidebarMetrics.emptyHintHeight)
+            .frame(maxWidth: .infinity, alignment: .leading)
     }
 }
 

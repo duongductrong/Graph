@@ -150,3 +150,57 @@ struct RepositoryToolbar: ToolbarContent {
         Task { await store.perform("Creating \(name)…", success: "Created and switched to \(name)") { try await $0.createBranch(name) } }
     }
 }
+
+/// The toolbar while no repository is shown: `RepositoryToolbar`'s items in the same places. Only the center pill
+/// does anything, since everything else needs a repository.
+struct PlaceholderToolbar: ToolbarContent {
+    let workspace: WorkspaceStore
+
+    var body: some ToolbarContent {
+        ToolbarItem(placement: .navigation) {
+            Menu {} label: {
+                Text("Open")
+                    .appFont(.control, .medium)
+                    .padding(.horizontal, Spacing.l)
+                    .accessibilityLabel("Open In")
+            }
+            .disabled(true)
+        }
+
+        ToolbarItem(placement: .principal) {
+            Button { workspace.presentOpenRepository() } label: {
+                HStack(spacing: Spacing.s) {
+                    Image(systemName: "folder")
+                        .appFont(.caption)
+                        .foregroundStyle(.secondary)
+                    Text("No Repository")
+                        .appFont(.control, .semibold)
+                }
+                .padding(.horizontal, Spacing.l)
+                .padding(.vertical, Spacing.xs)
+                .frame(minWidth: 190, minHeight: 28)
+                .contentShape(Capsule())
+            }
+            .buttonStyle(.plain)
+            .pointingHandCursor()
+            .help("Open a repository")
+        }
+
+        ToolbarItemGroup(placement: .primaryAction) {
+            inert("Fetch", symbol: "arrow.triangle.2.circlepath")
+            inert("Pull", symbol: "arrow.down")
+            inert("Push", symbol: "arrow.up")
+        }
+
+        ToolbarItemGroup(placement: .primaryAction) {
+            inert("Stash", symbol: "tray.and.arrow.down")
+            inert("New Branch", symbol: "arrow.branch")
+            inert("Refresh", symbol: "arrow.clockwise")
+        }
+    }
+
+    private func inert(_ title: String, symbol: String) -> some View {
+        Button {} label: { Label(title, systemImage: symbol) }
+            .disabled(true)
+    }
+}

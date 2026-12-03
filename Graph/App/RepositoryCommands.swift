@@ -206,7 +206,7 @@ struct ViewCommands: Commands {
 
             Button("Toggle Sidebar") { workspace?.toggleLeftSidebar() }
                 .keyboardShortcut("b")
-                .disabled(store == nil)
+                .disabled(workspace == nil)
             Button("Toggle Inspector") {
                 if let diffActions {
                     diffActions.toggleHistory()

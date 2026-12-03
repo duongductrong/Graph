@@ -10,7 +10,8 @@ struct WorkspaceWindow: View {
     var body: some View {
         @Bindable var workspace = workspace
 
-        activeTabContent
+        // One view for every state, so the split view, toolbar and tab strip stay alive across tab switches.
+        RepositoryContentView(store: workspace.activeStore, workspace: workspace)
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .openDesignSystemOnLaunch()
         .background(WorkspaceWindowAccessor(workspace: workspace))
@@ -75,45 +76,6 @@ struct WorkspaceWindow: View {
         guard let path = ProcessInfo.processInfo.environment["GRAPH_OPEN_REPO"],
               FileManager.default.fileExists(atPath: path, isDirectory: &isDir), isDir.boolValue else { return }
         workspace.openRepositoryReplacingNewTab(URL(fileURLWithPath: path))
-    }
-
-    /// Repository tabs all render the same `RepositoryContentView`, so switching between them keeps the split view,
-    /// toolbar and tab strip alive and only swaps the per-repository content. The other states carry the strip too.
-    @ViewBuilder
-    private var activeTabContent: some View {
-        if let tab = workspace.activeTab {
-            switch tab.content {
-            case .newTab:
-                VStack(spacing: 0) {
-                    WorkspaceTabBar(workspace: workspace)
-                    EmptyWorkspaceView(workspace: workspace)
-                }
-                .frame(minWidth: Sizing.repositoryLoading.width, minHeight: Sizing.repositoryLoading.height)
-            case .repository(_, let store, let error):
-                if let store {
-                    RepositoryContentView(store: store, workspace: workspace)
-                } else {
-                    VStack(spacing: 0) {
-                        WorkspaceTabBar(workspace: workspace)
-                        if let error {
-                            ContentUnavailableView("Not a Git Repository", systemImage: "exclamationmark.triangle", description: Text(error))
-                                .frame(maxWidth: .infinity, maxHeight: .infinity)
-                        } else {
-                            ProgressView()
-                                .frame(maxWidth: .infinity, maxHeight: .infinity)
-                        }
-                    }
-                    .frame(minWidth: Sizing.repositoryLoading.width, minHeight: Sizing.repositoryLoading.height)
-                }
-            }
-        } else {
-            // Every tab closed: the window stays until ⌘W is pressed again.
-            VStack(spacing: 0) {
-                WorkspaceTabBar(workspace: workspace)
-                EmptyWorkspaceView(workspace: workspace)
-            }
-            .frame(minWidth: Sizing.repositoryLoading.width, minHeight: Sizing.repositoryLoading.height)
-        }
     }
 }
 
@@ -186,10 +148,11 @@ private struct WorkspaceWindowAccessor: NSViewRepresentable {
     }
 }
 
+/// The window's split view. Without a `store` (New Tab, no tabs, loading, error) the sidebar and toolbar are
+/// inert placeholders and the detail column explains why.
 struct RepositoryContentView: View {
-    @Bindable var store: RepositoryStore
+    let store: RepositoryStore?
     @Bindable var workspace: WorkspaceStore
-    @Environment(\.openWindow) private var openWindow
     @AppStorage(CommitInspectorStyle.storageKey) private var inspectorStyleRaw = CommitInspectorStyle.rightPanel.rawValue
     /// Last measured compact state. `onGeometryChange` only fires when it flips, so a store that takes over this
     /// view on a tab switch is told explicitly.
@@ -201,21 +164,33 @@ struct RepositoryContentView: View {
 
     var body: some View {
         NavigationSplitView(columnVisibility: $workspace.columnVisibility) {
-            // One instance per recently used repository, kept mounted and only shown for the active one, so a
-            // tab switch flips visibility instead of rebuilding the branch list.
-            RetainedStoreViews(active: store, warm: warmStores, isLive: isOpenInWorkspace) { SidebarView(store: $0) }
-                .environment(workspace.shortcutHints)
-                .navigationSplitViewColumnWidth(min: Sizing.sidebarWidth.min, ideal: Sizing.sidebarWidth.ideal, max: Sizing.sidebarWidth.max)
+            Group {
+                if let store {
+                    // One instance per recently used repository, kept mounted and only shown for the active one, so
+                    // a tab switch flips visibility instead of rebuilding the branch list.
+                    RetainedStoreViews(active: store, warm: warmStores, isLive: isOpenInWorkspace) { SidebarView(store: $0) }
+                        .environment(workspace.shortcutHints)
+                } else {
+                    PlaceholderSidebarView()
+                }
+            }
+            .navigationSplitViewColumnWidth(min: Sizing.sidebarWidth.min, ideal: Sizing.sidebarWidth.ideal, max: Sizing.sidebarWidth.max)
         } detail: {
             VStack(spacing: 0) {
                 WorkspaceTabBar(workspace: workspace)
-                RetainedStoreViews(active: store, warm: warmStores, isLive: isOpenInWorkspace) { detail(for: $0) }
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                Group {
+                    if let store {
+                        RetainedStoreViews(active: store, warm: warmStores, isLive: isOpenInWorkspace) { detail(for: $0) }
+                    } else {
+                        placeholderDetail
+                    }
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
             // Attached to the whole detail column (tab strip included) so the panel runs up to the toolbar
             // and the tab strip only spans the content beside it.
             .inspector(isPresented: inspectorBinding) {
-                if let commit = store.selectedCommit {
+                if let store, let commit = store.selectedCommit {
                     CommitDetailView(store: store, commit: commit, accent: store.selectedCommitAccent)
                         .inspectorColumnWidth(
                             min: Sizing.commitInspectorWidth.min,
@@ -234,89 +209,59 @@ struct RepositoryContentView: View {
             // Hop out of the layout pass before touching observable state.
             Task { @MainActor in
                 isCompact = compact
-                store.isCompactWindow = compact
+                store?.isCompactWindow = compact
             }
         }
-        .onChange(of: ObjectIdentifier(store), initial: true) {
-            if store.isCompactWindow != isCompact { store.isCompactWindow = isCompact }
+        .onChange(of: store.map(ObjectIdentifier.init), initial: true) {
+            if let store, store.isCompactWindow != isCompact { store.isCompactWindow = isCompact }
         }
-        .navigationTitle(store.name)
-        .navigationSubtitle(subtitle)
-        .toolbar { RepositoryToolbar(store: store, workspace: workspace) }
-        .overlay(alignment: .bottom) {
-            if let toast = store.toast {
-                ToastView(toast: toast,
-                          onAction: { store.perform($0, from: toast) },
-                          onDismiss: { withAnimation { store.toast = nil } })
-                    .padding(.bottom, 18)
-                    .transition(.move(edge: .bottom).combined(with: .opacity))
-                    .task(id: toast.id) {
-                        guard toast.actions.isEmpty else { return }
-                        try? await Task.sleep(for: .seconds(toast.kind == .error ? 6 : 3))
-                        withAnimation { if store.toast?.id == toast.id { store.toast = nil } }
-                    }
+        .navigationTitle(store?.name ?? workspace.activeTab?.repoName ?? "Graph")
+        .navigationSubtitle(store.map(subtitle) ?? "")
+        .toolbar {
+            if let store {
+                RepositoryToolbar(store: store, workspace: workspace)
+            } else {
+                PlaceholderToolbar(workspace: workspace)
             }
         }
-        .animation(.spring(duration: 0.35), value: store.toast)
-        .confirmationDialog("Local changes would be overwritten",
-                            isPresented: Binding(get: { store.pendingStashCheckout != nil },
-                                                 set: { if !$0 { store.pendingStashCheckout = nil } }),
-                            titleVisibility: .visible) {
-            Button("Stash & Checkout") {
-                if let target = store.pendingStashCheckout { Task { await store.stashAndCheckout(target) } }
+        // On a layer of their own, so the split view keeps its identity when a repository comes or goes.
+        .overlay {
+            if let store { RepositoryPrompts(store: store) }
+        }
+    }
+
+    @ViewBuilder
+    private var placeholderDetail: some View {
+        if case .repository(_, _, let error) = workspace.activeTab?.content {
+            if let error {
+                ContentUnavailableView("Not a Git Repository", systemImage: "exclamationmark.triangle", description: Text(error))
+            } else {
+                ProgressView()
             }
-            Button("Cancel", role: .cancel) { store.pendingStashCheckout = nil }
-        } message: {
-            Text("Checking out \(store.pendingStashCheckout?.label ?? "") would overwrite your uncommitted changes. Stash them (kept in the stash list) and switch?")
-        }
-        .confirmationDialog("Force push with lease?", isPresented: $store.confirmForcePush, titleVisibility: .visible) {
-            Button("Force Push", role: .destructive) { Task { await store.push(forceWithLease: true) } }
-            Button("Cancel", role: .cancel) {}
-        } message: {
-            Text("This overwrites \(store.status.upstream ?? "the remote branch") with your local \(store.status.branch ?? "branch"). It is refused if someone else pushed commits you haven't fetched.")
-        }
-        .confirmationDialog("This commit is already on a remote", isPresented: $store.confirmUndoPublishedCommit, titleVisibility: .visible) {
-            Button("Undo Anyway", role: .destructive) { Task { await store.undoLastCommit(confirmed: true) } }
-            Button("Cancel", role: .cancel) {}
-        } message: {
-            Text("Undoing a pushed commit rewrites history. You'll need to force push afterwards, and anyone who pulled it will be affected.")
-        }
-        .sheet(item: $store.remoteEditor) { mode in
-            RemoteEditorSheet(store: store, mode: mode)
-        }
-        .sheet(item: $store.sshKeyRequest) { request in
-            SSHKeySheet(store: store, request: request)
-        }
-        .sheet(item: $store.accountRequest) { request in
-            AccountSheet(store: store, request: request)
-        }
-        .sheet(item: $store.worktreeEditor) { mode in
-            WorktreeEditorSheet(store: store, mode: mode)
-        }
-        .onChange(of: store.diffRequest) { _, source in
-            guard let source else { return }
-            openWindow(id: "diff", value: DiffWindowRequest(repoPath: store.repo.url.path, source: source))
-            store.diffRequest = nil
+        } else {
+            // A New Tab, or every tab closed: the window stays until ⌘W is pressed again.
+            EmptyWorkspaceView(workspace: workspace)
         }
     }
 
     private var inspectorBinding: Binding<Bool> {
         Binding(
             get: {
-                inspectorStyle == .rightPanel
+                guard let store else { return false }
+                return inspectorStyle == .rightPanel
                     && store.isShowingHistory
                     && store.showCommitInspector
                     && store.selectedCommit != nil
             },
             set: { newValue in
                 if inspectorStyle == .rightPanel {
-                    store.showCommitInspector = newValue
+                    store?.showCommitInspector = newValue
                 }
             }
         )
     }
 
-    private var subtitle: String {
+    private func subtitle(for store: RepositoryStore) -> String {
         var parts: [String] = []
         if let b = store.status.branch { parts.append(b) } else if let h = store.headSHA { parts.append("detached @ \(h.prefix(8))") }
         if store.status.ahead > 0 { parts.append("↑\(store.status.ahead)") }
@@ -358,6 +303,76 @@ struct RepositoryContentView: View {
 
 extension RepositoryStore: Identifiable {
     nonisolated var id: ObjectIdentifier { ObjectIdentifier(self) }
+}
+
+/// The active repository's toast, confirmations and sheets.
+private struct RepositoryPrompts: View {
+    @Bindable var store: RepositoryStore
+    @Environment(\.openWindow) private var openWindow
+
+    var body: some View {
+        toastLayer
+            .confirmationDialog("Local changes would be overwritten",
+                                isPresented: Binding(get: { store.pendingStashCheckout != nil },
+                                                     set: { if !$0 { store.pendingStashCheckout = nil } }),
+                                titleVisibility: .visible) {
+                Button("Stash & Checkout") {
+                    if let target = store.pendingStashCheckout { Task { await store.stashAndCheckout(target) } }
+                }
+                Button("Cancel", role: .cancel) { store.pendingStashCheckout = nil }
+            } message: {
+                Text("Checking out \(store.pendingStashCheckout?.label ?? "") would overwrite your uncommitted changes. Stash them (kept in the stash list) and switch?")
+            }
+            .confirmationDialog("Force push with lease?", isPresented: $store.confirmForcePush, titleVisibility: .visible) {
+                Button("Force Push", role: .destructive) { Task { await store.push(forceWithLease: true) } }
+                Button("Cancel", role: .cancel) {}
+            } message: {
+                Text("This overwrites \(store.status.upstream ?? "the remote branch") with your local \(store.status.branch ?? "branch"). It is refused if someone else pushed commits you haven't fetched.")
+            }
+            .confirmationDialog("This commit is already on a remote", isPresented: $store.confirmUndoPublishedCommit, titleVisibility: .visible) {
+                Button("Undo Anyway", role: .destructive) { Task { await store.undoLastCommit(confirmed: true) } }
+                Button("Cancel", role: .cancel) {}
+            } message: {
+                Text("Undoing a pushed commit rewrites history. You'll need to force push afterwards, and anyone who pulled it will be affected.")
+            }
+            .sheet(item: $store.remoteEditor) { mode in
+                RemoteEditorSheet(store: store, mode: mode)
+            }
+            .sheet(item: $store.sshKeyRequest) { request in
+                SSHKeySheet(store: store, request: request)
+            }
+            .sheet(item: $store.accountRequest) { request in
+                AccountSheet(store: store, request: request)
+            }
+            .sheet(item: $store.worktreeEditor) { mode in
+                WorktreeEditorSheet(store: store, mode: mode)
+            }
+            .onChange(of: store.diffRequest) { _, source in
+                guard let source else { return }
+                openWindow(id: "diff", value: DiffWindowRequest(repoPath: store.repo.url.path, source: source))
+                store.diffRequest = nil
+            }
+    }
+
+    /// Fills the window without taking clicks, except on the toast itself.
+    private var toastLayer: some View {
+        ZStack(alignment: .bottom) {
+            Color.clear.allowsHitTesting(false)
+            if let toast = store.toast {
+                ToastView(toast: toast,
+                          onAction: { store.perform($0, from: toast) },
+                          onDismiss: { withAnimation { store.toast = nil } })
+                    .padding(.bottom, 18)
+                    .transition(.move(edge: .bottom).combined(with: .opacity))
+                    .task(id: toast.id) {
+                        guard toast.actions.isEmpty else { return }
+                        try? await Task.sleep(for: .seconds(toast.kind == .error ? 6 : 3))
+                        withAnimation { if store.toast?.id == toast.id { store.toast = nil } }
+                    }
+            }
+        }
+        .animation(.spring(duration: 0.35), value: store.toast)
+    }
 }
 
 /// Keeps the views built for the most recently used repositories mounted and shows only the active one.
