@@ -91,6 +91,15 @@ struct RestoreDefaultsSection: View {
     }
 }
 
+extension Bundle {
+    /// The version and build number, as in `1.0.0 (1)`.
+    var versionLabel: String {
+        let short = infoDictionary?["CFBundleShortVersionString"] as? String ?? "?"
+        let build = infoDictionary?["CFBundleVersion"] as? String ?? "?"
+        return "\(short) (\(build))"
+    }
+}
+
 extension View {
     /// The shared look and size of a pane.
     func settingsPane() -> some View {

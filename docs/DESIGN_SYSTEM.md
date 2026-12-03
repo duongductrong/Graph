@@ -79,7 +79,7 @@ Roughly concentric: **sheet 22** → **panel 14** → **card 12** → **row 10**
 
 Spacing is a 2 pt grid, because a dense tool needs 6 and 10: xxs 2 · xs 4 · s 6 · m 8 · l 10 ·
 xl 12 · xxl 14 · huge 16. `Sizing` holds window minimums, sidebar and list column widths, tab strip
-dimensions, the toast and badge maximums, and the Settings pane sizes (`settingsSize`, `choiceTileHeight`).
+dimensions, the toast and badge maximums, and the Settings pane sizes (`settingsSize`, `licenseSheetSize`, `aboutIconSize`, `choiceTileHeight`).
 
 Settings panes are grouped forms built with `Features/Settings/SettingsKit.swift`: `SettingLabel` (title plus one plain
 sentence), `ChoiceTiles` (a choice made by picture), `RestoreDefaultsSection` and `.settingsPane()`.

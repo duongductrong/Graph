@@ -24,20 +24,13 @@ struct UpdatesSettingsSection: View {
             .disabled(!updater.isAvailable)
 
             HStack {
-                SettingLabel("Graph \(version)", detail: status)
+                SettingLabel("Graph \(Bundle.main.versionLabel)", detail: status)
                 Spacer(minLength: Spacing.m)
                 Button("Check Now") { updater.checkForUpdates() }
                     .glassButtonStyle()
                     .disabled(!updater.canCheckForUpdates)
             }
         }
-    }
-
-    private var version: String {
-        let info = Bundle.main.infoDictionary
-        let short = info?["CFBundleShortVersionString"] as? String ?? "?"
-        let build = info?["CFBundleVersion"] as? String ?? "?"
-        return "\(short) (\(build))"
     }
 
     private var status: String {

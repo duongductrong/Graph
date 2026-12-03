@@ -74,6 +74,10 @@ enum Sizing {
     static let sheetWidth: CGFloat = 460
     /// Every Settings pane has the same size, so switching panes never makes the window jump; longer panes scroll.
     static let settingsSize = CGSize(width: 600, height: 560)
+    /// The reader for a full licence text; sized for 80-column text at the label size.
+    static let licenseSheetSize = CGSize(width: 600, height: 500)
+    /// The app icon where Graph introduces itself in Settings.
+    static let aboutIconSize: CGFloat = 72
     /// Minimum height of a picture choice tile in Settings.
     static let choiceTileHeight: CGFloat = 72
     static let refBadgeMaxWidth: CGFloat = 170
