@@ -5,14 +5,11 @@ import SwiftUI
 /// Every window state (repository, New Tab, loading, error) uses this one view so the strip never disappears.
 struct WorkspaceTabBar: View {
     @Bindable var workspace: WorkspaceStore
-    @Environment(\.dismissWindow) private var dismissWindow
     @AppStorage(WorkspaceSettings.showTabBarKey) private var showTabBar = WorkspaceSettings.showTabBarDefault
 
     var body: some View {
         if showTabBar || workspace.tabs.count > 1 {
-            RepositoryTabBar(workspace: workspace) {
-                dismissWindow(id: "workspace")
-            }
+            RepositoryTabBar(workspace: workspace)
         }
     }
 }
@@ -58,7 +55,6 @@ struct TabDrag: Equatable {
 /// (never `withAnimation` around the state change) so the repository content swaps in a single frame.
 struct RepositoryTabBar: View {
     @Bindable var workspace: WorkspaceStore
-    var onCloseLastTab: () -> Void
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Namespace private var tabGlassNamespace
@@ -223,7 +219,7 @@ struct RepositoryTabBar: View {
                 .truncationMode(.middle)
                 .frame(maxWidth: .infinity, alignment: .leading)
 
-            TabCloseButton(visible: showsClose) { close(tab.id) }
+            TabCloseButton(visible: showsClose) { workspace.closeTab(tab.id) }
         }
         .padding(.horizontal, Spacing.xl)
         .frame(height: Sizing.tabHeight)
@@ -296,7 +292,7 @@ struct RepositoryTabBar: View {
         Divider()
 
         Button("Close Tab") {
-            close(tab.id)
+            workspace.closeTab(tab.id)
         }
 
         if workspace.tabs.count > 1 {
@@ -329,12 +325,6 @@ struct RepositoryTabBar: View {
                 NSPasteboard.general.clearContents()
                 NSPasteboard.general.setString(url.path, forType: .string)
             }
-        }
-    }
-
-    private func close(_ id: UUID) {
-        if !workspace.closeTab(id) {
-            onCloseLastTab()
         }
     }
 }

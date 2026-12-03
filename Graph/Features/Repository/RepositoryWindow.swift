@@ -107,8 +107,12 @@ struct WorkspaceWindow: View {
                 }
             }
         } else {
-            EmptyWorkspaceView(workspace: workspace)
-                .frame(minWidth: Sizing.repositoryLoading.width, minHeight: Sizing.repositoryLoading.height)
+            // Every tab closed: the window stays until ⌘W is pressed again.
+            VStack(spacing: 0) {
+                WorkspaceTabBar(workspace: workspace)
+                EmptyWorkspaceView(workspace: workspace)
+            }
+            .frame(minWidth: Sizing.repositoryLoading.width, minHeight: Sizing.repositoryLoading.height)
         }
     }
 }

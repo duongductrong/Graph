@@ -514,7 +514,7 @@ final class WorkspaceStoreTests: XCTestCase {
         XCTAssertEqual(workspace.tabs.map(\.url), [repoA])
     }
 
-    func testHandleCloseCommandClosesWorkspaceWindowOnLastTab() throws {
+    func testHandleCloseCommandKeepsWindowOpenOnLastTabAndClosesItNextTime() throws {
         let workspace = makeStore()
         let repoA = try makeRepoDir("repoA")
         workspace.openRepository(repoA)
@@ -525,19 +525,24 @@ final class WorkspaceStoreTests: XCTestCase {
         var dismissedWorkspace = false
         var closedOther: NSWindow?
 
-        let outcome = GraphCommands.handleCloseCommand(
-            workspace: workspace,
-            focusedWorkspace: nil,
-            keyWindow: workspaceWindow,
-            dismissWorkspaceWindow: { dismissedWorkspace = true },
-            closeOtherWindow: { closedOther = $0 }
-        )
+        func pressClose() -> GraphCommands.CloseCommandOutcome {
+            GraphCommands.handleCloseCommand(
+                workspace: workspace,
+                focusedWorkspace: nil,
+                keyWindow: workspaceWindow,
+                dismissWorkspaceWindow: { dismissedWorkspace = true },
+                closeOtherWindow: { closedOther = $0 }
+            )
+        }
 
-        XCTAssertEqual(outcome, .closedWorkspaceWindow)
-        XCTAssertTrue(dismissedWorkspace)
-        XCTAssertNil(closedOther)
+        XCTAssertEqual(pressClose(), .closedTab)
+        XCTAssertFalse(dismissedWorkspace)
         XCTAssertTrue(workspace.tabs.isEmpty)
         XCTAssertTrue(workspace.canReopenClosedTab)
+
+        XCTAssertEqual(pressClose(), .closedWorkspaceWindow)
+        XCTAssertTrue(dismissedWorkspace)
+        XCTAssertNil(closedOther)
     }
 
     func testHandleCloseCommandClosesWorkspaceWindowWhenEmpty() throws {
