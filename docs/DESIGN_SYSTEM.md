@@ -89,6 +89,8 @@ primary navigation) in `.body` text. Tabs share the strip equally between `tabMi
 The leading glyph and the close button each keep a fixed `tabSlot` (16 pt) and only fade, so selecting, hovering or
 a background refresh never changes a tab's size. Selection animates only the glass capsule (`.animation(value:)` on
 the strip, never `withAnimation` around the state change); the repository content swaps in a single frame.
+Dragging a tab lifts it (slight scale, material and shadow) and it follows the pointer within its pinned or unpinned
+group while the tabs it passes slide aside; the order is committed on drop. Reduce Motion drops the scale and slides.
 (`Layout` is taken by SwiftUI's protocol.)
 
 Row actions: the stage / unstage button on a hovered change row is a `rowButton` (24 pt) glass square with

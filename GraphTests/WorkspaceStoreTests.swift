@@ -620,3 +620,34 @@ final class ShortcutHintsTests: XCTestCase {
         XCTAssertFalse(hints.isVisible)
     }
 }
+
+final class TabDragTests: XCTestCase {
+    private func drag(source: Int, range: ClosedRange<Int>, translation: CGFloat) -> TabDrag {
+        TabDrag(id: UUID(), source: source, range: range, slot: 100, translation: translation)
+    }
+
+    func testSwapsOncePastANeighboursMidpoint() {
+        XCTAssertEqual(drag(source: 1, range: 0...3, translation: 49).target, 1)
+        XCTAssertEqual(drag(source: 1, range: 0...3, translation: 51).target, 2)
+        XCTAssertEqual(drag(source: 1, range: 0...3, translation: -51).target, 0)
+    }
+
+    func testPassedTabsSlideOneSlotTowardsTheSource() {
+        let right = drag(source: 0, range: 0...3, translation: 210)
+        XCTAssertEqual((0...3).map { right.offset(at: $0) }, [210, -100, -100, 0])
+
+        let left = drag(source: 3, range: 0...3, translation: -190)
+        XCTAssertEqual((0...3).map { left.offset(at: $0) }, [0, 100, 100, -190])
+    }
+
+    func testStaysInsideItsPinnedOrUnpinnedGroup() {
+        let beyondEnd = drag(source: 2, range: 2...3, translation: -500)
+        XCTAssertEqual(beyondEnd.target, 2)
+        XCTAssertEqual(beyondEnd.draggedOffset, 0)
+        XCTAssertEqual(beyondEnd.offset(at: 1), 0)
+
+        let farRight = drag(source: 2, range: 2...3, translation: 500)
+        XCTAssertEqual(farRight.target, 3)
+        XCTAssertEqual(farRight.draggedOffset, 100)
+    }
+}

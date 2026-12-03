@@ -17,6 +17,40 @@ struct WorkspaceTabBar: View {
     }
 }
 
+/// A tab being dragged along the strip. The workspace order stays put until the drop; meanwhile the pill follows
+/// the pointer and the tabs it passes slide one slot over, so the swap is visible before it happens.
+/// Every tab has the same width, so `slot` (width plus spacing) is all the geometry this needs.
+struct TabDrag: Equatable {
+    let id: UUID
+    let source: Int
+    /// Indices the tab may land on: its own pinned or unpinned group.
+    let range: ClosedRange<Int>
+    let slot: CGFloat
+    var translation: CGFloat = 0
+
+    /// Where the tab lands if dropped now: it takes a neighbour's place once past that neighbour's midpoint.
+    var target: Int {
+        guard slot > 0 else { return source }
+        let index = source + Int((translation / slot).rounded())
+        return min(max(index, range.lowerBound), range.upperBound)
+    }
+
+    /// The dragged pill's offset, stopped at the ends of its group.
+    var draggedOffset: CGFloat {
+        let lower = CGFloat(range.lowerBound - source) * slot
+        let upper = CGFloat(range.upperBound - source) * slot
+        return min(max(translation, lower), upper)
+    }
+
+    /// How far the tab at `index` slides to open the gap at `target`.
+    func offset(at index: Int) -> CGFloat {
+        if index == source { return draggedOffset }
+        if index > source && index <= target { return -slot }
+        if index < source && index >= target { return slot }
+        return 0
+    }
+}
+
 /// Floating Liquid Glass capsule tab strip for switching between open repositories.
 ///
 /// Built so that selecting a tab changes nothing but which capsule carries the glass: every tab has the same
@@ -26,12 +60,19 @@ struct RepositoryTabBar: View {
     @Bindable var workspace: WorkspaceStore
     var onCloseLastTab: () -> Void
 
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Namespace private var tabGlassNamespace
+    @State private var drag: TabDrag?
+    /// Falls back to false even when the gesture is cancelled, which skips `onEnded`.
+    @GestureState private var isReordering = false
+    @State private var pillWidth: CGFloat = 0
     @State private var hoveredTabID: UUID?
     @State private var isNewTabHovered = false
 
     private static let tabSpacing = Spacing.xs
     private static let stripAnimation = Animation.snappy(duration: 0.2)
+    private static let liftScale: CGFloat = 1.04
+    private static let stripSpace = "repositoryTabStrip"
 
     var body: some View {
         VStack(spacing: 0) {
@@ -41,17 +82,25 @@ struct RepositoryTabBar: View {
                         GlassGroup(spacing: Spacing.s) {
                             HStack(spacing: Self.tabSpacing) {
                                 ForEach(workspace.tabs) { tab in
-                                    tabPill(tab)
+                                    draggableTabPill(tab)
                                         .id(tab.id)
                                         .transition(.opacity)
                                 }
                             }
+                            .coordinateSpace(name: Self.stripSpace)
                         }
                         .animation(Self.stripAnimation, value: workspace.activeTabID)
                         .animation(Self.stripAnimation, value: workspace.tabs.map(\.id))
                     }
                     .scrollIndicators(.never)
                     .scrollClipDisabled()
+                    // A tab opened or closed mid-drag (⌘T, ⌘W) invalidates the captured indices.
+                    .onChange(of: workspace.tabs.map(\.id)) { drag = nil }
+                    // A cancelled drag puts the tab back. A turn later, so a normal release has run `onEnded` first.
+                    .onChange(of: isReordering) { _, active in
+                        guard !active else { return }
+                        DispatchQueue.main.async { settle(commit: false) }
+                    }
                     .onChange(of: workspace.activeTabID) { _, newID in
                         guard let newID else { return }
                         // Minimal scroll: a tab that is already fully visible doesn't move.
@@ -95,6 +144,60 @@ struct RepositoryTabBar: View {
         .accessibilityLabel("New Tab")
     }
 
+    // MARK: Reordering
+
+    private func draggableTabPill(_ tab: RepositoryTab) -> some View {
+        let isDragged = drag?.id == tab.id
+        let index = workspace.tabs.firstIndex { $0.id == tab.id } ?? 0
+
+        return tabPill(tab)
+            .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { pillWidth = $0 }
+            .scaleEffect(isDragged && !reduceMotion ? Self.liftScale : 1)
+            .animation(reduceMotion ? nil : Self.stripAnimation, value: isDragged)
+            .offset(x: drag?.offset(at: index) ?? 0)
+            // The dragged pill tracks the pointer exactly; only the tabs making room animate.
+            .animation(isDragged || reduceMotion ? nil : Self.stripAnimation, value: drag?.target)
+            .zIndex(isDragged ? 1 : 0)
+            .gesture(reorderGesture(for: tab))
+    }
+
+    private func reorderGesture(for tab: RepositoryTab) -> some Gesture {
+        DragGesture(minimumDistance: Spacing.xs, coordinateSpace: .named(Self.stripSpace))
+            .updating($isReordering) { _, active, _ in active = true }
+            .onChanged { value in
+                guard var next = drag?.id == tab.id ? drag : startDrag(tab) else { return }
+                let previousTarget = next.target
+                next.translation = value.translation.width
+                drag = next
+                if next.target != previousTarget {
+                    NSHapticFeedbackManager.defaultPerformer.perform(.alignment, performanceTime: .now)
+                }
+            }
+            .onEnded { _ in settle(commit: true) }
+    }
+
+    private func startDrag(_ tab: RepositoryTab) -> TabDrag? {
+        let tabs = workspace.tabs
+        guard let source = tabs.firstIndex(where: { $0.id == tab.id }),
+              let first = tabs.firstIndex(where: { $0.isPinned == tab.isPinned }),
+              let last = tabs.lastIndex(where: { $0.isPinned == tab.isPinned }) else { return nil }
+        return TabDrag(id: tab.id, source: source, range: first...last, slot: pillWidth + Self.tabSpacing)
+    }
+
+    /// Releases the pill, committing the new order on a drop, in one transaction so it settles from where the
+    /// pointer left it.
+    private func settle(commit: Bool) {
+        guard let ended = drag else { return }
+        var transaction = Transaction(animation: Self.stripAnimation)
+        transaction.disablesAnimations = reduceMotion
+        withTransaction(transaction) {
+            if commit, ended.target != ended.source, workspace.tabs.indices.contains(ended.target) {
+                workspace.moveTab(fromID: ended.id, toID: workspace.tabs[ended.target].id)
+            }
+            drag = nil
+        }
+    }
+
     // MARK: Tab
 
     private func tabWidth(in container: CGFloat) -> CGFloat {
@@ -105,7 +208,9 @@ struct RepositoryTabBar: View {
 
     private func tabPill(_ tab: RepositoryTab) -> some View {
         let isActive = workspace.activeTab?.id == tab.id
-        let isHovered = hoveredTabID == tab.id
+        let isDragged = drag?.id == tab.id
+        // While dragging, tabs sliding under the pointer must not light up.
+        let isHovered = drag == nil ? hoveredTabID == tab.id : isDragged
         let showsClose = !tab.isPinned && (isHovered || isActive)
 
         return HStack(spacing: Spacing.m) {
@@ -124,7 +229,12 @@ struct RepositoryTabBar: View {
         .frame(height: Sizing.tabHeight)
         .containerRelativeFrame(.horizontal) { length, _ in tabWidth(in: length) }
         .background {
-            if isHovered && !isActive {
+            if isDragged && !isActive {
+                // Lifted: opaque enough that the titles passing underneath don't show through.
+                Capsule()
+                    .fill(.regularMaterial)
+                    .shadow(color: .black.opacity(0.18), radius: Spacing.s, y: Spacing.xxs)
+            } else if isHovered && !isActive {
                 Capsule().fill(Color.primary.opacity(0.06))
             }
         }
@@ -139,19 +249,6 @@ struct RepositoryTabBar: View {
         .accessibilityElement(children: .contain)
         .accessibilityLabel(workspace.disambiguatedTitle(for: tab))
         .accessibilityAddTraits(isActive ? [.isButton, .isSelected] : .isButton)
-        .draggable(tab.id.uuidString) {
-            Text(workspace.disambiguatedTitle(for: tab))
-                .appFont(.body, .medium)
-                .padding(.horizontal, Spacing.xl)
-                .frame(height: Sizing.tabHeight)
-                .glassCapsule()
-        }
-        .dropDestination(for: String.self) { items, _ in
-            guard let idString = items.first,
-                  let fromID = UUID(uuidString: idString) else { return false }
-            workspace.moveTab(fromID: fromID, toID: tab.id)
-            return true
-        }
         .contextMenu {
             tabContextMenu(for: tab)
         }
