@@ -1,16 +1,18 @@
 import SwiftUI
 
-/// What git and ssh sign in with on this Mac. Read-only: changes are made with the copied commands, or per
-/// repository from a remote's menu.
+/// What git and ssh sign in with on this Mac. Apart from adding an HTTPS token, changes are made with the
+/// copied commands, or per repository from a remote's menu.
 struct AccountsSettingsView: View {
     @State private var overview: AccountsOverview?
     @State private var errorMessage: String?
     @State private var generation = 0
+    @State private var isAddingToken = false
+    @State private var savedMessage: String?
 
     var body: some View {
         Form {
             if let overview {
-                AccountsSections(overview: overview)
+                AccountsSections(overview: overview, savedMessage: savedMessage) { isAddingToken = true }
             }
             Section {
                 HStack(spacing: Spacing.m) {
@@ -37,6 +39,11 @@ struct AccountsSettingsView: View {
         .formStyle(.grouped)
         .frame(height: Sizing.accountsSettingsHeight)
         .task(id: generation) { await load() }
+        .sheet(isPresented: $isAddingToken) {
+            AddTokenSheet { savedMessage = $0 }
+        }
+        // Adding a token may have written a git setting shown above.
+        .onChange(of: isAddingToken) { if !isAddingToken { generation += 1 } }
     }
 
     private func load() async {
@@ -53,6 +60,8 @@ struct AccountsSettingsView: View {
 /// The loaded content of the Accounts settings.
 struct AccountsSections: View {
     let overview: AccountsOverview
+    var savedMessage: String? = nil
+    let onAddToken: () -> Void
 
     var body: some View {
         Section("GitHub CLI") { gitHub }
@@ -106,6 +115,16 @@ struct AccountsSections: View {
             CopyButton(title: "Copy Keychain Setup Command", text: "git config --global credential.helper osxkeychain")
                 .controlSize(.small)
         }
+        if let savedMessage {
+            Label(savedMessage, systemImage: "checkmark.circle.fill")
+                .appFont(.control)
+                .foregroundStyle(Palette.positive)
+                .textSelection(.enabled)
+        }
+        Button("Add HTTPS Token…", action: onAddToken)
+            .glassButtonStyle()
+            .controlSize(.small)
+            .pointingHandCursor()
     }
 
     @ViewBuilder

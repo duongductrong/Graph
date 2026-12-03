@@ -135,9 +135,11 @@ struct EmbeddedCredential: Equatable, Sendable {
 
     /// Hands the credential to git's helper, then reads it back: some helpers (`gh`) accept and discard it.
     /// Returns false when it was not kept, in which case the clean URL would fail to sign in.
-    func store(in directory: URL = FileManager.default.temporaryDirectory) async throws -> Bool {
+    func store(in directory: URL = FileManager.default.temporaryDirectory,
+               environment: [String: String] = [:]) async throws -> Bool {
         try await GitRunner(workingDirectory: directory)
-            .runCancellable(["credential", "approve"], stdin: query + "password=\(secret)\n\n", timeout: 30)
-        return try await isStored(in: directory)
+            .runCancellable(["credential", "approve"], stdin: query + "password=\(secret)\n\n",
+                            environment: environment, timeout: 30)
+        return try await isStored(in: directory, environment: environment)
     }
 }

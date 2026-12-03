@@ -179,7 +179,12 @@ struct CredentialSetup: Equatable, Sendable {
         self.localUsername = localUsername
         self.localPin = localPin
         username = target.user ?? applicable.last { $0.name == "username" }?.value
-        usesHttpPath = applicable.last { $0.name == "usehttppath" }.map { entry in
+        usesHttpPath = Self.usesHttpPath(applicable)
+    }
+
+    /// The last of the lines that apply decides, as in git.
+    static func usesHttpPath(_ applicable: [CredentialConfigEntry]) -> Bool {
+        applicable.last { $0.name == "usehttppath" }.map { entry in
             entry.value.map { ["true", "yes", "on", "1"].contains($0.lowercased()) } ?? true
         } ?? false
     }
