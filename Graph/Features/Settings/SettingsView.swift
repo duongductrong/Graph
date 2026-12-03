@@ -4,12 +4,42 @@ import SwiftUI
 struct SettingsView: View {
     var body: some View {
         TabView {
+            GeneralSettingsView()
+                .tabItem { Label("General", systemImage: "gearshape") }
             DiffSettingsView()
                 .tabItem { Label("Diff", systemImage: "plusminus") }
             AISettingsView()
                 .tabItem { Label("AI", systemImage: "sparkles") }
         }
         .frame(width: 560)
+    }
+}
+
+// MARK: - General tab
+
+struct GeneralSettingsView: View {
+    @AppStorage(CommitInspectorStyle.storageKey) private var inspectorStyleRaw = CommitInspectorStyle.rightPanel.rawValue
+    @AppStorage(CommitFilesViewMode.storageKey) private var filesViewModeRaw = CommitFilesViewMode.tree.rawValue
+
+    var body: some View {
+        Form {
+            Section {
+                Picker("Commit details", selection: $inspectorStyleRaw) {
+                    ForEach(CommitInspectorStyle.allCases) { style in
+                        Label(style.title, systemImage: style.symbol).tag(style.rawValue)
+                    }
+                }
+                Text("Show commit details in the right-hand inspector panel or expand them inline directly beneath the selected commit in the graph.")
+                    .appFont(.micro).foregroundStyle(.secondary)
+
+                Picker("Inline file list", selection: $filesViewModeRaw) {
+                    ForEach(CommitFilesViewMode.allCases) { mode in
+                        Label(mode.title, systemImage: mode.symbol).tag(mode.rawValue)
+                    }
+                }
+            } header: { Text("Commit Graph") }
+        }
+        .formStyle(.grouped)
     }
 }
 

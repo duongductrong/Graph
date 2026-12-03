@@ -12,6 +12,7 @@ struct CommitDetailView: View {
     @State private var filesError: String?
     @State private var copied = false
     @State private var hoveredFile: String?
+    @AppStorage(CommitInspectorStyle.storageKey) private var inspectorStyleRaw = CommitInspectorStyle.rightPanel.rawValue
 
     private var badges: [RefBadge] { RefBadge.make(from: commit.refs, isHead: commit.id == store.headSHA) }
     private var totalAdditions: Int { files.reduce(0) { $0 + $1.additions } }
@@ -46,11 +47,20 @@ struct CommitDetailView: View {
                         .appFont(.detail).foregroundStyle(.secondary)
                 }
                 Spacer(minLength: 0)
-                Button { store.showCommitInspector = false } label: {
-                    Image(systemName: "xmark.circle.fill").foregroundStyle(.tertiary).appFont(.heading)
+                HStack(spacing: 6) {
+                    Button { inspectorStyleRaw = CommitInspectorStyle.inline.rawValue } label: {
+                        Image(systemName: CommitInspectorStyle.inline.symbol)
+                            .foregroundStyle(.tertiary)
+                            .appFont(.control)
+                    }
+                    .buttonStyle(.plain)
+                    .help("Switch to Inline Commit Details")
+                    Button { store.showCommitInspector = false } label: {
+                        Image(systemName: "xmark.circle.fill").foregroundStyle(.tertiary).appFont(.heading)
+                    }
+                    .buttonStyle(.plain)
+                    .help("Close Inspector (⇧⌘B)")
                 }
-                .buttonStyle(.plain)
-                .help("Close Inspector (⇧⌘B)")
             }
 
             Divider().opacity(0.5)
@@ -199,13 +209,19 @@ struct CommitDetailView: View {
     // MARK: Actions
 
     private func loadFiles() async {
+        let sha = commit.id
+        if let cached = store.cachedCommitFiles(for: sha) {
+            files = cached
+            filesError = nil
+            loadingFiles = false
+            return
+        }
         files = []
         filesError = nil
         loadingFiles = true
         defer { loadingFiles = false }
-        let sha = commit.id
         do {
-            let result = try await store.repo.commitFiles(sha)
+            let result = try await store.loadCommitFiles(for: sha)
             guard !Task.isCancelled, sha == commit.id else { return }
             files = result
         } catch {

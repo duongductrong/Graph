@@ -154,8 +154,33 @@ final class RepositoryStore {
     /// Message of the commit that was just undone; the commit composer consumes it.
     var restoredCommitMessage: String?
 
+    @ObservationIgnored private var commitFilesCache: [String: [CommitFile]] = [:]
+    @ObservationIgnored private var commitFilesOrder: [String] = []
+    private static let commitFilesCacheLimit = 64
+
     init(repo: GitRepository) {
         self.repo = repo
+    }
+
+    func cachedCommitFiles(for sha: String) -> [CommitFile]? {
+        commitFilesCache[sha]
+    }
+
+    func loadCommitFiles(for sha: String) async throws -> [CommitFile] {
+        if let cached = commitFilesCache[sha] {
+            return cached
+        }
+        let result = try await repo.commitFiles(sha)
+        try Task.checkCancellation()
+        if commitFilesCache[sha] == nil {
+            commitFilesOrder.append(sha)
+            if commitFilesOrder.count > Self.commitFilesCacheLimit {
+                let evicted = commitFilesOrder.removeFirst()
+                commitFilesCache.removeValue(forKey: evicted)
+            }
+        }
+        commitFilesCache[sha] = result
+        return result
     }
 
     var name: String { repo.name }

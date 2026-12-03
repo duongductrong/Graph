@@ -258,6 +258,317 @@ final class CommitGraphVirtualizationTests: XCTestCase {
         XCTAssertFalse(nonHeadMenu?.items.contains(where: { $0.title == "Undo Last Commit" }) == true)
     }
 
+    func testSnapshotRowMappingWithInlineDetailRow() {
+        let history = makeLinearHistory(count: 4)
+        let cols = ColumnLayout(showGraph: true, graphWidth: 56, showDate: true, showAuthor: true)
+
+        // Expand second commit (index 1) with no uncommitted row: row count stays invariant (unified row).
+        let expanded = CommitGraphTableSnapshot(
+            commits: history.rows,
+            commitsVersion: 1,
+            indexByID: history.indexByID,
+            uncommitted: nil,
+            columns: cols,
+            selectedCommitID: history.rows[1].id,
+            expandedCommitID: history.rows[1].id,
+            headSHA: history.head,
+            scrollRequest: nil,
+            focusListToken: 0
+        )
+        XCTAssertEqual(expanded.totalRowCount, 4)
+        XCTAssertEqual(expanded.expandedTableRow, 1)
+        XCTAssertTrue(expanded.isExpandedRow(1))
+        XCTAssertFalse(expanded.isExpandedRow(2))
+        XCTAssertEqual(expanded.tableRow(forCommitID: history.rows[0].id), 0)
+        XCTAssertEqual(expanded.tableRow(forCommitID: history.rows[1].id), 1)
+        XCTAssertEqual(expanded.tableRow(forCommitID: history.rows[2].id), 2)
+        XCTAssertEqual(expanded.tableRow(forCommitID: history.rows[3].id), 3)
+        XCTAssertEqual(expanded.commit(atTableRow: 0)?.id, history.rows[0].id)
+        XCTAssertEqual(expanded.commit(atTableRow: 1)?.id, history.rows[1].id)
+        XCTAssertEqual(expanded.commit(atTableRow: 2)?.id, history.rows[2].id)
+        XCTAssertEqual(expanded.commit(atTableRow: 3)?.id, history.rows[3].id)
+
+        // Expand first commit (index 0) WITH uncommitted row
+        let withUncommitted = CommitGraphTableSnapshot(
+            commits: history.rows,
+            commitsVersion: 1,
+            indexByID: history.indexByID,
+            uncommitted: UncommittedRowInfo(count: 1, headLane: 0, colorIndex: 0, connectsToHead: true),
+            columns: cols,
+            selectedCommitID: history.rows[0].id,
+            expandedCommitID: history.rows[0].id,
+            headSHA: history.head,
+            scrollRequest: nil,
+            focusListToken: 0
+        )
+        XCTAssertEqual(withUncommitted.totalRowCount, 5)
+        XCTAssertEqual(withUncommitted.expandedTableRow, 1)
+        XCTAssertNil(withUncommitted.commit(atTableRow: 0))
+        XCTAssertEqual(withUncommitted.commit(atTableRow: 1)?.id, history.rows[0].id)
+        XCTAssertEqual(withUncommitted.commit(atTableRow: 2)?.id, history.rows[1].id)
+
+        // Unknown expandedCommitID (e.g. filtered out by search) produces no expanded row
+        let filteredOut = CommitGraphTableSnapshot(
+            commits: history.rows,
+            commitsVersion: 1,
+            indexByID: history.indexByID,
+            uncommitted: nil,
+            columns: cols,
+            selectedCommitID: "missing",
+            expandedCommitID: "missing",
+            headSHA: history.head,
+            scrollRequest: nil,
+            focusListToken: 0
+        )
+        XCTAssertNil(filteredOut.expandedTableRow)
+        XCTAssertEqual(filteredOut.totalRowCount, 4)
+    }
+
+    func testCommitFileTreeCompressesSingleChildFoldersAndSupportsListMode() {
+        let files = [
+            CommitFile(path: "LensForMac/Components/MenuPill.swift", oldPath: nil, status: .modified, additions: 16, deletions: 12),
+            CommitFile(path: "README.md", oldPath: nil, status: .added, additions: 5, deletions: 0),
+        ]
+
+        let tree = CommitFileDisplayRow.build(from: files, mode: .tree)
+        XCTAssertEqual(tree, [
+            .folder(name: "LensForMac / Components", fullPath: "LensForMac/Components", depth: 0),
+            .file(files[0], name: "MenuPill.swift", directory: "LensForMac/Components", depth: 1),
+            .file(files[1], name: "README.md", directory: "", depth: 0),
+        ])
+
+        let list = CommitFileDisplayRow.build(from: files, mode: .list)
+        XCTAssertEqual(list, [
+            .file(files[0], name: "MenuPill.swift", directory: "LensForMac/Components", depth: 0),
+            .file(files[1], name: "README.md", directory: "", depth: 0),
+        ])
+    }
+
+    func testInlineGraphGutterContinuationLanesDeduplicatesAndSkipsFades() {
+        let row = GraphRow(
+            nodeLane: 0,
+            colorIndex: 0,
+            segments: [
+                GraphSegment(part: .upper, fromLane: 2, toLane: 0, colorIndex: 2),
+                GraphSegment(part: .full, fromLane: 1, toLane: 1, colorIndex: 1),
+                GraphSegment(part: .lower, fromLane: 0, toLane: 1, colorIndex: 1),
+                GraphSegment(part: .lower, fromLane: 0, toLane: 0, colorIndex: 0, fades: true),
+                GraphSegment(part: .lower, fromLane: 0, toLane: 3, colorIndex: 3),
+            ],
+            laneCount: 4,
+            isMerge: true
+        )
+        let lanes = InlineGraphOverlayView.continuationLanes(from: row)
+        XCTAssertEqual(lanes.map(\.lane), [1, 3])
+        XCTAssertEqual(lanes.map(\.colorIndex), [1, 3])
+    }
+
+    func testInlineDetailExpandSwitchCollapseAndBoundedPool() {
+        let history = makeLinearHistory(count: 2000)
+        let cols = ColumnLayout(showGraph: true, graphWidth: 70, showDate: true, showAuthor: true)
+        let sampleFiles = [
+            CommitFile(path: "Graph/Features/History/CommitGraphView.swift", oldPath: nil, status: .modified, additions: 42, deletions: 7),
+        ]
+
+        let actions = CommitGraphTableActions(
+            onSelectUncommitted: {},
+            onClickCommit: { _ in },
+            onMoveSelection: { _ in },
+            onToggleInspectorOrSelectFirst: {},
+            onEscape: { false },
+            onCheckoutDetached: { _ in },
+            onCheckoutBadge: { _, _ in },
+            onCreateBranch: { _ in },
+            onCreateTag: { _ in },
+            onCherryPick: { _ in },
+            onRevert: { _ in },
+            onReset: { _, _ in },
+            onHardReset: { _ in },
+            onUndoLastCommit: {},
+            onCopy: { _ in },
+            cachedCommitFiles: { _ in sampleFiles },
+            loadCommitFiles: { _ in sampleFiles }
+        )
+
+        func makeSnapshot(expanded: String?) -> CommitGraphTableSnapshot {
+            CommitGraphTableSnapshot(
+                commits: history.rows,
+                commitsVersion: 1,
+                indexByID: history.indexByID,
+                uncommitted: nil,
+                columns: cols,
+                selectedCommitID: expanded,
+                expandedCommitID: expanded,
+                filesViewMode: .tree,
+                headSHA: history.head,
+                scrollRequest: nil,
+                focusListToken: 0
+            )
+        }
+
+        let hv = NSHostingView(rootView: CommitGraphTableView(snapshot: makeSnapshot(expanded: nil), actions: actions))
+        let window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 1000, height: 650),
+            styleMask: [.titled, .resizable],
+            backing: .buffered,
+            defer: false
+        )
+        window.isReleasedWhenClosed = false
+        window.animationBehavior = .none
+        window.contentView = hv
+        window.orderBack(nil)
+        defer { window.close() }
+
+        func settle() {
+            for _ in 0..<3 {
+                RunLoop.main.run(mode: .default, before: Date().addingTimeInterval(0.004))
+                hv.layoutSubtreeIfNeeded()
+                hv.displayIfNeeded()
+            }
+        }
+        settle()
+
+        guard let scrollView = findView(ofType: NSScrollView.self, in: hv),
+              let tableView = scrollView.documentView as? GraphTableView else {
+            return XCTFail("Expected GraphTableView")
+        }
+        XCTAssertEqual(tableView.numberOfRows, 2000)
+
+        // 1. Expand commit 2 (unified row 2 grows to expandedRowHeight; row count stays 2000)
+        hv.rootView = CommitGraphTableView(snapshot: makeSnapshot(expanded: history.rows[2].id), actions: actions)
+        settle()
+        XCTAssertEqual(tableView.numberOfRows, 2000)
+        XCTAssertEqual(tableView.rect(ofRow: 2).height, GraphMetrics.expandedRowHeight, accuracy: 0.5)
+        XCTAssertEqual(tableView.rect(ofRow: 3).height, GraphMetrics.rowHeight, accuracy: 0.5)
+        XCTAssertEqual(countViews(ofType: InlineCommitDetailCellView.self, in: tableView), 1)
+        // One Liquid Glass card (`GlassBackgroundView`, no glass nested inside it, as in the inspector) and zero
+        // SwiftUI hosting views inside table rows.
+        XCTAssertEqual(countViews(ofType: GlassBackgroundView.self, in: tableView), 1)
+        XCTAssertEqual(countViews(ofType: NSHostingView<AnyView>.self, in: tableView), 0)
+
+        // 2. Switch expansion to commit 5
+        hv.rootView = CommitGraphTableView(snapshot: makeSnapshot(expanded: history.rows[5].id), actions: actions)
+        settle()
+        XCTAssertEqual(tableView.numberOfRows, 2000)
+        XCTAssertEqual(tableView.rect(ofRow: 5).height, GraphMetrics.expandedRowHeight, accuracy: 0.5)
+        XCTAssertEqual(tableView.rect(ofRow: 2).height, GraphMetrics.rowHeight, accuracy: 0.5)
+
+        // 3. Scroll far away and verify cell pool remains bounded
+        let maxY = max(0, tableView.frame.height - scrollView.contentView.bounds.height)
+        scrollView.contentView.scroll(to: NSPoint(x: 0, y: maxY * 0.5))
+        scrollView.reflectScrolledClipView(scrollView.contentView)
+        hv.layoutSubtreeIfNeeded()
+        hv.displayIfNeeded()
+        XCTAssertLessThan(countViews(ofType: CommitGraphCellView.self, in: tableView), 80)
+
+        // 4. Collapse
+        hv.rootView = CommitGraphTableView(snapshot: makeSnapshot(expanded: nil), actions: actions)
+        settle()
+        XCTAssertEqual(tableView.numberOfRows, 2000)
+        XCTAssertEqual(tableView.rect(ofRow: 5).height, GraphMetrics.rowHeight, accuracy: 0.5)
+    }
+
+    /// Rapid expand / switch / collapse must leave every visible row view exactly on its row rect (no blank,
+    /// row-sized gaps from an interrupted height animation) and the inline card laid out at its final size.
+    func testInlineDetailRapidTogglingKeepsRowFramesContiguous() {
+        let history = makeLinearHistory(count: 300)
+        let cols = ColumnLayout(showGraph: true, graphWidth: 70, showDate: true, showAuthor: true)
+        let actions = CommitGraphTableActions(
+            onSelectUncommitted: {},
+            onClickCommit: { _ in },
+            onMoveSelection: { _ in },
+            onToggleInspectorOrSelectFirst: {},
+            onEscape: { false },
+            onCheckoutDetached: { _ in },
+            onCheckoutBadge: { _, _ in },
+            onCreateBranch: { _ in },
+            onCreateTag: { _ in },
+            onCherryPick: { _ in },
+            onRevert: { _ in },
+            onReset: { _, _ in },
+            onHardReset: { _ in },
+            onUndoLastCommit: {},
+            onCopy: { _ in },
+            cachedCommitFiles: { _ in [] },
+            loadCommitFiles: { _ in [] }
+        )
+        func makeSnapshot(expanded: String?) -> CommitGraphTableSnapshot {
+            CommitGraphTableSnapshot(
+                commits: history.rows,
+                commitsVersion: 1,
+                indexByID: history.indexByID,
+                uncommitted: nil,
+                columns: cols,
+                selectedCommitID: expanded,
+                expandedCommitID: expanded,
+                filesViewMode: .tree,
+                headSHA: history.head,
+                scrollRequest: nil,
+                focusListToken: 0
+            )
+        }
+
+        let hv = NSHostingView(rootView: CommitGraphTableView(snapshot: makeSnapshot(expanded: nil), actions: actions))
+        let window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 1000, height: 650),
+            styleMask: [.titled, .resizable],
+            backing: .buffered,
+            defer: false
+        )
+        window.isReleasedWhenClosed = false
+        window.animationBehavior = .none
+        window.contentView = hv
+        window.orderBack(nil)
+        defer { window.close() }
+
+        func pump() {
+            RunLoop.main.run(mode: .default, before: Date().addingTimeInterval(0.004))
+            hv.layoutSubtreeIfNeeded()
+        }
+        pump()
+        guard let scrollView = findView(ofType: NSScrollView.self, in: hv),
+              let tableView = scrollView.documentView as? GraphTableView else {
+            return XCTFail("Expected GraphTableView")
+        }
+
+        // Toggle without letting animations finish in between.
+        for expanded in [history.rows[0].id, nil, history.rows[3].id, history.rows[1].id, nil, history.rows[0].id, nil] {
+            hv.rootView = CommitGraphTableView(snapshot: makeSnapshot(expanded: expanded), actions: actions)
+            pump()
+        }
+        hv.rootView = CommitGraphTableView(snapshot: makeSnapshot(expanded: history.rows[1].id), actions: actions)
+        for _ in 0..<3 { pump() }
+        hv.displayIfNeeded()
+
+        let visible = tableView.rows(in: tableView.visibleRect)
+        XCTAssertGreaterThan(visible.length, 5)
+        var expectedY: CGFloat = 0
+        for row in visible.location..<(visible.location + visible.length) {
+            let rect = tableView.rect(ofRow: row)
+            XCTAssertEqual(rect.minY, expectedY, accuracy: 0.5, "row \(row) does not start where the previous ended")
+            expectedY = rect.maxY
+            guard let rowView = tableView.rowView(atRow: row, makeIfNecessary: false) else {
+                XCTFail("missing row view for visible row \(row)")
+                continue
+            }
+            XCTAssertEqual(rowView.frame.minY, rect.minY, accuracy: 0.5, "row view \(row) is off its row rect")
+            XCTAssertEqual(rowView.frame.height, rect.height, accuracy: 0.5, "row view \(row) has a stale height")
+            let cell = rowView.view(atColumn: 0) as? NSView
+            if row == 1 {
+                XCTAssertTrue(cell is InlineCommitDetailCellView, "row \(row) should host the inline card")
+                XCTAssertEqual(cell?.frame.height ?? 0, GraphMetrics.expandedRowHeight, accuracy: 0.5)
+                if let card = cell.flatMap({ findView(ofType: GlassBackgroundView.self, in: $0) }) {
+                    XCTAssertGreaterThan(card.frame.height, GraphMetrics.expandedRowHeight - 20, "glass card not laid out at final height")
+                } else {
+                    XCTFail("inline card has no glass background")
+                }
+            } else {
+                XCTAssertTrue(cell is CommitGraphCellView, "row \(row) should host a commit cell")
+                XCTAssertEqual(cell?.frame.height ?? 0, GraphMetrics.rowHeight, accuracy: 0.5)
+            }
+        }
+    }
+
     private func findView<T: NSView>(ofType type: T.Type, in root: NSView) -> T? {
         if let match = root as? T { return match }
         for sub in root.subviews {

@@ -183,9 +183,14 @@ struct RepositoryContentView: View {
     @Bindable var store: RepositoryStore
     @Bindable var workspace: WorkspaceStore
     @Environment(\.openWindow) private var openWindow
+    @AppStorage(CommitInspectorStyle.storageKey) private var inspectorStyleRaw = CommitInspectorStyle.rightPanel.rawValue
     /// Last measured compact state. `onGeometryChange` only fires when it flips, so a store that takes over this
     /// view on a tab switch is told explicitly.
     @State private var isCompact = false
+
+    private var inspectorStyle: CommitInspectorStyle {
+        CommitInspectorStyle(rawValue: inspectorStyleRaw) ?? .rightPanel
+    }
 
     var body: some View {
         NavigationSplitView(columnVisibility: $workspace.columnVisibility) {
@@ -278,8 +283,19 @@ struct RepositoryContentView: View {
     }
 
     private var inspectorBinding: Binding<Bool> {
-        Binding(get: { store.isShowingHistory && store.showCommitInspector && store.selectedCommit != nil },
-                set: { store.showCommitInspector = $0 })
+        Binding(
+            get: {
+                inspectorStyle == .rightPanel
+                    && store.isShowingHistory
+                    && store.showCommitInspector
+                    && store.selectedCommit != nil
+            },
+            set: { newValue in
+                if inspectorStyle == .rightPanel {
+                    store.showCommitInspector = newValue
+                }
+            }
+        )
     }
 
     private var subtitle: String {

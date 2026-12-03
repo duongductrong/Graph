@@ -157,6 +157,7 @@ struct ViewCommands: Commands {
     @FocusedValue(\.workspaceStore) private var workspace
     @FocusedValue(\.diffWindowActions) private var diffActions
     @AppStorage("graph.showTabBar") private var showTabBar = true
+    @AppStorage(CommitInspectorStyle.storageKey) private var inspectorStyleRaw = CommitInspectorStyle.rightPanel.rawValue
 
     private static func key(_ item: SidebarItem) -> KeyEquivalent {
         KeyEquivalent(item.shortcutDigit!)
@@ -212,6 +213,13 @@ struct ViewCommands: Commands {
             }
             .keyboardShortcut("b", modifiers: [.command, .shift])
             .disabled(diffActions == nil && !(store?.isShowingHistory ?? false))
+
+            Picker("Commit Details Style", selection: $inspectorStyleRaw) {
+                ForEach(CommitInspectorStyle.allCases) { style in
+                    Text(style.title).tag(style.rawValue)
+                }
+            }
+            .disabled(store == nil)
         }
 
         CommandGroup(after: .sidebar) {
