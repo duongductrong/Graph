@@ -16,6 +16,11 @@ struct RemoteEditorSheet: View {
     @State private var statusText = "Saving…"
     @State private var errorMessage: String?
 
+    @State private var keyChoice = SSHKeyChoice.automatic
+    @State private var savedKeyChoice = SSHKeyChoice.automatic
+    @State private var access = AccessState.idle
+    @State private var test: Task<Void, Never>?
+
     @FocusState private var focusedField: Field?
 
     private enum Field: Hashable {
@@ -66,10 +71,20 @@ struct RemoteEditorSheet: View {
         return nil
     }
 
+    private var transports: Set<String> {
+        Set([trimmedFetchURL, useSeparatePushURL ? trimmedPushURL : ""].compactMap { RemoteURL($0) }
+            .map { $0.transport == .ssh ? "SSH" : "HTTPS" })
+    }
+
+    private var customCommand: String? {
+        if case .custom(let command) = savedKeyChoice { command } else { nil }
+    }
+
     private var hasChanges: Bool {
         guard let original = originalRemote else { return true }
         let effectivePush = useSeparatePushURL ? trimmedPushURL : trimmedFetchURL
-        return trimmedName != original.name
+        return keyChoice != savedKeyChoice
+            || trimmedName != original.name
             || trimmedFetchURL != original.fetchURL
             || effectivePush != original.pushURL
     }
@@ -82,82 +97,74 @@ struct RemoteEditorSheet: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: Spacing.huge) {
-            Text(isEditing ? "Edit Remote" : "Add Remote")
-                .appFont(.title, .semibold)
+        SheetScaffold(title: isEditing ? "Edit Remote" : "Add Remote",
+                      canCancel: !isSaving,
+                      confirmTitle: isEditing ? "Save" : "Add",
+                      canConfirm: canSubmit,
+                      isBusy: isSaving,
+                      onCancel: { dismiss() },
+                      onConfirm: performSave) {
+            SheetField("Remote Name") {
+                TextField(isEditing ? "origin" : "upstream", text: $name)
+                    .textFieldStyle(.roundedBorder)
+                    .appFont(.control)
+                    .focused($focusedField, equals: .name)
+                    .onSubmit { if canSubmit { performSave() } }
+            }
 
-            VStack(alignment: .leading, spacing: Spacing.xl) {
-                fieldBlock("Remote Name") {
-                    TextField(isEditing ? "origin" : "upstream", text: $name)
-                        .textFieldStyle(.roundedBorder)
-                        .appFont(.control)
-                        .focused($focusedField, equals: .name)
-                        .onSubmit { if canSubmit { performSave() } }
-                }
+            SheetField(isEditing ? "Fetch URL" : "URL") {
+                TextField("https://github.com/owner/repo.git", text: $fetchURL)
+                    .textFieldStyle(.roundedBorder)
+                    .appFont(.control)
+                    .focused($focusedField, equals: .fetchURL)
+                    .onSubmit { if canSubmit { performSave() } }
+            }
 
-                fieldBlock(isEditing ? "Fetch URL" : "URL") {
-                    TextField("https://github.com/owner/repo.git", text: $fetchURL)
-                        .textFieldStyle(.roundedBorder)
-                        .appFont(.control)
-                        .focused($focusedField, equals: .fetchURL)
-                        .onSubmit { if canSubmit { performSave() } }
-                }
+            if isEditing {
+                Toggle("Use a different push URL", isOn: $useSeparatePushURL)
+                    .appFont(.control)
 
-                if isEditing {
-                    Toggle("Use a different push URL", isOn: $useSeparatePushURL)
-                        .appFont(.control)
-
-                    if useSeparatePushURL {
-                        fieldBlock("Push URL") {
-                            TextField("git@github.com:owner/repo.git", text: $pushURL)
-                                .textFieldStyle(.roundedBorder)
-                                .appFont(.control)
-                                .focused($focusedField, equals: .pushURL)
-                                .onSubmit { if canSubmit { performSave() } }
-                        }
+                if useSeparatePushURL {
+                    SheetField("Push URL") {
+                        TextField("git@github.com:owner/repo.git", text: $pushURL)
+                            .textFieldStyle(.roundedBorder)
+                            .appFont(.control)
+                            .focused($focusedField, equals: .pushURL)
+                            .onSubmit { if canSubmit { performSave() } }
                     }
-                } else {
-                    Toggle("Fetch from remote after adding", isOn: $fetchAfterAdding)
-                        .appFont(.control)
+                }
+            } else {
+                Toggle("Fetch from remote after adding", isOn: $fetchAfterAdding)
+                    .appFont(.control)
+            }
+
+            if transports.contains("SSH") {
+                SheetField("SSH Key", hint: "Applies to every remote of this repository.") {
+                    SSHKeyPicker(choice: $keyChoice, customCommand: customCommand)
                 }
             }
+
+            AccessStatusView(state: access)
 
             if let message = errorMessage ?? validationError {
-                Text(message)
-                    .appFont(.detail)
-                    .foregroundStyle(Palette.critical)
-                    .fixedSize(horizontal: false, vertical: true)
+                SheetNotice(kind: .error, message: message)
             }
-
-            HStack {
-                if isSaving {
-                    HStack(spacing: Spacing.s) {
-                        ProgressView().controlSize(.small)
-                        Text(statusText)
-                            .appFont(.control)
-                            .foregroundStyle(.secondary)
-                    }
-                }
-                Spacer()
-                GlassGroup(spacing: Spacing.m) {
-                    HStack(spacing: Spacing.m) {
-                        Button("Cancel") { dismiss() }
-                            .glassButtonStyle()
-                            .keyboardShortcut(.cancelAction)
-                            .disabled(isSaving)
-                            .pointingHandCursor(!isSaving)
-
-                        Button(isEditing ? "Save" : "Add", action: performSave)
-                            .glassButtonStyle(prominent: true)
-                            .keyboardShortcut(.defaultAction)
-                            .disabled(!canSubmit)
-                            .pointingHandCursor(canSubmit)
-                    }
-                }
+        } accessory: {
+            if isSaving {
+                SheetProgress(label: statusText)
+            } else if !transports.isEmpty {
+                TestConnectionButton(isTesting: access == .checking, action: runTest)
             }
         }
-        .padding(Spacing.huge + Spacing.xs)
-        .frame(width: 460)
+        .task {
+            if let current = try? await store.repo.sshKeyChoice() {
+                keyChoice = current
+                savedKeyChoice = current
+            }
+        }
+        .onChange(of: [trimmedFetchURL, trimmedPushURL, "\(useSeparatePushURL)"]) { resetTest() }
+        .onChange(of: keyChoice) { resetTest() }
+        .onDisappear { test?.cancel() }
         .onAppear {
             if isEditing || !trimmedName.isEmpty {
                 focusedField = .fetchURL
@@ -167,12 +174,24 @@ struct RemoteEditorSheet: View {
         }
     }
 
-    private func fieldBlock<Content: View>(_ title: String, @ViewBuilder content: () -> Content) -> some View {
-        VStack(alignment: .leading, spacing: Spacing.xs) {
-            Text(title)
-                .appFont(.caption, .semibold)
-                .foregroundStyle(.secondary)
-            content()
+    private func resetTest() {
+        test?.cancel()
+        access = .idle
+    }
+
+    /// Checks the fetch URL, then the push URL when it differs, without saving anything.
+    private func runTest() {
+        resetTest()
+        let urls = [trimmedFetchURL] + (useSeparatePushURL && !trimmedPushURL.isEmpty ? [trimmedPushURL] : [])
+        let repo = store.repo, choice = keyChoice
+        access = .checking
+        test = Task {
+            var last: AccessState?
+            for url in urls {
+                last = await AccessState.run(url: url) { try await repo.checkAccess(url: url, using: choice) }
+                if last != .accessible { break }
+            }
+            if let last { access = last }
         }
     }
 
@@ -186,6 +205,8 @@ struct RemoteEditorSheet: View {
         let targetPush: String? = useSeparatePushURL ? trimmedPushURL : nil
         let shouldFetch = fetchAfterAdding
         let repo = store.repo
+        let newKeyChoice: SSHKeyChoice? = keyChoice != savedKeyChoice ? keyChoice : nil
+        resetTest()
 
         Task {
             switch mode {
@@ -199,21 +220,19 @@ struct RemoteEditorSheet: View {
                     return
                 }
 
-                var fetchError: Error?
-                if shouldFetch {
-                    statusText = "Fetching \(targetName)…"
-                    do {
-                        try await repo.fetch(remote: targetName)
-                    } catch {
-                        fetchError = error
-                    }
+                var keyError: Error?
+                if let newKeyChoice {
+                    do { try await repo.setSSHKeyChoice(newKeyChoice) } catch { keyError = error }
                 }
 
                 await store.reload()
                 isSaving = false
                 dismiss()
-                if let fetchError {
-                    store.toast = Toast(kind: .info, message: "Added \(targetName), but fetch failed: \(fetchError.localizedDescription)")
+                if let keyError {
+                    store.show(keyError, prefix: "Added \(targetName), but the SSH key wasn't saved.")
+                } else if shouldFetch {
+                    // After closing, so a slow remote doesn't hold the sheet and a failure can offer a fix.
+                    await store.fetch(remote: targetName, failurePrefix: "Added \(targetName), but fetch failed.")
                 } else {
                     store.toast = Toast(kind: .success, message: "Added remote \(targetName)")
                 }
@@ -227,6 +246,7 @@ struct RemoteEditorSheet: View {
                         renamed = true
                     }
                     try await repo.setRemoteURL(name: targetName, fetchURL: targetFetch, pushURL: targetPush)
+                    if let newKeyChoice { try await repo.setSSHKeyChoice(newKeyChoice) }
                     await store.reload()
                     isSaving = false
                     dismiss()

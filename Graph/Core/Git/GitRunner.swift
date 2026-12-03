@@ -5,6 +5,13 @@ struct GitError: LocalizedError, Sendable {
     let status: Int32
     let stderr: String
 
+    /// Credentials embedded in URLs are removed here, so no later display, log or copy can leak them.
+    init(command: String, status: Int32, stderr: String) {
+        self.command = RemoteURL.redactingCredentials(in: command)
+        self.status = status
+        self.stderr = RemoteURL.redactingCredentials(in: stderr)
+    }
+
     /// Raw git output (trimmed), never rewritten.
     var rawMessage: String {
         let msg = stderr.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -12,15 +19,31 @@ struct GitError: LocalizedError, Sendable {
     }
 
     enum Failure: Equatable, Sendable {
-        case authentication, nonFastForward, staleLease, noUpstream, noRemote, network, localChangesOverwritten, branchInWorktree, other
+        case authentication, sshKeyRejected, repositoryNotFound, hostKeyUnknown, hostKeyChanged
+        case nonFastForward, staleLease, noUpstream, noRemote, network, localChangesOverwritten, branchInWorktree, other
+
+        /// Failures of reaching or being let into a remote: the UI offers a way to fix these.
+        var isAccess: Bool {
+            switch self {
+            case .authentication, .sshKeyRejected, .repositoryNotFound, .hostKeyUnknown, .hostKeyChanged: true
+            default: false
+            }
+        }
     }
 
     /// Classifies well-known failures so the UI can explain them and suggest a next step.
     var failure: Failure {
         let s = stderr.lowercased()
         func has(_ needles: String...) -> Bool { needles.contains { s.contains($0) } }
+        // A changed key also ends in "Host key verification failed", so it is matched first.
+        if has("remote host identification has changed") { return .hostKeyChanged }
+        if has("host key verification failed") { return .hostKeyUnknown }
+        if has("permission denied (publickey") { return .sshKeyRejected }
+        // GitHub and GitLab answer this for private repositories the account in use cannot see.
+        if has("repository not found", "project you were looking for could not be found")
+            || (has("fatal: repository '") && has("' not found")) { return .repositoryNotFound }
         if has("authentication failed", "could not read username", "could not read password",
-               "permission denied (publickey", "terminal prompts disabled", "invalid username or password",
+               "terminal prompts disabled", "invalid username or password",
                "support for password authentication was removed", "returned error: 403", "returned error: 401",
                "permission to ") { return .authentication }
         if has("stale info") { return .staleLease }
@@ -29,7 +52,7 @@ struct GitError: LocalizedError, Sendable {
         if has("no tracking information", "has no upstream branch", "no upstream configured") { return .noUpstream }
         if has("does not appear to be a git repository", "no such remote", "no configured push destination", "no remote is configured") { return .noRemote }
         if has("could not resolve host", "failed to connect", "connection timed out", "network is unreachable",
-               "unable to access") { return .network }
+               "unable to access", "operation timed out", "connection refused") { return .network }
         if has("would be overwritten by checkout", "would be overwritten by merge") { return .localChangesOverwritten }
         if has("is already used by worktree at", "is already checked out at", "used by worktree at", "checked out at '") { return .branchInWorktree }
         return .other
@@ -38,7 +61,15 @@ struct GitError: LocalizedError, Sendable {
     var errorDescription: String? {
         switch failure {
         case .authentication:
-            return "Authentication failed. Check your credentials, SSH key or Git credential helper, then try again."
+            return "Sign-in failed. Check the account or token in your Git credential helper, then try again."
+        case .sshKeyRejected:
+            return "SSH key rejected. Choose a key that has access to this repository. A key with a passphrase must first be added with ssh-add."
+        case .repositoryNotFound:
+            return "Repository not found. Check the URL, and that the account or SSH key in use has access to it."
+        case .hostKeyUnknown:
+            return "This server's SSH host key isn't trusted yet. Connect once in Terminal, check the fingerprint, then try again."
+        case .hostKeyChanged:
+            return "Blocked: the server's SSH host key has changed. Confirm the new key with the server's owner before editing ~/.ssh/known_hosts."
         case .nonFastForward:
             return "Push rejected: the remote has commits you don't have yet. Pull first (⇧⌘L), then push again."
         case .staleLease:
@@ -67,6 +98,38 @@ struct GitRunner: Sendable {
         return "/usr/bin/git"
     }()
 
+    private static let baseArguments = ["-c", "core.quotepath=off", "-c", "color.ui=false"]
+
+    private static func environment(adding extra: [String: String]) -> [String: String] {
+        var env = ProcessInfo.processInfo.environment
+        env["GIT_TERMINAL_PROMPT"] = "0"
+        env["GIT_OPTIONAL_LOCKS"] = "0"
+        env["LANG"] = "en_US.UTF-8"
+        // Never let git block on an editor: there is no terminal to type into.
+        env["GIT_EDITOR"] = "true"
+        env["GIT_SEQUENCE_EDITOR"] = "true"
+        env["PATH"] = "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:" + (env["PATH"] ?? "")
+        for (k, v) in extra { env[k] = v }
+        return env
+    }
+
+    /// For commands that talk to a remote and may hang: cancelling the calling task stops git and its ssh or
+    /// transport children (`CancellationError`), and `timeout` does the same (`ProcessRunError.timedOut`).
+    @discardableResult
+    func runCancellable(_ args: [String], stdin: String? = nil, timeout: TimeInterval? = nil,
+                        onErrorOutput: (@Sendable (String) -> Void)? = nil) async throws -> String {
+        let result = try await ProcessRunner.run(executable: GitRunner.gitPath,
+                                                 arguments: GitRunner.baseArguments + args,
+                                                 environment: GitRunner.environment(adding: [:]),
+                                                 directory: workingDirectory, stdin: stdin,
+                                                 timeout: timeout, onErrorOutput: onErrorOutput)
+        guard result.status == 0 else {
+            throw GitError(command: args.joined(separator: " "), status: result.status,
+                           stderr: result.stderr.isEmpty ? result.stdout : result.stderr)
+        }
+        return result.stdout
+    }
+
     @discardableResult
     func run(_ args: [String], stdin: String? = nil, environment: [String: String] = [:],
              allowedExitCodes: Set<Int32> = [0]) async throws -> String {
@@ -83,18 +146,9 @@ struct GitRunner: Sendable {
             DispatchQueue.global(qos: .userInitiated).async {
                 let process = Process()
                 process.executableURL = URL(fileURLWithPath: GitRunner.gitPath)
-                process.arguments = ["-c", "core.quotepath=off", "-c", "color.ui=false"] + args
+                process.arguments = GitRunner.baseArguments + args
                 process.currentDirectoryURL = cwd
-                var env = ProcessInfo.processInfo.environment
-                env["GIT_TERMINAL_PROMPT"] = "0"
-                env["GIT_OPTIONAL_LOCKS"] = "0"
-                env["LANG"] = "en_US.UTF-8"
-                // Never let git block on an editor: there is no terminal to type into.
-                env["GIT_EDITOR"] = "true"
-                env["GIT_SEQUENCE_EDITOR"] = "true"
-                env["PATH"] = "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:" + (env["PATH"] ?? "")
-                for (k, v) in environment { env[k] = v }
-                process.environment = env
+                process.environment = GitRunner.environment(adding: environment)
 
                 let out = Pipe(), err = Pipe()
                 process.standardOutput = out

@@ -1,0 +1,167 @@
+import XCTest
+@testable import Graph
+
+final class RemoteAccessTests: XCTestCase {
+    private func failure(_ stderr: String) -> GitError.Failure { GitError(command: "x", status: 128, stderr: stderr).failure }
+
+    func testAccessFailureClassification() {
+        XCTAssertEqual(failure("git@github.com: Permission denied (publickey).\nfatal: Could not read from remote repository."), .sshKeyRejected)
+        XCTAssertEqual(failure("No ED25519 host key is known for github.com and you have requested strict checking.\nHost key verification failed.\nfatal: Could not read from remote repository."), .hostKeyUnknown)
+        XCTAssertEqual(failure("@    WARNING: REMOTE HOST IDENTIFICATION HAS CHANGED!     @\nHost key verification failed."), .hostKeyChanged)
+        XCTAssertEqual(failure("ERROR: Repository not found.\nfatal: Could not read from remote repository."), .repositoryNotFound)
+        XCTAssertEqual(failure("remote: Repository not found.\nfatal: repository 'https://github.com/a/b.git/' not found"), .repositoryNotFound)
+        XCTAssertEqual(failure("ssh: connect to host example.com port 22: Operation timed out"), .network)
+        XCTAssertEqual(failure("fatal: could not read Username for 'https://x': terminal prompts disabled"), .authentication)
+        XCTAssertTrue(GitError.Failure.sshKeyRejected.isAccess)
+        XCTAssertFalse(GitError.Failure.network.isAccess)
+    }
+
+    func testCredentialsNeverSurviveInErrors() {
+        let error = GitError(command: "clone -- https://me:s3cret@host/r.git /tmp/r", status: 128,
+                             stderr: "fatal: unable to access 'https://ghp_abc123@host/r.git/'\nssh://git:hunter2@host/r")
+        for text in [error.command, error.stderr, error.rawMessage] {
+            for secret in ["s3cret", "ghp_abc123", "hunter2"] { XCTAssertFalse(text.contains(secret), text) }
+        }
+        XCTAssertEqual(RemoteURL.redactingCredentials(in: "ssh://git@host/r and git@host:o/r"), "ssh://git@host/r and git@host:o/r")
+    }
+
+    func testRemoteURLParsing() {
+        XCTAssertEqual(RemoteURL("git@github.com:o/r.git")?.transport, .ssh)
+        XCTAssertEqual(RemoteURL("ssh://git@host:2222/o/r")?.trustCommand, "ssh -T -p 2222 git@host")
+        XCTAssertEqual(RemoteURL("work:o/r")?.trustCommand, "ssh -T work")
+        XCTAssertEqual(RemoteURL("https://github.com/o/r")?.transport, .http)
+        XCTAssertNil(RemoteURL("https://github.com/o/r")?.trustCommand)
+        for incomplete in ["", "https://", "https://github.com", "/Users/me/repo", "../repo", "./a:b", "C:repo", "ext::sh -c x", "git@host:"] {
+            XCTAssertNil(RemoteURL(incomplete), incomplete)
+        }
+        XCTAssertNil(RemoteURL("git@ho$(id)st:o/r")?.trustCommand)
+        XCTAssertNil(RemoteURL("-oProxyCommand=x@host:o/r")?.trustCommand)
+    }
+
+    func testEmbeddedCredentialDetection() {
+        let pair = EmbeddedCredential("https://me:tok@host:8443/o/r.git")
+        XCTAssertEqual(pair?.username, "me")
+        XCTAssertEqual(pair?.secret, "tok")
+        XCTAssertEqual(pair?.host, "host:8443")
+        XCTAssertEqual(pair?.cleanURL, "https://host:8443/o/r.git")
+        XCTAssertEqual(EmbeddedCredential("https://ghp_abc@github.com/o/r")?.secret, "ghp_abc")
+        XCTAssertNil(EmbeddedCredential("https://me@host/o/r"))
+        XCTAssertNil(EmbeddedCredential("git@host:o/r"))
+    }
+
+    func testSSHCommandRoundTripsThroughTheShell() async throws {
+        let path = "/tmp/dir with space/it's $HOME `id`"
+        let command = SSHKey.command(for: path)
+        XCTAssertEqual(SSHKey.keyPath(fromCommand: command), path)
+        XCTAssertNil(SSHKey.keyPath(fromCommand: "ssh -i ~/.ssh/x -F other"))
+        let echoed = try await ProcessRunner.run(executable: "/bin/sh",
+                                                 arguments: ["-c", "ssh() { printf '%s' \"$2\"; }; \(command)"],
+                                                 environment: [:], timeout: 10)
+        XCTAssertEqual(echoed.stdout, path)
+    }
+
+    func testKeyDiscoveryListsOnlyPrivateKeys() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("graph-keys-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        func write(_ name: String, _ text: String) throws {
+            try text.write(to: dir.appendingPathComponent(name), atomically: true, encoding: .utf8)
+        }
+        try write("id_work", "-----BEGIN OPENSSH PRIVATE KEY-----\nx\n")
+        try write("id_work.pub", "ssh-ed25519 AAAA me@work laptop\n")
+        try write("config", "Host x\n")
+        try write("known_hosts", "x ssh-ed25519 AAAA\n")
+        let keys = SSHKey.discover(in: dir)
+        XCTAssertEqual(keys.map(\.name), ["id_work"])
+        XCTAssertEqual(keys.first?.comment, "me@work laptop")
+    }
+
+    func testRepositoryKeyChoiceIsSavedLocallyAndRemoved() async throws {
+        let t = try await TempRepo()
+        var choice = try await t.repo.sshKeyChoice()
+        XCTAssertEqual(choice, .automatic)
+        try await t.repo.setSSHKeyChoice(.key("/k/id a"))
+        choice = try await t.repo.sshKeyChoice()
+        XCTAssertEqual(choice, .key("/k/id a"))
+        try await t.repo.setSSHKeyChoice(.custom("ssh -v"))
+        choice = try await t.repo.sshKeyChoice()
+        XCTAssertEqual(choice, .custom("ssh -v"))
+        try await t.repo.setSSHKeyChoice(.automatic)
+        try await t.repo.setSSHKeyChoice(.automatic)
+        choice = try await t.repo.sshKeyChoice()
+        XCTAssertEqual(choice, .automatic)
+    }
+
+    func testAccessCheckUsesTheGivenCommandAndReportsRejection() async throws {
+        do {
+            try await GitRepository.checkAccess(url: "git@example.invalid:o/r.git",
+                                                sshCommand: "sh -c 'echo \"x: Permission denied (publickey).\" >&2; exit 255' x")
+            XCTFail("expected rejection")
+        } catch let e as GitError {
+            XCTAssertEqual(e.failure, .sshKeyRejected, e.stderr)
+        }
+    }
+
+    /// The hanging transport is git's child: stopping git alone would leave it holding the pipes.
+    func testHungAccessCheckTimesOutAndCancelsPromptly() async throws {
+        let hang = "sh -c 'sleep 30' x"
+        var start = Date()
+        do {
+            try await GitRepository.checkAccess(url: "git@example.invalid:o/r.git", sshCommand: hang, timeout: 1)
+            XCTFail("expected timeout")
+        } catch ProcessRunError.timedOut {}
+        XCTAssertLessThan(Date().timeIntervalSince(start), 8)
+
+        start = Date()
+        let task = Task { try await GitRepository.checkAccess(url: "git@example.invalid:o/r.git", sshCommand: hang) }
+        try await Task.sleep(for: .seconds(1))
+        task.cancel()
+        do { try await task.value; XCTFail("expected cancellation") } catch is CancellationError {}
+        XCTAssertLessThan(Date().timeIntervalSince(start), 8)
+    }
+
+    func testCloneProgressParsing() {
+        XCTAssertEqual(CloneProgress.latest(in: "Receiving objects:  10% (1/10)\rReceiving objects:  45% (9/20), 1 MiB\r"),
+                       CloneProgress(phase: "Receiving objects", fraction: 0.45))
+        XCTAssertEqual(CloneProgress.latest(in: "remote: Compressing objects: 100% (3/3)")?.phase, "Compressing objects")
+        XCTAssertNil(CloneProgress.latest(in: "Cloning into 'r'..."))
+        XCTAssertEqual(CloneProgress.removing(from: "Receiving objects: 5% (1/20)\rfatal: early EOF\n"), "fatal: early EOF")
+    }
+
+    func testCloneSucceedsAndCancelledCloneLeavesNothing() async throws {
+        let t = try await TempRepo()
+        let copy = t.root.appendingPathComponent("copy")
+        let repo = try await GitRepository.clone(remoteURL: t.dir.path, to: copy, sshKey: "/k/id work")
+        let head = try await repo.headSHA()
+        XCTAssertNotNil(head)
+        let choice = try await repo.sshKeyChoice()
+        XCTAssertEqual(choice, .key("/k/id work"))
+
+        // A transport that never answers, set through the environment because clone has no repository yet.
+        setenv("GIT_SSH_COMMAND", "sh -c 'sleep 30' x", 1)
+        defer { unsetenv("GIT_SSH_COMMAND") }
+        let target = t.root.appendingPathComponent("hung")
+        let hung = Task { try await GitRepository.clone(remoteURL: "git@example.invalid:o/r.git", to: target) }
+        try await Task.sleep(for: .seconds(1))
+        let start = Date()
+        hung.cancel()
+        do { _ = try await hung.value; XCTFail("expected cancellation") } catch is CancellationError {}
+        XCTAssertLessThan(Date().timeIntervalSince(start), 6)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: target.path))
+    }
+
+    @MainActor
+    func testFailedFetchOffersAFixAndRetry() async throws {
+        let t = try await TempRepo()
+        try await t.g("remote", "add", "origin", "git@example.invalid:o/r.git")
+        try await t.g("config", "core.sshCommand", "sh -c 'echo \"x: Permission denied (publickey).\" >&2; exit 255' x")
+        let store = RepositoryStore(repo: t.repo)
+        await store.reload()
+        await store.fetch(remote: "origin")
+        let toast = try XCTUnwrap(store.toast)
+        XCTAssertEqual(toast.actions, [.chooseSSHKey, .retry, .copyDetails])
+        store.perform(.chooseSSHKey, from: toast)
+        XCTAssertEqual(store.sshKeyRequest?.url, "git@example.invalid:o/r.git")
+        XCTAssertNotNil(store.sshKeyRequest?.retry)
+    }
+}

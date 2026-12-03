@@ -238,14 +238,16 @@ struct RepositoryContentView: View {
         .toolbar { RepositoryToolbar(store: store, workspace: workspace) }
         .overlay(alignment: .bottom) {
             if let toast = store.toast {
-                ToastView(toast: toast)
+                ToastView(toast: toast,
+                          onAction: { store.perform($0, from: toast) },
+                          onDismiss: { withAnimation { store.toast = nil } })
                     .padding(.bottom, 18)
                     .transition(.move(edge: .bottom).combined(with: .opacity))
                     .task(id: toast.id) {
+                        guard toast.actions.isEmpty else { return }
                         try? await Task.sleep(for: .seconds(toast.kind == .error ? 6 : 3))
                         withAnimation { if store.toast?.id == toast.id { store.toast = nil } }
                     }
-                    .onTapGesture { withAnimation { store.toast = nil } }
             }
         }
         .animation(.spring(duration: 0.35), value: store.toast)
@@ -274,6 +276,9 @@ struct RepositoryContentView: View {
         }
         .sheet(item: $store.remoteEditor) { mode in
             RemoteEditorSheet(store: store, mode: mode)
+        }
+        .sheet(item: $store.sshKeyRequest) { request in
+            SSHKeySheet(store: store, request: request)
         }
         .sheet(item: $store.worktreeEditor) { mode in
             WorktreeEditorSheet(store: store, mode: mode)

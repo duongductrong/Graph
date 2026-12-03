@@ -1,17 +1,66 @@
 import SwiftUI
 
-/// Glass toast overlay bound to `RepositoryStore.toast`.
+/// Glass toast overlay bound to `RepositoryStore.toast`. A toast with actions is a card that stays until
+/// one is used or it is closed.
 struct ToastView: View {
     let toast: Toast
+    var onAction: (ToastAction) -> Void = { _ in }
+    var onDismiss: () -> Void = {}
+
     var body: some View {
-        HStack(spacing: 8) {
-            Image(systemName: icon).foregroundStyle(color)
-            Text(toast.message).appFont(.control).lineLimit(3)
+        if toast.actions.isEmpty {
+            HStack(spacing: 8) {
+                Image(systemName: icon).foregroundStyle(color)
+                Text(toast.message).appFont(.control).lineLimit(3)
+            }
+            .padding(.horizontal, 14).padding(.vertical, 9)
+            .glassCapsule(tint: toast.kind == .error ? color : nil)
+            .frame(maxWidth: Sizing.toastMaxWidth)
+            .onTapGesture(perform: onDismiss)
+        } else {
+            HStack(alignment: .firstTextBaseline, spacing: Spacing.m) {
+                Image(systemName: icon).foregroundStyle(color)
+                VStack(alignment: .leading, spacing: Spacing.l) {
+                    Text(toast.message)
+                        .appFont(.control)
+                        .textSelection(.enabled)
+                        .fixedSize(horizontal: false, vertical: true)
+                    GlassGroup(spacing: Spacing.m) {
+                        HStack(spacing: Spacing.m) {
+                            ForEach(toast.actions, id: \.self) { action in
+                                // Copying details helps with reporting, not fixing: it sits apart.
+                                if action == .copyDetails { Spacer(minLength: 0) }
+                                button(for: action)
+                            }
+                        }
+                    }
+                    .controlSize(.small)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                Button(action: onDismiss) { Image(systemName: "xmark").appFont(.caption, .semibold) }
+                    .buttonStyle(.plain)
+                    .foregroundStyle(.secondary)
+                    .help("Dismiss")
+                    .accessibilityLabel("Dismiss")
+                    .pointingHandCursor()
+            }
+            .padding(Spacing.xl)
+            .frame(width: Sizing.toastMaxWidth)
+            .glassCard(cornerRadius: Radius.card, tint: color)
         }
-        .padding(.horizontal, 14).padding(.vertical, 9)
-        .glassCapsule(tint: toast.kind == .error ? color : nil)
-        .frame(maxWidth: Sizing.toastMaxWidth)
     }
+
+    private func button(for action: ToastAction) -> some View {
+        Button(action.title) { onAction(action) }
+            .glassButtonStyle(prominent: action == toast.actions.first && action != .copyDetails)
+            .help(help(for: action))
+            .pointingHandCursor()
+    }
+
+    private func help(for action: ToastAction) -> String {
+        if case .copyCommand(let command) = action { command } else { "" }
+    }
+
     private var icon: String {
         switch toast.kind { case .info: "info.circle.fill"; case .success: "checkmark.circle.fill"; case .error: "exclamationmark.triangle.fill" }
     }

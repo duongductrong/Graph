@@ -949,6 +949,9 @@ private struct SidebarRowHost: View {
     private func remoteGroupMenu(_ remote: GitRemote) -> some View {
         Button("Fetch \(remote.name)") { Task { await store.fetch(remote: remote.name) } }
         Button("Edit Remote…") { store.presentEditRemote(remote) }
+        if RemoteURL(remote.fetchURL)?.transport == .ssh {
+            Button("SSH Key…") { store.presentSSHKey(for: remote) }
+        }
         if !remote.fetchURL.isEmpty {
             Button("Copy URL") {
                 actions.copy(remote.fetchURL)
@@ -1048,6 +1051,9 @@ private struct SidebarSectionHeaderRow: View, Equatable {
         .padding(.bottom, Spacing.xs)
         .frame(height: SidebarMetrics.sectionHeaderHeight, alignment: .bottom)
         .frame(maxWidth: .infinity, alignment: .leading)
+        // The whole row, gaps included, counts as hovered. Without this, crossing the gap before the add
+        // button ends the hover and hides the button before the pointer reaches it.
+        .contentShape(Rectangle())
         .onHover { hovering = $0 }
         .accessibilityAddTraits(.isHeader)
     }

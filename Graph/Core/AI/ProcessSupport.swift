@@ -21,7 +21,10 @@ enum ProcessRunError: LocalizedError, Sendable {
 }
 
 private final class DataBox: @unchecked Sendable {
-    var data = Data()
+    private let lock = NSLock()
+    private var storage = Data()
+    var data: Data { lock.lock(); defer { lock.unlock() }; return storage }
+    func append(_ chunk: Data) { lock.lock(); storage.append(chunk); lock.unlock() }
 }
 
 /// Cancellation / timeout coordination for one child process.
@@ -64,11 +67,23 @@ private final class ProcessControl: @unchecked Sendable {
     private func terminate() {
         lock.lock(); let p = process; lock.unlock()
         guard let p, p.isRunning else { return }
+        // Collected first: once the parent exits, its children are re-parented and can't be found. A surviving
+        // child (git's ssh) would keep the pipes open.
+        let children = Self.descendants(of: p.processIdentifier)
         p.terminate()
+        for pid in children { kill(pid, SIGTERM) }
         // Escalate if the CLI ignores SIGTERM.
         DispatchQueue.global().asyncAfter(deadline: .now() + 3) {
             if p.isRunning { kill(p.processIdentifier, SIGKILL) }
         }
+    }
+
+    private static func descendants(of pid: pid_t) -> [pid_t] {
+        var buffer = [pid_t](repeating: 0, count: 256)
+        let count = proc_listchildpids(pid, &buffer, Int32(buffer.count * MemoryLayout<pid_t>.size))
+        guard count > 0 else { return [] }
+        let children = buffer.prefix(Int(count)).filter { $0 > 0 }
+        return children + children.flatMap { descendants(of: $0) }
     }
 }
 
@@ -77,12 +92,14 @@ enum ProcessRunner {
 
     /// Runs a child process off the main actor. Cancelling the calling task terminates the process
     /// and throws `CancellationError`; exceeding `timeout` terminates it and throws `ProcessRunError.timedOut`.
+    /// `onErrorOutput` receives stderr as it arrives (progress), on a background queue.
     static func run(executable: String,
                     arguments: [String],
                     environment: [String: String],
                     directory: URL? = nil,
                     stdin: String? = nil,
-                    timeout: TimeInterval) async throws -> ProcessOutput {
+                    timeout: TimeInterval?,
+                    onErrorOutput: (@Sendable (String) -> Void)? = nil) async throws -> ProcessOutput {
         _ = ignoreSIGPIPE
         try Task.checkCancellation()
         let control = ProcessControl()
@@ -109,15 +126,23 @@ enum ProcessRunner {
                     control.didLaunch()
 
                     let timer = DispatchWorkItem { control.timeout() }
-                    DispatchQueue.global().asyncAfter(deadline: .now() + timeout, execute: timer)
+                    if let timeout { DispatchQueue.global().asyncAfter(deadline: .now() + timeout, execute: timer) }
 
                     // Drain both pipes concurrently so large output cannot deadlock the child.
                     let outBox = DataBox(), errBox = DataBox()
                     let group = DispatchGroup()
                     group.enter()
-                    DispatchQueue.global().async { outBox.data = out.fileHandleForReading.readDataToEndOfFile(); group.leave() }
+                    DispatchQueue.global().async { outBox.append(out.fileHandleForReading.readDataToEndOfFile()); group.leave() }
                     group.enter()
-                    DispatchQueue.global().async { errBox.data = err.fileHandleForReading.readDataToEndOfFile(); group.leave() }
+                    DispatchQueue.global().async {
+                        while true {
+                            let chunk = err.fileHandleForReading.availableData
+                            if chunk.isEmpty { break }
+                            errBox.append(chunk)
+                            onErrorOutput?(String(decoding: chunk, as: UTF8.self))
+                        }
+                        group.leave()
+                    }
                     if let stdin {
                         DispatchQueue.global().async {
                             // EPIPE (child exited early) is ignored: SIGPIPE is disabled above.
@@ -127,12 +152,13 @@ enum ProcessRunner {
                     }
 
                     process.waitUntilExit()
-                    group.wait()
                     timer.cancel()
+                    // A stopped process may leave a straggler holding a pipe; don't make the caller wait for it.
+                    if control.outcome == .normal { group.wait() } else { _ = group.wait(timeout: .now() + 2) }
 
                     switch control.outcome {
                     case .cancelled: cont.resume(throwing: CancellationError())
-                    case .timedOut: cont.resume(throwing: ProcessRunError.timedOut(timeout))
+                    case .timedOut: cont.resume(throwing: ProcessRunError.timedOut(timeout ?? 0))
                     case .normal:
                         cont.resume(returning: ProcessOutput(status: process.terminationStatus,
                                                              stdout: String(decoding: outBox.data, as: UTF8.self),

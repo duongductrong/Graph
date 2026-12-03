@@ -81,6 +81,16 @@ extension View {
         }
     }
 
+    /// Stretches a pop-up or segmented picker across the space offered, as text fields do.
+    @ViewBuilder
+    func fillsWidth() -> some View {
+        if #available(macOS 26.0, *) {
+            self.buttonSizing(.flexible).frame(maxWidth: .infinity, alignment: .leading)
+        } else {
+            self.frame(maxWidth: .infinity, alignment: .leading)
+        }
+    }
+
     /// Shows a pointing-hand cursor on hover when `enabled` is true.
     @ViewBuilder
     func pointingHandCursor(_ enabled: Bool = true) -> some View {

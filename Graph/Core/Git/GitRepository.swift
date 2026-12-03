@@ -30,8 +30,10 @@ struct GitRepository: Sendable {
         return lastSegment
     }
 
-    /// Clones `remoteURL` into `destination` and returns the opened repository.
-    static func clone(remoteURL: String, to destination: URL) async throws -> GitRepository {
+    /// Clones `remoteURL` into `destination` and returns the opened repository. Cancelling the calling task
+    /// stops the clone and removes what it had written. `sshKey` is saved as the new repository's key.
+    static func clone(remoteURL: String, to destination: URL, sshKey: String? = nil,
+                      progress: (@Sendable (CloneProgress) -> Void)? = nil) async throws -> GitRepository {
         let trimmedURL = remoteURL.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmedURL.isEmpty else {
             throw GitError(command: "clone", status: 1, stderr: "Remote URL cannot be empty.")
@@ -41,7 +43,21 @@ struct GitRepository: Sendable {
         }
         let parent = destination.deletingLastPathComponent()
         try FileManager.default.createDirectory(at: parent, withIntermediateDirectories: true)
-        try await GitRunner(workingDirectory: parent).run(["clone", "--", trimmedURL, destination.path])
+        var args = ["clone", "--progress"]
+        if let sshKey { args += ["-c", "core.sshCommand=\(SSHKey.command(for: sshKey))"] }
+        args += ["--", trimmedURL, destination.path]
+        do {
+            try await GitRunner(workingDirectory: parent).runCancellable(args, onErrorOutput: { chunk in
+                if let update = CloneProgress.latest(in: chunk) { progress?(update) }
+            })
+        } catch is CancellationError {
+            // Safe to remove: the destination did not exist when this clone started.
+            try? FileManager.default.removeItem(at: destination)
+            throw CancellationError()
+        } catch let error as GitError {
+            // Progress lines share stderr with the failure; keep only the failure.
+            throw GitError(command: error.command, status: error.status, stderr: CloneProgress.removing(from: error.stderr))
+        }
         return GitRepository(url: destination)
     }
 

@@ -28,6 +28,7 @@ struct DesignSystemView: View {
                 spacing
                 surfaces
                 components
+                sheets
             }
             .padding(24)
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -196,6 +197,32 @@ struct DesignSystemView: View {
     }
 
     // MARK: Components
+
+    private var sheets: some View {
+        CatalogSection("Sheets and notices", note: "SheetKit. Regular controls in forms and footers, small ones inside notices and toast cards.") {
+            SheetScaffold(title: "Sheet title", subtitle: "git@host:owner/repository.git", confirmTitle: "Save",
+                          canConfirm: true, onCancel: {}, onConfirm: {}) {
+                SheetField("Field", hint: "A hint says what the field affects.") {
+                    TextField("Placeholder", text: .constant("")).textFieldStyle(.roundedBorder).appFont(.control)
+                }
+                SheetField("Folder") {
+                    SheetFolderField(url: FileManager.default.homeDirectoryForCurrentUser) {}
+                }
+                SheetNotice(kind: .info, message: "Token saved by your git credential helper.")
+                SheetNotice(kind: .warning, message: "This URL contains a token.") {
+                    Button("Move Token") {}.glassButtonStyle()
+                }
+                SheetNotice(kind: .error, message: "SSH key rejected.", command: "ssh -T git@host") {
+                    Button("Copy Command") {}.glassButtonStyle()
+                    Button("Check Again") {}.glassButtonStyle()
+                }
+            } accessory: {
+                TestConnectionButton {}
+            }
+            ToastView(toast: Toast(kind: .error, message: "SSH key rejected. Choose a key that has access to this repository.",
+                                   actions: [.chooseSSHKey, .retry, .copyDetails]))
+        }
+    }
 
     private var components: some View {
         CatalogSection("Components", note: "Views shared by two or more features live in Components/.") {

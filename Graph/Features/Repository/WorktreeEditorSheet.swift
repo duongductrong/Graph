@@ -119,118 +119,78 @@ struct WorktreeEditorSheet: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: Spacing.huge) {
-            Text(reviewedRef.map { "Review \($0.name)" } ?? "New Worktree")
-                .appFont(.title, .semibold)
-                .lineLimit(1)
-                .truncationMode(.middle)
-
-            VStack(alignment: .leading, spacing: Spacing.xl) {
-                Picker("Check out", selection: $kind) {
-                    ForEach(Kind.allCases) { Text($0.rawValue).tag($0) }
-                }
-                .pickerStyle(.segmented)
-                .labelsHidden()
-
-                switch kind {
-                case .existing:
-                    fieldBlock("Branch") {
-                        let branches = Self.freeBranches(store)
-                        if branches.isEmpty {
-                            Text("Every local branch is already checked out in a worktree.")
-                                .appFont(.detail)
-                                .foregroundStyle(.secondary)
-                        } else {
-                            Picker("Branch", selection: $existingBranch) {
-                                ForEach(branches, id: \.self) { Text($0).tag($0) }
-                            }
-                            .labelsHidden()
-                            if let note = existingBranchNote {
-                                Text(note).appFont(.detail).foregroundStyle(.secondary)
-                            }
-                        }
-                    }
-                case .new:
-                    fieldBlock("New Branch") { textField("feature/name", text: $newBranch) }
-                    fieldBlock("Starting From") { textField("Branch, tag or commit", text: $startPoint) }
-                case .commit:
-                    fieldBlock("Commit, Tag or Branch (detached)") { textField("HEAD", text: $revision) }
-                }
-
-                fieldBlock("Location") {
-                    HStack(spacing: Spacing.m) {
-                        Text(abbreviated(parentDirectory))
-                            .appFont(.control)
-                            .foregroundStyle(.secondary)
-                            .lineLimit(1)
-                            .truncationMode(.middle)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                        Button("Choose…") {
-                            if let chosen = appState.chooseParentFolder(
-                                prompt: "Select",
-                                message: "Choose a parent folder for the worktree",
-                                initialDirectory: parentDirectory
-                            ) {
-                                parentDirectory = chosen
-                            }
-                        }
-                        .glassButtonStyle()
-                        .pointingHandCursor(!isCreating)
-                    }
-                }
-
-                fieldBlock("Folder Name") {
-                    textField("Folder name", text: Binding(
-                        get: { folderNameEdited ? folderName : suggestedFolderName },
-                        set: { value in
-                            guard value != suggestedFolderName || folderNameEdited else { return }
-                            folderName = value
-                            folderNameEdited = !value.isEmpty
-                        }
-                    ))
-                }
-
-                Toggle("Open in a new tab", isOn: $openInTab)
-                    .appFont(.control)
+        SheetScaffold(title: reviewedRef.map { "Review \($0.name)" } ?? "New Worktree",
+                      canCancel: !isCreating,
+                      confirmTitle: "Create",
+                      canConfirm: canSubmit,
+                      isBusy: isCreating,
+                      onCancel: { dismiss() },
+                      onConfirm: create) {
+            Picker("Check out", selection: $kind) {
+                ForEach(Kind.allCases) { Text($0.rawValue).tag($0) }
             }
+            .pickerStyle(.segmented)
+            .fillsWidth()
+            .labelsHidden()
+
+            switch kind {
+            case .existing:
+                SheetField("Branch") {
+                    let branches = Self.freeBranches(store)
+                    if branches.isEmpty {
+                        Text("Every local branch is already checked out in a worktree.")
+                            .appFont(.detail)
+                            .foregroundStyle(.secondary)
+                    } else {
+                        Picker("Branch", selection: $existingBranch) {
+                            ForEach(branches, id: \.self) { Text($0).tag($0) }
+                        }
+                        .labelsHidden()
+                        .fillsWidth()
+                        if let note = existingBranchNote {
+                            SheetHint(note)
+                        }
+                    }
+                }
+            case .new:
+                SheetField("New Branch") { textField("feature/name", text: $newBranch) }
+                SheetField("Starting From") { textField("Branch, tag or commit", text: $startPoint) }
+            case .commit:
+                SheetField("Commit, Tag or Branch (detached)") { textField("HEAD", text: $revision) }
+            }
+
+            SheetField("Location") {
+                SheetFolderField(url: parentDirectory, isDisabled: isCreating) {
+                    if let chosen = appState.chooseParentFolder(
+                        prompt: "Select",
+                        message: "Choose a parent folder for the worktree",
+                        initialDirectory: parentDirectory
+                    ) {
+                        parentDirectory = chosen
+                    }
+                }
+            }
+
+            SheetField("Folder Name") {
+                textField("Folder name", text: Binding(
+                    get: { folderNameEdited ? folderName : suggestedFolderName },
+                    set: { value in
+                        guard value != suggestedFolderName || folderNameEdited else { return }
+                        folderName = value
+                        folderNameEdited = !value.isEmpty
+                    }
+                ))
+            }
+
+            Toggle("Open in a new tab", isOn: $openInTab)
+                .appFont(.control)
 
             if let message = errorMessage ?? validationError {
-                Text(message)
-                    .appFont(.detail)
-                    .foregroundStyle(Palette.critical)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .textSelection(.enabled)
+                SheetNotice(kind: .error, message: message)
             }
-
-            HStack {
-                if isCreating {
-                    HStack(spacing: Spacing.s) {
-                        ProgressView().controlSize(.small)
-                        Text("Creating worktree…")
-                            .appFont(.control)
-                            .foregroundStyle(.secondary)
-                    }
-                }
-                Spacer()
-                GlassGroup(spacing: Spacing.m) {
-                    HStack(spacing: Spacing.m) {
-                        Button("Cancel") { dismiss() }
-                            .glassButtonStyle()
-                            .keyboardShortcut(.cancelAction)
-                            .disabled(isCreating)
-                            .pointingHandCursor(!isCreating)
-                        Button("Create", action: create)
-                            .glassButtonStyle(prominent: true)
-                            .keyboardShortcut(.defaultAction)
-                            .disabled(!canSubmit)
-                            .pointingHandCursor(canSubmit)
-                    }
-                }
-            }
+        } accessory: {
+            if isCreating { SheetProgress(label: "Creating worktree…") }
         }
-        .padding(Spacing.huge + Spacing.xs)
-        .frame(width: 460)
-        .interactiveDismissDisabled(isCreating)
     }
 
     /// Reviewing a branch that already exists locally uses it as it is, which may lag the remote.
@@ -247,19 +207,6 @@ struct WorktreeEditorSheet: View {
             .textFieldStyle(.roundedBorder)
             .appFont(.control)
             .onSubmit { if canSubmit { create() } }
-    }
-
-    private func fieldBlock<Content: View>(_ title: String, @ViewBuilder content: () -> Content) -> some View {
-        VStack(alignment: .leading, spacing: Spacing.xs) {
-            Text(title)
-                .appFont(.caption, .semibold)
-                .foregroundStyle(.secondary)
-            content()
-        }
-    }
-
-    private func abbreviated(_ url: URL) -> String {
-        url.path.replacingOccurrences(of: NSHomeDirectory(), with: "~")
     }
 
     private func create() {

@@ -99,12 +99,32 @@ and turns "minus" into a sliver. Rows reserve that height, so hovering never mov
 | `.glassCard(cornerRadius:tint:interactive:)` | inline cards, inspectors, composers; `tint` carries meaning (conflict) |
 | `.glassCapsule(tint:interactive:)` | toasts, status chips |
 | `.glassButtonStyle(prominent:)` | `.glass` / `.glassProminent` on macOS 26, bordered before; enforces `.buttonBorderShape(.capsule)` |
+| `.fillsWidth()` | pop-up and segmented pickers in forms, so they line up with text fields |
 | `.glassSquare(cornerRadius:)` | square icon buttons on list rows; no shadow in the fallback |
 | `GlassMenuLabel` | capsule glass label for `Menu` controls (pair with `.menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden)`) |
 | `GlassGroup` | wraps neighbouring glass so it blends on macOS 26 |
 
 macOS 26 uses the native `glassEffect`; macOS 14–15 fall back to `.regularMaterial` with a rim and
 shadow. Call these, never `.glassEffect` directly, so the look can change in one place.
+
+## Sheets: `Features/Repository/SheetKit.swift`
+
+Every form sheet is built from these, at `Sizing.sheetWidth`. Don't lay out a header, error line or footer by hand.
+
+| API | Use |
+|-----|-----|
+| `SheetScaffold` | title (and monospaced subtitle), content, footer: accessory left, Cancel + prominent primary right |
+| `SheetField(_:hint:)` | captioned control; `hint` says what it affects |
+| `SheetFolderField`, `SheetPathPreview` | choosing a parent folder, showing the resulting path |
+| `SheetNotice(kind:message:command:actions:)` | tinted card for errors, warnings and notes, with the buttons that deal with them |
+| `SheetProgress` | spinner or bar with a label |
+
+Buttons in sheets, notices and toast cards are `glassButtonStyle` capsules, never link-styled text.
+
+Two control sizes only: regular for form and footer controls, small for buttons inside a notice or a toast
+card. Notices and toast cards share `Radius.card` and `Spacing.xl` padding. Fields, pickers and toggles stay
+native; the sheet itself adds no background, so the system's glass shows through. Check real glass in the
+catalogue: offscreen renders can't draw it.
 
 ## Shared components: `Components/`
 

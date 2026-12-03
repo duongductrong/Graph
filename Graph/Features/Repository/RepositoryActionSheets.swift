@@ -14,6 +14,13 @@ struct CloneRepositorySheet: View {
     @State private var folderNameEditedManually = false
     @State private var isCloning = false
     @State private var errorMessage: String?
+    @State private var progress: CloneProgress?
+    @State private var cloneTask: Task<Void, Never>?
+    @State private var keyChoice = SSHKeyChoice.automatic
+    @State private var access = AccessState.idle
+    @State private var checkAttempt = 0
+    @State private var credentialNote: String?
+    @State private var isStoringCredential = false
     @FocusState private var urlFocused: Bool
 
     init(defaultParentDirectory: URL, onComplete: @escaping (URL) -> Void) {
@@ -27,140 +34,175 @@ struct CloneRepositorySheet: View {
     private var destinationURL: URL { parentDirectory.appendingPathComponent(trimmedFolderName) }
 
     private var canClone: Bool {
-        !trimmedURL.isEmpty && !trimmedFolderName.isEmpty && !isCloning
+        !trimmedURL.isEmpty && !trimmedFolderName.isEmpty && !isCloning && !isStoringCredential
+    }
+
+    private var remote: RemoteURL? { RemoteURL(trimmedURL) }
+    private var sshKey: String? {
+        guard remote?.transport == .ssh, case .key(let path) = keyChoice else { return nil }
+        return path
+    }
+
+    /// Restarts the access check when anything that decides its answer changes.
+    private struct CheckID: Hashable {
+        let url: String
+        let key: String?
+        let attempt: Int
+    }
+
+    private func checkAccess() async {
+        access = .idle
+        guard remote != nil, !isCloning else { return }
+        // Wait for a pause in typing: every check opens a connection.
+        guard (try? await Task.sleep(for: .milliseconds(800))) != nil else { return }
+        access = .checking
+        let url = trimmedURL
+        let command = sshKey.map(SSHKey.command(for:))
+        if let result = await AccessState.run(url: url, { try await GitRepository.checkAccess(url: url, sshCommand: command) }) {
+            access = result
+        }
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: Spacing.huge) {
-            Text("Clone Repository")
-                .appFont(.title, .semibold)
+        SheetScaffold(title: "Clone Repository",
+                      cancelTitle: isCloning ? "Stop" : "Cancel",
+                      confirmTitle: "Clone",
+                      canConfirm: canClone,
+                      isBusy: isCloning,
+                      onCancel: { if isCloning { cloneTask?.cancel() } else { dismiss() } },
+                      onConfirm: performClone) {
+            SheetField("Repository URL") {
+                TextField("https://github.com/owner/repo.git", text: $remoteURL)
+                    .textFieldStyle(.roundedBorder)
+                    .appFont(.control)
+                    .focused($urlFocused)
+                    .onChange(of: remoteURL) { _, newValue in
+                        guard !folderNameEditedManually else { return }
+                        folderName = GitRepository.inferredRepositoryName(from: newValue)
+                    }
+                    .onSubmit { if canClone { performClone() } }
+            }
 
-            VStack(alignment: .leading, spacing: Spacing.xl) {
-                fieldBlock("Repository URL") {
-                    TextField("https://github.com/owner/repo.git", text: $remoteURL)
-                        .textFieldStyle(.roundedBorder)
-                        .appFont(.control)
-                        .focused($urlFocused)
-                        .onChange(of: remoteURL) { _, newValue in
-                            guard !folderNameEditedManually else { return }
-                            folderName = GitRepository.inferredRepositoryName(from: newValue)
-                        }
-                        .onSubmit { if canClone { performClone() } }
-                }
-
-                fieldBlock("Destination") {
-                    HStack(spacing: Spacing.m) {
-                        Text(abbreviatedPath(parentDirectory))
-                            .appFont(.control)
-                            .foregroundStyle(.secondary)
-                            .lineLimit(1)
-                            .truncationMode(.middle)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .padding(.horizontal, Spacing.m)
-                            .padding(.vertical, Spacing.s)
-                            .background(.quaternary.opacity(0.4), in: RoundedRectangle(cornerRadius: Radius.control, style: .continuous))
-
-                        Button("Choose…") {
-                            if let chosen = appState.chooseParentFolder(
-                                prompt: "Select",
-                                message: "Choose a parent folder for the cloned repository",
-                                initialDirectory: parentDirectory
-                            ) {
-                                parentDirectory = chosen
-                            }
-                        }
+            if let credential = EmbeddedCredential(trimmedURL) {
+                SheetNotice(kind: .warning, message: "This URL contains a token. Cloning it as is saves the token in plain text in .git/config.") {
+                    Button("Move Token to Credential Helper") { store(credential) }
                         .glassButtonStyle()
-                        .pointingHandCursor(!isCloning)
-                    }
+                        .disabled(isStoringCredential || isCloning)
+                        .pointingHandCursor()
                 }
+            }
+            if let credentialNote {
+                SheetNotice(kind: .info, message: credentialNote)
+            }
 
-                fieldBlock("Folder Name") {
-                    TextField("Repository folder name", text: $folderName)
-                        .textFieldStyle(.roundedBorder)
-                        .appFont(.control)
-                        .onChange(of: folderName) { _, newValue in
-                            let inferred = GitRepository.inferredRepositoryName(from: remoteURL)
-                            folderNameEditedManually = !newValue.isEmpty && newValue != inferred
-                        }
-                        .onSubmit { if canClone { performClone() } }
-                }
-
-                if !trimmedFolderName.isEmpty {
-                    Text(abbreviatedPath(destinationURL))
-                        .appFont(.label, design: .monospaced)
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
-                        .truncationMode(.middle)
+            if remote?.transport == .ssh {
+                SheetField("SSH Key") {
+                    SSHKeyPicker(choice: $keyChoice)
+                        .disabled(isCloning)
                 }
             }
 
-            if let errorMessage {
-                Text(errorMessage)
-                    .appFont(.detail)
-                    .foregroundStyle(Palette.critical)
-                    .fixedSize(horizontal: false, vertical: true)
+            if remote != nil, !isCloning {
+                AccessStatusView(state: access) { checkAttempt += 1 }
             }
 
-            HStack {
-                if isCloning {
-                    HStack(spacing: Spacing.s) {
-                        ProgressView().controlSize(.small)
-                        Text("Cloning…")
-                            .appFont(.control)
-                            .foregroundStyle(.secondary)
+            SheetField("Destination") {
+                SheetFolderField(url: parentDirectory, isDisabled: isCloning) {
+                    if let chosen = appState.chooseParentFolder(
+                        prompt: "Select",
+                        message: "Choose a parent folder for the cloned repository",
+                        initialDirectory: parentDirectory
+                    ) {
+                        parentDirectory = chosen
                     }
                 }
-                Spacer()
-                GlassGroup(spacing: Spacing.m) {
-                    HStack(spacing: Spacing.m) {
-                        Button("Cancel") { dismiss() }
-                            .glassButtonStyle()
-                            .keyboardShortcut(.cancelAction)
-                            .disabled(isCloning)
-                            .pointingHandCursor(!isCloning)
+            }
 
-                        Button("Clone", action: performClone)
-                            .glassButtonStyle(prominent: true)
-                            .keyboardShortcut(.defaultAction)
-                            .disabled(!canClone)
-                            .pointingHandCursor(canClone)
+            SheetField("Folder Name") {
+                TextField("Repository folder name", text: $folderName)
+                    .textFieldStyle(.roundedBorder)
+                    .appFont(.control)
+                    .onChange(of: folderName) { _, newValue in
+                        let inferred = GitRepository.inferredRepositoryName(from: remoteURL)
+                        folderNameEditedManually = !newValue.isEmpty && newValue != inferred
                     }
-                }
+                    .onSubmit { if canClone { performClone() } }
+            }
+
+            if !trimmedFolderName.isEmpty {
+                SheetPathPreview(url: destinationURL)
+            }
+
+            // The access check already shows the same failure, with its fix.
+            if let errorMessage, !isShownByAccessCheck(errorMessage) {
+                SheetNotice(kind: .error, message: errorMessage)
+            }
+        } accessory: {
+            if isCloning {
+                SheetProgress(label: progress.map { "\($0.phase) \(Int($0.fraction * 100))%" } ?? "Connecting…",
+                              fraction: progress?.fraction)
             }
         }
-        .padding(Spacing.huge + Spacing.xs)
-        .frame(width: 460)
         .onAppear { urlFocused = true }
-    }
-
-    private func fieldBlock<Content: View>(_ title: String, @ViewBuilder content: () -> Content) -> some View {
-        VStack(alignment: .leading, spacing: Spacing.xs) {
-            Text(title)
-                .appFont(.caption, .semibold)
-                .foregroundStyle(.secondary)
-            content()
+        .onDisappear { cloneTask?.cancel() }
+        .task(id: CheckID(url: trimmedURL, key: sshKey, attempt: checkAttempt)) { await checkAccess() }
+        .onChange(of: trimmedURL) {
+            errorMessage = nil
+            credentialNote = nil
         }
     }
 
-    private func abbreviatedPath(_ url: URL) -> String {
-        url.path.replacingOccurrences(of: NSHomeDirectory(), with: "~")
+    private func isShownByAccessCheck(_ message: String) -> Bool {
+        if case .failed(message, _) = access { true } else { false }
+    }
+
+    private func store(_ credential: EmbeddedCredential) {
+        isStoringCredential = true
+        credentialNote = nil
+        Task {
+            defer { isStoringCredential = false }
+            do {
+                if try await credential.store() {
+                    remoteURL = credential.cleanURL
+                    // After the URL change above has cleared the previous note.
+                    await Task.yield()
+                    credentialNote = "Token saved by your git credential helper and removed from the URL."
+                } else {
+                    credentialNote = "Your credential helper didn't keep the token, so the URL is unchanged."
+                }
+            } catch {
+                credentialNote = "Couldn't save the token: \(error.localizedDescription)"
+            }
+        }
     }
 
     private func performClone() {
         guard canClone else { return }
         errorMessage = nil
         isCloning = true
+        progress = nil
         let target = destinationURL
         let urlString = trimmedURL
-        Task {
-            do {
-                let repo = try await GitRepository.clone(remoteURL: urlString, to: target)
+        let key = sshKey
+        let (updates, continuation) = AsyncStream.makeStream(of: CloneProgress.self, bufferingPolicy: .bufferingNewest(1))
+        cloneTask = Task {
+            let display = Task { for await update in updates { progress = update } }
+            defer {
+                continuation.finish()
+                display.cancel()
                 isCloning = false
+            }
+            do {
+                let repo = try await GitRepository.clone(remoteURL: urlString, to: target, sshKey: key) {
+                    continuation.yield($0)
+                }
                 dismiss()
                 onComplete(repo.url)
+            } catch is CancellationError {
+                errorMessage = nil
             } catch {
-                isCloning = false
                 errorMessage = error.localizedDescription
+                checkAttempt += 1
             }
         }
     }
@@ -193,113 +235,53 @@ struct CreateRepositorySheet: View {
     private var canCreate: Bool { !trimmedName.isEmpty && !isCreating }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: Spacing.huge) {
-            Text("Create New Repository")
-                .appFont(.title, .semibold)
+        SheetScaffold(title: "Create New Repository",
+                      canCancel: !isCreating,
+                      confirmTitle: "Create",
+                      canConfirm: canCreate,
+                      isBusy: isCreating,
+                      onCancel: { dismiss() },
+                      onConfirm: performCreate) {
+            SheetField("Repository Name") {
+                TextField("my-project", text: $name)
+                    .textFieldStyle(.roundedBorder)
+                    .appFont(.control)
+                    .focused($nameFocused)
+                    .onSubmit { if canCreate { performCreate() } }
+            }
 
-            VStack(alignment: .leading, spacing: Spacing.xl) {
-                fieldBlock("Repository Name") {
-                    TextField("my-project", text: $name)
-                        .textFieldStyle(.roundedBorder)
-                        .appFont(.control)
-                        .focused($nameFocused)
-                        .onSubmit { if canCreate { performCreate() } }
-                }
-
-                fieldBlock("Destination") {
-                    HStack(spacing: Spacing.m) {
-                        Text(abbreviatedPath(parentDirectory))
-                            .appFont(.control)
-                            .foregroundStyle(.secondary)
-                            .lineLimit(1)
-                            .truncationMode(.middle)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .padding(.horizontal, Spacing.m)
-                            .padding(.vertical, Spacing.s)
-                            .background(.quaternary.opacity(0.4), in: RoundedRectangle(cornerRadius: Radius.control, style: .continuous))
-
-                        Button("Choose…") {
-                            if let chosen = appState.chooseParentFolder(
-                                prompt: "Select",
-                                message: "Choose a parent folder for the new repository",
-                                initialDirectory: parentDirectory
-                            ) {
-                                parentDirectory = chosen
-                            }
-                        }
-                        .glassButtonStyle()
-                        .pointingHandCursor(!isCreating)
+            SheetField("Destination") {
+                SheetFolderField(url: parentDirectory, isDisabled: isCreating) {
+                    if let chosen = appState.chooseParentFolder(
+                        prompt: "Select",
+                        message: "Choose a parent folder for the new repository",
+                        initialDirectory: parentDirectory
+                    ) {
+                        parentDirectory = chosen
                     }
                 }
+            }
 
-                fieldBlock("Initial Branch") {
-                    TextField("main", text: $initialBranch)
-                        .textFieldStyle(.roundedBorder)
-                        .appFont(.control)
-                }
-
-                Toggle("Initialize with README.md", isOn: $createReadme)
+            SheetField("Initial Branch") {
+                TextField("main", text: $initialBranch)
+                    .textFieldStyle(.roundedBorder)
                     .appFont(.control)
+            }
 
-                if !trimmedName.isEmpty {
-                    Text(abbreviatedPath(destinationURL))
-                        .appFont(.label, design: .monospaced)
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
-                        .truncationMode(.middle)
-                }
+            Toggle("Initialize with README.md", isOn: $createReadme)
+                .appFont(.control)
+
+            if !trimmedName.isEmpty {
+                SheetPathPreview(url: destinationURL)
             }
 
             if let errorMessage {
-                Text(errorMessage)
-                    .appFont(.detail)
-                    .foregroundStyle(Palette.critical)
-                    .fixedSize(horizontal: false, vertical: true)
+                SheetNotice(kind: .error, message: errorMessage)
             }
-
-            HStack {
-                if isCreating {
-                    HStack(spacing: Spacing.s) {
-                        ProgressView().controlSize(.small)
-                        Text("Creating…")
-                            .appFont(.control)
-                            .foregroundStyle(.secondary)
-                    }
-                }
-                Spacer()
-                GlassGroup(spacing: Spacing.m) {
-                    HStack(spacing: Spacing.m) {
-                        Button("Cancel") { dismiss() }
-                            .glassButtonStyle()
-                            .keyboardShortcut(.cancelAction)
-                            .disabled(isCreating)
-                            .pointingHandCursor(!isCreating)
-
-                        Button("Create", action: performCreate)
-                            .glassButtonStyle(prominent: true)
-                            .keyboardShortcut(.defaultAction)
-                            .disabled(!canCreate)
-                            .pointingHandCursor(canCreate)
-                    }
-                }
-            }
+        } accessory: {
+            if isCreating { SheetProgress(label: "Creating…") }
         }
-        .padding(Spacing.huge + Spacing.xs)
-        .frame(width: 440)
         .onAppear { nameFocused = true }
-    }
-
-    private func fieldBlock<Content: View>(_ title: String, @ViewBuilder content: () -> Content) -> some View {
-        VStack(alignment: .leading, spacing: Spacing.xs) {
-            Text(title)
-                .appFont(.caption, .semibold)
-                .foregroundStyle(.secondary)
-            content()
-        }
-    }
-
-    private func abbreviatedPath(_ url: URL) -> String {
-        url.path.replacingOccurrences(of: NSHomeDirectory(), with: "~")
     }
 
     private func performCreate() {

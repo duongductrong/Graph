@@ -68,6 +68,10 @@ enum Sizing {
 
     // Floating
     static let toastMaxWidth: CGFloat = 520
+    /// The determinate bar in a sheet footer.
+    static let progressBarWidth: CGFloat = 110
+    /// Every form sheet has the same width.
+    static let sheetWidth: CGFloat = 460
     static let refBadgeMaxWidth: CGFloat = 170
 
     // Repository tabs

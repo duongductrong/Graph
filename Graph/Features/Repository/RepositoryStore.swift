@@ -29,6 +29,14 @@ struct Toast: Identifiable, Equatable {
     let id = UUID()
     let kind: Kind
     let message: String
+    var actions: [ToastAction] = []
+    /// Raw git output behind `message`.
+    var details: String? = nil
+    var remote: GitRemote? = nil
+    var url: String? = nil
+    var retry: (@MainActor () async -> Void)? = nil
+
+    static func == (lhs: Toast, rhs: Toast) -> Bool { lhs.id == rhs.id }
 }
 
 /// Something `checkout` can switch to.
@@ -134,6 +142,7 @@ final class RepositoryStore {
     var activeRepoSheet: RepoActionSheet? = nil
     var remoteEditor: RemoteEditorMode? = nil
     var worktreeEditor: WorktreeEditorMode? = nil
+    var sshKeyRequest: SSHKeyRequest? = nil
     var focusSearchToken = 0
     var focusSidebarFilterToken = 0
     var focusCommitSummaryToken = 0
@@ -410,6 +419,7 @@ final class RepositoryStore {
 
     /// Runs a mutating git operation, shows progress + errors, then reloads.
     func perform(_ label: String, success: String? = nil, reload scope: ReloadScope = .full,
+                 remote: String? = nil, failurePrefix: String? = nil,
                  _ op: @escaping @Sendable (GitRepository) async throws -> Void) async {
         busyOperation = label
         defer { busyOperation = nil }
@@ -419,7 +429,9 @@ final class RepositoryStore {
             if let success { toast = Toast(kind: .success, message: success) }
         } catch {
             failed = true
-            show(error)
+            show(error, remote: remote, prefix: failurePrefix) { [weak self] in
+                await self?.perform(label, success: success, reload: scope, remote: remote, failurePrefix: failurePrefix, op)
+            }
         }
         switch scope {
         case .full: await reload()
@@ -508,8 +520,10 @@ final class RepositoryStore {
 
     func fetch() async { await perform("Fetching…", success: "Fetched all remotes") { try await $0.fetch() } }
 
-    func fetch(remote name: String) async {
-        await perform("Fetching \(name)…", success: "Fetched \(name)") { try await $0.fetch(remote: name) }
+    func fetch(remote name: String, failurePrefix: String? = nil) async {
+        await perform("Fetching \(name)…", success: "Fetched \(name)", remote: name, failurePrefix: failurePrefix) {
+            try await $0.fetch(remote: name)
+        }
     }
 
     func pull(_ mode: GitRepository.PullMode? = nil) async {
@@ -580,8 +594,13 @@ final class RepositoryStore {
         }
     }
 
-    func show(_ error: Error) {
-        toast = Toast(kind: .error, message: error.localizedDescription)
+    func show(_ error: Error, remote: String? = nil, prefix: String? = nil,
+              retry: (@MainActor () async -> Void)? = nil) {
+        if let git = error as? GitError, git.failure.isAccess {
+            toast = accessToast(for: git, remote: remote, prefix: prefix, retry: retry)
+        } else {
+            toast = Toast(kind: .error, message: [prefix, error.localizedDescription].compactMap { $0 }.joined(separator: " "))
+        }
     }
 
     func info(_ message: String) {
