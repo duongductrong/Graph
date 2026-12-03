@@ -20,6 +20,8 @@ struct RemoteEditorSheet: View {
     @State private var savedKeyChoice = SSHKeyChoice.automatic
     @State private var access = AccessState.idle
     @State private var test: Task<Void, Never>?
+    @State private var askScope = AskpassScope.sheet(UUID())
+    @State private var didLoadKey = false
 
     @FocusState private var focusedField: Field?
 
@@ -144,7 +146,7 @@ struct RemoteEditorSheet: View {
                 }
             }
 
-            AccessStatusView(state: access)
+            AccessStatusView(state: access, onCheckAgain: runTest)
 
             if let message = errorMessage ?? validationError {
                 SheetNotice(kind: .error, message: message)
@@ -157,14 +159,16 @@ struct RemoteEditorSheet: View {
             }
         }
         .task {
-            if let current = try? await store.repo.sshKeyChoice() {
-                keyChoice = current
-                savedKeyChoice = current
-            }
+            // A sign-in question can set this sheet aside and bring it back, which runs this again.
+            guard !didLoadKey, let current = try? await store.repo.sshKeyChoice() else { return }
+            didLoadKey = true
+            keyChoice = current
+            savedKeyChoice = current
         }
         .onChange(of: [trimmedFetchURL, trimmedPushURL, "\(useSeparatePushURL)"]) { resetTest() }
         .onChange(of: keyChoice) { resetTest() }
         .onDisappear { test?.cancel() }
+        .askpassPrompts(askScope)
         .onAppear {
             if isEditing || !trimmedName.isEmpty {
                 focusedField = .fetchURL
@@ -183,12 +187,12 @@ struct RemoteEditorSheet: View {
     private func runTest() {
         resetTest()
         let urls = [trimmedFetchURL] + (useSeparatePushURL && !trimmedPushURL.isEmpty ? [trimmedPushURL] : [])
-        let repo = store.repo, choice = keyChoice
+        let repo = store.repo, choice = keyChoice, scope = askScope
         access = .checking
         test = Task {
             var last: AccessState?
             for url in urls {
-                last = await AccessState.run(url: url) { try await repo.checkAccess(url: url, using: choice) }
+                last = await AccessState.asking(scope: scope, url: url) { try await repo.checkAccess(url: url, using: choice) }
                 if last != .accessible { break }
             }
             if let last { access = last }

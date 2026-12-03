@@ -11,6 +11,8 @@ struct SheetScaffold<Content: View, Accessory: View>: View {
     var canCancel = true
     let confirmTitle: String
     let canConfirm: Bool
+    /// False when confirming must be a deliberate click rather than Return.
+    var confirmIsDefault = true
     /// Keeps Esc and click-away from closing the sheet while work is running.
     var isBusy = false
     let onCancel: () -> Void
@@ -48,7 +50,7 @@ struct SheetScaffold<Content: View, Accessory: View>: View {
                             .pointingHandCursor(canCancel)
                         Button(confirmTitle, action: onConfirm)
                             .glassButtonStyle(prominent: true)
-                            .keyboardShortcut(.defaultAction)
+                            .keyboardShortcut(confirmIsDefault ? .defaultAction : nil)
                             .disabled(!canConfirm)
                             .pointingHandCursor(canConfirm)
                     }

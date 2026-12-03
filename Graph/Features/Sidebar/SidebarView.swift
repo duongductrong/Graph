@@ -952,6 +952,9 @@ private struct SidebarRowHost: View {
         if RemoteURL(remote.fetchURL)?.transport == .ssh {
             Button("SSH Key…") { store.presentSSHKey(for: remote) }
         }
+        if RemoteURL(remote.fetchURL)?.transport == .http {
+            Button("HTTPS Account…") { store.presentAccount(for: remote) }
+        }
         if !remote.fetchURL.isEmpty {
             Button("Copy URL") {
                 actions.copy(remote.fetchURL)

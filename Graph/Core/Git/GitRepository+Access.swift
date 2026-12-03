@@ -7,10 +7,10 @@ extension GitRepository {
 
     /// Asks the remote for its branches without prompting, to learn whether git can get in. Proves read
     /// access only. `directory` decides which repository settings apply.
-    static func checkAccess(url: String, sshCommand: String? = nil,
+    static func checkAccess(url: String, sshCommand: String? = nil, config: [String] = [],
                             directory: URL = FileManager.default.temporaryDirectory,
                             timeout: TimeInterval = accessCheckTimeout) async throws {
-        var args: [String] = []
+        var args = config.flatMap { ["-c", $0] }
         if let sshCommand { args += ["-c", "core.sshCommand=\(sshCommand)"] }
         args += ["ls-remote", "--heads", "--", url.trimmingCharacters(in: .whitespacesAndNewlines)]
         try await GitRunner(workingDirectory: directory).runCancellable(args, timeout: timeout)

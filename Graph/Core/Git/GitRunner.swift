@@ -19,13 +19,13 @@ struct GitError: LocalizedError, Sendable {
     }
 
     enum Failure: Equatable, Sendable {
-        case authentication, sshKeyRejected, repositoryNotFound, hostKeyUnknown, hostKeyChanged
+        case signInRequired, authentication, accessDenied, sshKeyRejected, repositoryNotFound, hostKeyUnknown, hostKeyChanged
         case nonFastForward, staleLease, noUpstream, noRemote, network, localChangesOverwritten, branchInWorktree, other
 
         /// Failures of reaching or being let into a remote: the UI offers a way to fix these.
         var isAccess: Bool {
             switch self {
-            case .authentication, .sshKeyRejected, .repositoryNotFound, .hostKeyUnknown, .hostKeyChanged: true
+            case .signInRequired, .authentication, .accessDenied, .sshKeyRejected, .repositoryNotFound, .hostKeyUnknown, .hostKeyChanged: true
             default: false
             }
         }
@@ -42,10 +42,13 @@ struct GitError: LocalizedError, Sendable {
         // GitHub and GitLab answer this for private repositories the account in use cannot see.
         if has("repository not found", "project you were looking for could not be found")
             || (has("fatal: repository '") && has("' not found")) { return .repositoryNotFound }
-        if has("authentication failed", "could not read username", "could not read password",
-               "terminal prompts disabled", "invalid username or password",
-               "support for password authentication was removed", "returned error: 403", "returned error: 401",
-               "permission to ") { return .authentication }
+        // Signed in, but as someone without permission.
+        if has("returned error: 403", "permission to ") { return .accessDenied }
+        // Credentials were sent and refused. git then erases them from the helper, so asking again works.
+        if has("authentication failed", "invalid username or password",
+               "support for password authentication was removed", "returned error: 401") { return .authentication }
+        // Nothing to send.
+        if has("could not read username", "could not read password", "terminal prompts disabled") { return .signInRequired }
         if has("stale info") { return .staleLease }
         if has("non-fast-forward", "fetch first", "updates were rejected", "[rejected]", "failed to push some refs")
             && !has("pre-receive hook declined", "protected branch") { return .nonFastForward }
@@ -60,14 +63,18 @@ struct GitError: LocalizedError, Sendable {
 
     var errorDescription: String? {
         switch failure {
+        case .signInRequired:
+            return "This remote needs you to sign in."
         case .authentication:
-            return "Sign-in failed. Check the account or token in your Git credential helper, then try again."
+            return "Sign-in was rejected. Check the user name and password or token, then sign in again."
+        case .accessDenied:
+            return "Access denied. The account in use doesn't have permission for this repository."
         case .sshKeyRejected:
-            return "SSH key rejected. Choose a key that has access to this repository. A key with a passphrase must first be added with ssh-add."
+            return "SSH key rejected. Choose a key that has access to this repository. If your key has a passphrase, retry to enter it."
         case .repositoryNotFound:
             return "Repository not found. Check the URL, and that the account or SSH key in use has access to it."
         case .hostKeyUnknown:
-            return "This server's SSH host key isn't trusted yet. Connect once in Terminal, check the fingerprint, then try again."
+            return "This server's SSH host key isn't trusted yet. Check its fingerprint before trusting it."
         case .hostKeyChanged:
             return "Blocked: the server's SSH host key has changed. Confirm the new key with the server's owner before editing ~/.ssh/known_hosts."
         case .nonFastForward:
@@ -109,6 +116,12 @@ struct GitRunner: Sendable {
         env["GIT_EDITOR"] = "true"
         env["GIT_SEQUENCE_EDITOR"] = "true"
         env["PATH"] = "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:" + (env["PATH"] ?? "")
+        // An inherited askpass (Graph launched from an editor's terminal) could prompt during a background call.
+        for key in ["GIT_ASKPASS", "SSH_ASKPASS", "SSH_ASKPASS_REQUIRE"] { env[key] = nil }
+        // Only operations the user started carry a session, and only they may ask questions.
+        if let session = AskpassSession.current, let bridge = AskpassServer.shared.environment(for: session) {
+            env.merge(bridge) { $1 }
+        }
         for (k, v) in extra { env[k] = v }
         return env
     }
@@ -116,13 +129,18 @@ struct GitRunner: Sendable {
     /// For commands that talk to a remote and may hang: cancelling the calling task stops git and its ssh or
     /// transport children (`CancellationError`), and `timeout` does the same (`ProcessRunError.timedOut`).
     @discardableResult
-    func runCancellable(_ args: [String], stdin: String? = nil, timeout: TimeInterval? = nil,
+    func runCancellable(_ args: [String], stdin: String? = nil, environment: [String: String] = [:],
+                        timeout: TimeInterval? = nil,
                         onErrorOutput: (@Sendable (String) -> Void)? = nil) async throws -> String {
+        let session = AskpassSession.current
         let result = try await ProcessRunner.run(executable: GitRunner.gitPath,
                                                  arguments: GitRunner.baseArguments + args,
-                                                 environment: GitRunner.environment(adding: [:]),
+                                                 environment: GitRunner.environment(adding: environment),
                                                  directory: workingDirectory, stdin: stdin,
-                                                 timeout: timeout, onErrorOutput: onErrorOutput)
+                                                 timeout: timeout,
+                                                 // Time spent waiting for the user's answer doesn't count.
+                                                 isTimeoutPaused: { session?.isPrompting ?? false },
+                                                 onErrorOutput: onErrorOutput)
         guard result.status == 0 else {
             throw GitError(command: args.joined(separator: " "), status: result.status,
                            stderr: result.stderr.isEmpty ? result.stdout : result.stderr)
@@ -142,13 +160,15 @@ struct GitRunner: Sendable {
     func runData(_ args: [String], stdin: Data? = nil, environment: [String: String] = [:],
                  allowedExitCodes: Set<Int32> = [0]) async throws -> Data {
         let cwd = workingDirectory
+        // Built here: the task's session isn't visible on the dispatch queue.
+        let childEnvironment = GitRunner.environment(adding: environment)
         return try await withCheckedThrowingContinuation { cont in
             DispatchQueue.global(qos: .userInitiated).async {
                 let process = Process()
                 process.executableURL = URL(fileURLWithPath: GitRunner.gitPath)
                 process.arguments = GitRunner.baseArguments + args
                 process.currentDirectoryURL = cwd
-                process.environment = GitRunner.environment(adding: environment)
+                process.environment = childEnvironment
 
                 let out = Pipe(), err = Pipe()
                 process.standardOutput = out

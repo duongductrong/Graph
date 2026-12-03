@@ -33,10 +33,11 @@ struct SSHKey: Identifiable, Hashable, Sendable {
     private static let commandPrefix = "ssh -i "
     private static let commandSuffix = " -o IdentitiesOnly=yes"
 
+    /// `text` as one shell word.
+    static func quoted(_ text: String) -> String { "'" + text.replacingOccurrences(of: "'", with: "'\\''") + "'" }
+
     /// git runs `core.sshCommand` through a shell, so the path is single-quoted.
-    static func command(for keyPath: String) -> String {
-        commandPrefix + "'" + keyPath.replacingOccurrences(of: "'", with: "'\\''") + "'" + commandSuffix
-    }
+    static func command(for keyPath: String) -> String { commandPrefix + quoted(keyPath) + commandSuffix }
 
     /// The key path of a command written by `command(for:)`; nil for anything hand-written.
     static func keyPath(fromCommand command: String) -> String? {

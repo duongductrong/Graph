@@ -198,6 +198,12 @@ struct DesignSystemView: View {
 
     // MARK: Components
 
+    private static let samplePrompts = [
+        AskpassPrompt(text: "Username for 'https://example.com/team/repo.git': "),
+        AskpassPrompt(text: "The authenticity of host 'example.com (192.0.2.1)' can't be established.\nED25519 key fingerprint is SHA256:0000000000000000000000000000000000000000000.\nAre you sure you want to continue connecting (yes/no/[fingerprint])? "),
+        AskpassPrompt(text: "Enter passphrase for key '~/.ssh/id_ed25519': "),
+    ]
+
     private var sheets: some View {
         CatalogSection("Sheets and notices", note: "SheetKit. Regular controls in forms and footers, small ones inside notices and toast cards.") {
             SheetScaffold(title: "Sheet title", subtitle: "git@host:owner/repository.git", confirmTitle: "Save",
@@ -219,6 +225,10 @@ struct DesignSystemView: View {
             } accessory: {
                 TestConnectionButton {}
             }
+            ForEach(Self.samplePrompts, id: \.text) { prompt in
+                AskpassSheet(prompt: prompt, label: "repository · Fetching…", onAnswer: { _ in }, onCancel: {})
+                    .glassCard(cornerRadius: Radius.sheet)
+            }
             ToastView(toast: Toast(kind: .error, message: "SSH key rejected. Choose a key that has access to this repository.",
                                    actions: [.chooseSSHKey, .retry, .copyDetails]))
         }
@@ -231,6 +241,11 @@ struct DesignSystemView: View {
                     AvatarView(name: "Trong Duong", size: 28)
                     AvatarView(name: "Ada Lovelace", size: 28)
                     AvatarView(name: "Linus", size: 20)
+                }
+                row("GitHubAccountRow, CopyButton") {
+                    GitHubAccountRow(account: GitHubAccount(host: "github.com", login: "ada", isActive: true)) { EmptyView() }
+                        .frame(width: Sizing.sheetWidth / 2)
+                    CopyButton(title: "Copy Command", text: "gh auth login")
                 }
                 row("FileStatusBadge") {
                     ForEach([FileStatusCode.modified, .added, .deleted, .renamed, .untracked, .unmerged], id: \.rawValue) {

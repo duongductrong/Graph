@@ -57,6 +57,9 @@ struct RemoteURL: Equatable, Sendable {
         return "ssh -T " + (port.map { "-p \($0) " } ?? "") + target
     }
 
+    /// A credential URL as git words it in a prompt, without the user name it adds.
+    static func redactingUser(in url: String) -> String { AskpassPrompt.target(of: url) }
+
     /// Replaces the secret part of `scheme://user:secret@host` wherever it appears in `text`. Over HTTP a
     /// lone user name is often a token, so it goes too; an SSH user name such as `git` is kept.
     static func redactingCredentials(in text: String) -> String {
@@ -101,17 +104,40 @@ struct EmbeddedCredential: Equatable, Sendable {
         cleanURL = clean
     }
 
-    /// Hands the credential to git's helper, then reads it back: some helpers (`gh`) accept and discard it.
-    /// Returns false when it was not kept, in which case the clean URL would fail to sign in.
-    func store(in directory: URL = FileManager.default.temporaryDirectory) async throws -> Bool {
-        let git = GitRunner(workingDirectory: directory)
-        let query = "protocol=\(scheme)\nhost=\(host)\npath=\(path)\nusername=\(username)\n"
-        try await git.runCancellable(["credential", "approve"], stdin: query + "password=\(secret)\n\n", timeout: 30)
+    /// A sign-in to `url`, for asking git whether a helper kept it.
+    init?(url: String, username: String, secret: String) {
+        guard var parts = URLComponents(string: url), let scheme = parts.scheme?.lowercased(),
+              let host = parts.host, !host.isEmpty else { return nil }
+        self.scheme = scheme
+        self.host = parts.port.map { "\(host):\($0)" } ?? host
+        path = String(parts.path.drop(while: { $0 == "/" }))
+        self.username = username
+        self.secret = secret
+        parts.user = nil
+        parts.password = nil
+        guard let clean = parts.string else { return nil }
+        cleanURL = clean
+    }
+
+    private var query: String { "protocol=\(scheme)\nhost=\(host)\npath=\(path)\nusername=\(username)\n" }
+
+    /// Whether git's helpers give this secret back, asking without any prompt.
+    func isStored(in directory: URL, environment: [String: String] = [:]) async throws -> Bool {
         do {
-            let stored = try await git.runCancellable(["-c", "core.askPass=", "credential", "fill"], stdin: query + "\n", timeout: 30)
+            let stored = try await GitRunner(workingDirectory: directory)
+                .runCancellable(["-c", "core.askPass=", "credential", "fill"], stdin: query + "\n",
+                                environment: environment, timeout: 30)
             return stored.components(separatedBy: "\n").contains("password=\(secret)")
         } catch is GitError {
             return false
         }
+    }
+
+    /// Hands the credential to git's helper, then reads it back: some helpers (`gh`) accept and discard it.
+    /// Returns false when it was not kept, in which case the clean URL would fail to sign in.
+    func store(in directory: URL = FileManager.default.temporaryDirectory) async throws -> Bool {
+        try await GitRunner(workingDirectory: directory)
+            .runCancellable(["credential", "approve"], stdin: query + "password=\(secret)\n\n", timeout: 30)
+        return try await isStored(in: directory)
     }
 }

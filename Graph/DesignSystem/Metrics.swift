@@ -72,6 +72,8 @@ enum Sizing {
     static let progressBarWidth: CGFloat = 110
     /// Every form sheet has the same width.
     static let sheetWidth: CGFloat = 460
+    /// The Accounts settings scroll inside this height.
+    static let accountsSettingsHeight: CGFloat = 520
     static let refBadgeMaxWidth: CGFloat = 170
 
     // Repository tabs

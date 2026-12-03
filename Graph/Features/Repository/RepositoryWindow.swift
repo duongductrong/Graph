@@ -41,6 +41,8 @@ struct WorkspaceWindow: View {
                 }
             }
         }
+        // On a view of its own, so it doesn't compete with the sheets below.
+        .background(Color.clear.askpassPrompts(.window))
         .sheet(item: $workspace.activeSheet) { sheet in
             let defaultParent = workspace.activeStore?.repo.url.deletingLastPathComponent()
                 ?? appState.recentRepositories.first?.deletingLastPathComponent()
@@ -51,8 +53,9 @@ struct WorkspaceWindow: View {
             case .open:
                 OpenRepositoryDialog(workspace: workspace)
             case .clone:
-                CloneRepositorySheet(defaultParentDirectory: defaultParent) { newURL in
+                CloneRepositorySheet(defaultParentDirectory: defaultParent) { newURL, unsavedHost in
                     workspace.openRepository(newURL, replacingTabID: replacingID)
+                    if let unsavedHost { workspace.notify(.unsavedSignIn(host: unsavedHost), for: newURL) }
                 }
             case .create:
                 CreateRepositorySheet(defaultParentDirectory: defaultParent) { newURL in
@@ -279,6 +282,9 @@ struct RepositoryContentView: View {
         }
         .sheet(item: $store.sshKeyRequest) { request in
             SSHKeySheet(store: store, request: request)
+        }
+        .sheet(item: $store.accountRequest) { request in
+            AccountSheet(store: store, request: request)
         }
         .sheet(item: $store.worktreeEditor) { mode in
             WorktreeEditorSheet(store: store, mode: mode)

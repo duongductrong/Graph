@@ -1,0 +1,283 @@
+import XCTest
+@testable import Graph
+
+/// Nothing here may reach the user's own git configuration, Keychain or `gh`.
+private let isolated = ["GIT_CONFIG_GLOBAL": "/dev/null", "GIT_CONFIG_NOSYSTEM": "1"]
+
+@MainActor
+final class AskpassTests: XCTestCase {
+    private var directory: URL!
+
+    override func setUp() async throws {
+        directory = FileManager.default.temporaryDirectory.appendingPathComponent("graph-ask-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+    }
+
+    override func tearDown() async throws {
+        AskpassCenter.shared.responder = nil
+        try? FileManager.default.removeItem(at: directory)
+    }
+
+    private func fill(_ query: String, environment: [String: String] = isolated) async throws -> String {
+        try await GitRunner(workingDirectory: directory)
+            .runCancellable(["credential", "fill"], stdin: query, environment: environment, timeout: 20)
+    }
+
+    func testPromptRecognition() {
+        func kind(_ text: String, _ ssh: String? = nil) -> AskpassPrompt.Kind { AskpassPrompt(text: text, sshKind: ssh).kind }
+        XCTAssertEqual(kind("Username for 'https://host/o/r': "), .username(url: "https://host/o/r"))
+        XCTAssertEqual(kind("Password for 'https://me@host': "), .password(url: "https://me@host", username: "me"))
+        XCTAssertEqual(kind("The authenticity of host 'github.com (1.2.3.4)' can't be established.\nED25519 key fingerprint is SHA256:+abc/9=.\nAre you sure (yes/no/[fingerprint])? "),
+                       .hostKey(host: "github.com", keyType: "ED25519", fingerprint: "SHA256:+abc/9="))
+        XCTAssertEqual(kind("Enter passphrase for key '/Users/me/.ssh/id': "), .passphrase(key: "/Users/me/.ssh/id"))
+        XCTAssertEqual(kind("Allow use of key?", "confirm"), .confirm)
+        XCTAssertEqual(kind("Confirm user presence for key", "none"), .notice)
+        XCTAssertEqual(kind("me@host's password: "), .secret)
+        XCTAssertEqual(AskpassPrompt.target(of: "https://me@host/o/r"), "https://host/o/r")
+    }
+
+    func testOnlySessionsGetTheBridgeAndInheritedAskpassIsDropped() async throws {
+        setenv("GIT_ASKPASS", "/usr/bin/false", 1)
+        defer { unsetenv("GIT_ASKPASS") }
+        let git = GitRunner(workingDirectory: directory)
+        let show = ["-c", "alias.show-env=!env", "show-env"]
+        func variables(_ text: String) -> [String] {
+            text.split(separator: "\n").filter { $0.hasPrefix("GIT_ASKPASS=") || $0.hasPrefix("SSH_ASKPASS") || $0.hasPrefix("GRAPH_ASKPASS") }.map(String.init)
+        }
+        let plain = try await git.run(show, environment: isolated)
+        let plainCancellable = try await git.runCancellable(show, environment: isolated)
+        XCTAssertEqual(variables(plain), [])
+        XCTAssertEqual(variables(plainCancellable), [])
+        let (a, b) = try await AskpassSession.interactive(scope: .window, label: "t") {
+            (try await git.run(show, environment: isolated), try await git.runCancellable(show, environment: isolated))
+        }
+        for output in [a, b] {
+            XCTAssertTrue(variables(output).contains { $0.hasPrefix("GIT_ASKPASS=") && $0.hasSuffix("/graph-askpass") }, output)
+            XCTAssertTrue(variables(output).contains("SSH_ASKPASS_REQUIRE=force"))
+        }
+    }
+
+    func testSignInThroughTheHelperAsksOnceForBothHalves() async throws {
+        var asked: [AskpassPrompt.Kind] = []
+        AskpassCenter.shared.responder = { prompt in
+            asked.append(prompt.kind)
+            return .credentials(username: "me", password: "tok en$'\"")
+        }
+        var unsaved: String?
+        let output = try await AskpassSession.interactive(scope: .window, label: "t", onUnsaved: { unsaved = $0 },
+                                                         readbackEnvironment: isolated) {
+            try await self.fill("protocol=https\nhost=example.invalid\n\n")
+        }
+        XCTAssertTrue(output.contains("username=me\n"), output)
+        XCTAssertTrue(output.contains("password=tok en$'\"\n"), output)
+        XCTAssertEqual(asked, [.username(url: "https://example.invalid")])
+        // With no helper configured, nothing kept the sign-in.
+        XCTAssertEqual(unsaved, "example.invalid")
+    }
+
+    func testDismissingAQuestionCancelsWithoutAnError() async throws {
+        var count = 0
+        AskpassCenter.shared.responder = { _ in count += 1; return nil }
+        do {
+            _ = try await AskpassSession.interactive(scope: .window, label: "t") {
+                try await self.fill("protocol=https\nhost=example.invalid\n\n")
+            }
+            XCTFail("expected cancellation")
+        } catch is CancellationError {}
+        XCTAssertEqual(count, 1)
+    }
+
+    func testWithoutAPresenterTheCommandFailsInsteadOfWaiting() async throws {
+        do {
+            _ = try await AskpassSession.interactive(scope: .sheet(UUID()), label: "t") {
+                try await self.fill("protocol=https\nhost=example.invalid\n\n")
+            }
+            XCTFail("expected failure")
+        } catch let error as GitError {
+            XCTAssertEqual(error.failure, .signInRequired, error.stderr)
+        }
+    }
+
+    func testIdenticalQuestionsAreAskedOnceAndWaitingPausesTheTimeout() async throws {
+        let center = AskpassCenter.shared
+        let scope = AskpassScope.sheet(UUID())
+        center.addPresenter(for: scope)
+        defer { center.removePresenter(for: scope) }
+        func ask() -> Task<String, Error> {
+            Task {
+                try await AskpassSession.interactive(scope: scope, label: "t") {
+                    try await GitRunner(workingDirectory: self.directory).runCancellable(
+                        ["credential", "fill"], stdin: "protocol=https\nhost=same.invalid\n\n", environment: isolated, timeout: 1)
+                }
+            }
+        }
+        let first = ask(), second = ask()
+        for _ in 0..<100 where center.pending.filter({ $0.session.scope == scope }).count < 2 {
+            try await Task.sleep(for: .milliseconds(50))
+        }
+        XCTAssertEqual(center.pending.filter { $0.session.scope == scope }.count, 2)
+        try await Task.sleep(for: .seconds(2.5))          // well past the command's timeout
+        center.submit(.credentials(username: "u", password: "p"), for: try XCTUnwrap(center.current(for: scope)).id)
+        for task in [first, second] {
+            let output = try await task.value
+            XCTAssertTrue(output.contains("password=p"), output)
+        }
+        XCTAssertNil(center.current(for: scope))
+    }
+
+    func testStoppingTheOperationWithdrawsItsQuestion() async throws {
+        let center = AskpassCenter.shared
+        let scope = AskpassScope.sheet(UUID())
+        center.addPresenter(for: scope)
+        defer { center.removePresenter(for: scope) }
+        let task = Task {
+            try await AskpassSession.interactive(scope: scope, label: "t") {
+                try await self.fill("protocol=https\nhost=stop.invalid\n\n")
+            }
+        }
+        for _ in 0..<100 where center.current(for: scope) == nil { try await Task.sleep(for: .milliseconds(50)) }
+        XCTAssertNotNil(center.current(for: scope))
+        task.cancel()
+        _ = await task.result
+        for _ in 0..<100 where center.current(for: scope) != nil { try await Task.sleep(for: .milliseconds(50)) }
+        XCTAssertNil(center.current(for: scope))
+    }
+
+    /// A bare repository behind a local HTTP server that lets in only `me` with the password `right`.
+    private func passwordProtectedRepository() async throws -> String {
+        try XCTSkipUnless(FileManager.default.isExecutableFile(atPath: "/usr/bin/python3"), "no python3")
+        let repo = directory.appendingPathComponent("repo.git")
+        let git = GitRunner(workingDirectory: directory)
+        try await git.run(["init", "-q", "--bare", "-b", "main", repo.path], environment: isolated)
+        try await git.run(["--git-dir", repo.path, "update-server-info"], environment: isolated)
+        let script = """
+        import base64, functools, http.server, sys
+        class H(http.server.SimpleHTTPRequestHandler):
+            def log_message(self, *a): pass
+            def do_GET(self):
+                if self.headers.get('Authorization') == 'Basic ' + base64.b64encode(b'me:right').decode():
+                    return super().do_GET()
+                self.send_response(401)
+                self.send_header('WWW-Authenticate', 'Basic realm="t"')
+                self.end_headers()
+        s = http.server.ThreadingHTTPServer(('127.0.0.1', 0), functools.partial(H, directory=sys.argv[1]))
+        open(sys.argv[2], 'w').write(str(s.server_port))
+        s.serve_forever()
+        """
+        let portFile = directory.appendingPathComponent("port")
+        let server = Process()
+        server.executableURL = URL(fileURLWithPath: "/usr/bin/python3")
+        server.arguments = ["-I", "-c", script, directory.path, portFile.path]
+        try server.run()
+        addTeardownBlock { server.terminate() }
+        var port = ""
+        for _ in 0..<200 where port.isEmpty {
+            try await Task.sleep(for: .milliseconds(50))
+            port = (try? String(contentsOf: portFile, encoding: .utf8)) ?? ""
+        }
+        return "http://127.0.0.1:\(try XCTUnwrap(Int(port)))/repo.git"
+    }
+
+    /// git against a local HTTP server that wants a password: a wrong one is reported as rejected, the
+    /// right one gets in.
+    func testHTTPSignInEndToEnd() async throws {
+        let url = try await passwordProtectedRepository()
+        let git = GitRunner(workingDirectory: directory)
+
+        func list(password: String) async throws {
+            AskpassCenter.shared.responder = { _ in .credentials(username: "me", password: password) }
+            _ = try await AskpassSession.interactive(scope: .window, label: "t", readbackEnvironment: isolated) {
+                try await git.runCancellable(["ls-remote", "--", url], environment: isolated, timeout: 30)
+            }
+        }
+        do {
+            try await list(password: "wrong")
+            XCTFail("expected rejection")
+        } catch let error as GitError {
+            XCTAssertEqual(error.failure, .authentication, error.stderr)
+        }
+        try await list(password: "right")
+    }
+
+    /// The user name given to a clone is the one git signs in with, and the new repository keeps it.
+    func testCloneSignsInAsTheChosenUserAndRemembersIt() async throws {
+        let url = try await passwordProtectedRepository()
+        var asked: [AskpassPrompt.Kind] = []
+        AskpassCenter.shared.responder = { prompt in
+            asked.append(prompt.kind)
+            return .credentials(username: "someone-else", password: "right")
+        }
+        let destination = directory.appendingPathComponent("clone")
+        let clone = try await AskpassSession.interactive(scope: .window, label: "t", readbackEnvironment: isolated) {
+            try await GitRepository.clone(remoteURL: url, to: destination, username: "me", environment: isolated)
+        }
+        XCTAssertEqual(asked.count, 1, "\(asked)")
+        guard case .password(_, "me")? = asked.first else { return XCTFail("\(asked)") }
+        let saved = try await clone.credentialSetup(for: url, environment: isolated)
+        XCTAssertEqual(saved?.localUsername, "me")
+    }
+
+    /// A clone pinned to a GitHub CLI account signs in with its token, asks nothing, and keeps the pin.
+    func testCloneSignsInWithThePinnedGitHubAccount() async throws {
+        let url = try await passwordProtectedRepository()
+        let gh = directory.appendingPathComponent("gh")
+        try "#!/bin/sh\n[ \"$*\" = \"auth token --hostname 127.0.0.1 --user me\" ] && echo right\n"
+            .write(to: gh, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: gh.path)
+        let pin = try XCTUnwrap(GitHubCLIPin(executable: gh.path, host: "127.0.0.1", login: "me"))
+        AskpassCenter.shared.responder = { prompt in
+            XCTFail("asked \(prompt.text)")
+            return .text("")
+        }
+        try await GitRepository.checkAccess(url: url, config: GitRepository.pinConfig(pin, for: url), directory: directory)
+        let clone = try await AskpassSession.interactive(scope: .window, label: "t", readbackEnvironment: isolated) {
+            try await GitRepository.clone(remoteURL: url, to: self.directory.appendingPathComponent("clone"),
+                                          account: pin, environment: isolated)
+        }
+        let saved = try await clone.credentialSetup(for: url, environment: isolated)
+        XCTAssertEqual(saved?.localPin, pin)
+        try await GitRunner(workingDirectory: clone.url).runCancellable(["fetch"], environment: isolated, timeout: 30)
+    }
+
+    /// Real ssh against a real sshd run through ProxyCommand (nothing listens): the host key question,
+    /// then the passphrase question, both answered through the bridge.
+    func testSSHHostKeyAndPassphraseEndToEnd() async throws {
+        try XCTSkipUnless(FileManager.default.isExecutableFile(atPath: "/usr/sbin/sshd"), "no sshd")
+        let d = directory.path
+        func keygen(_ name: String, _ passphrase: String) async throws {
+            let result = try await ProcessRunner.run(executable: "/usr/bin/ssh-keygen",
+                                                     arguments: ["-q", "-t", "ed25519", "-N", passphrase, "-f", "\(d)/\(name)"],
+                                                     environment: [:], timeout: 20)
+            XCTAssertEqual(result.status, 0, result.stderr)
+        }
+        try await keygen("host", "")
+        try await keygen("client", "open sesame")
+        try FileManager.default.copyItem(atPath: "\(d)/client.pub", toPath: "\(d)/authorized")
+        try "HostKey \(d)/host\nAuthorizedKeysFile \(d)/authorized\nStrictModes no\nUsePAM no\nPasswordAuthentication no\n"
+            .write(toFile: "\(d)/sshd_config", atomically: true, encoding: .utf8)
+        let ssh = "ssh -F /dev/null -o IdentityAgent=none -o IdentitiesOnly=yes -i \(d)/client "
+            + "-o UserKnownHostsFile=\(d)/known -o GlobalKnownHostsFile=/dev/null "
+            + "-o 'ProxyCommand=/usr/sbin/sshd -i -f \(d)/sshd_config -E \(d)/sshd.log'"
+
+        var asked: [AskpassPrompt.Kind] = []
+        AskpassCenter.shared.responder = { prompt in
+            asked.append(prompt.kind)
+            if case .hostKey = prompt.kind { return .text("yes") }
+            return .text("open sesame")
+        }
+        // As an ordinary user sshd can't open a session afterwards, so only authentication is checked.
+        _ = try? await AskpassSession.interactive(scope: .window, label: "t") {
+            try await GitRunner(workingDirectory: self.directory).runCancellable(
+                ["-c", "core.sshCommand=\(ssh)", "ls-remote", "--", "\(NSUserName())@bridge.invalid:repo.git"],
+                environment: isolated, timeout: 30)
+        }
+        XCTAssertEqual(asked.count, 2, "\(asked)")
+        guard case .hostKey(let host, let type, _)? = asked.first else { return XCTFail("\(asked)") }
+        XCTAssertEqual(host, "bridge.invalid")
+        XCTAssertEqual(type, "ED25519")
+        guard case .passphrase? = asked.last else { return XCTFail("\(asked)") }
+        let log = try String(contentsOfFile: "\(d)/sshd.log", encoding: .utf8)
+        XCTAssertTrue(log.contains("Accepted publickey"), log)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: "\(d)/known"))
+    }
+}

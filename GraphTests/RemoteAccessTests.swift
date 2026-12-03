@@ -11,7 +11,9 @@ final class RemoteAccessTests: XCTestCase {
         XCTAssertEqual(failure("ERROR: Repository not found.\nfatal: Could not read from remote repository."), .repositoryNotFound)
         XCTAssertEqual(failure("remote: Repository not found.\nfatal: repository 'https://github.com/a/b.git/' not found"), .repositoryNotFound)
         XCTAssertEqual(failure("ssh: connect to host example.com port 22: Operation timed out"), .network)
-        XCTAssertEqual(failure("fatal: could not read Username for 'https://x': terminal prompts disabled"), .authentication)
+        XCTAssertEqual(failure("fatal: could not read Username for 'https://x': terminal prompts disabled"), .signInRequired)
+        XCTAssertEqual(failure("remote: Invalid username or password.\nfatal: Authentication failed for 'https://x/'"), .authentication)
+        XCTAssertEqual(failure("fatal: unable to access 'https://x/': The requested URL returned error: 403"), .accessDenied)
         XCTAssertTrue(GitError.Failure.sshKeyRejected.isAccess)
         XCTAssertFalse(GitError.Failure.network.isAccess)
     }

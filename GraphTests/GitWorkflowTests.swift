@@ -618,10 +618,10 @@ final class GitRemoteTests: XCTestCase {
 
     func testErrorClassification() {
         func f(_ s: String) -> GitError.Failure { GitError(command: "x", status: 1, stderr: s).failure }
-        XCTAssertEqual(f("fatal: could not read Username for 'https://github.com': terminal prompts disabled"), .authentication)
+        XCTAssertEqual(f("fatal: could not read Username for 'https://github.com': terminal prompts disabled"), .signInRequired)
         XCTAssertEqual(f("git@github.com: Permission denied (publickey).\nfatal: Could not read from remote repository."), .sshKeyRejected)
         XCTAssertEqual(f("remote: Invalid username or password.\nfatal: Authentication failed for 'https://x/y.git/'"), .authentication)
-        XCTAssertEqual(f("fatal: unable to access 'https://x/y.git/': The requested URL returned error: 403"), .authentication)
+        XCTAssertEqual(f("fatal: unable to access 'https://x/y.git/': The requested URL returned error: 403"), .accessDenied)
         XCTAssertEqual(f(" ! [rejected]        main -> main (fetch first)\nerror: failed to push some refs"), .nonFastForward)
         XCTAssertEqual(f(" ! [rejected]        main -> main (non-fast-forward)"), .nonFastForward)
         XCTAssertEqual(f(" ! [rejected]        main -> main (stale info)"), .staleLease)

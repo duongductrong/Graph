@@ -1,0 +1,156 @@
+import SwiftUI
+
+/// What git and ssh sign in with on this Mac. Read-only: changes are made with the copied commands, or per
+/// repository from a remote's menu.
+struct AccountsSettingsView: View {
+    @State private var overview: AccountsOverview?
+    @State private var errorMessage: String?
+    @State private var generation = 0
+
+    var body: some View {
+        Form {
+            if let overview {
+                AccountsSections(overview: overview)
+            }
+            Section {
+                HStack(spacing: Spacing.m) {
+                    if overview == nil, errorMessage == nil {
+                        ProgressView().controlSize(.small)
+                        Text("Looking…").foregroundStyle(.secondary)
+                    }
+                    if let errorMessage {
+                        Label(errorMessage, systemImage: "exclamationmark.triangle.fill").foregroundStyle(Palette.critical)
+                    }
+                    Spacer(minLength: 0)
+                    Button("Refresh") {
+                        overview = nil
+                        generation += 1
+                    }
+                    .glassButtonStyle()
+                    .disabled(overview == nil && errorMessage == nil)
+                }
+                .appFont(.control)
+            } footer: {
+                Text("Graph stores no passwords or tokens. To choose an account or key for one repository, right-click a remote and pick HTTPS Account… or SSH Key….")
+            }
+        }
+        .formStyle(.grouped)
+        .frame(height: Sizing.accountsSettingsHeight)
+        .task(id: generation) { await load() }
+    }
+
+    private func load() async {
+        errorMessage = nil
+        do {
+            overview = try await AccountsOverview.load()
+        } catch is CancellationError {
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+    }
+}
+
+/// The loaded content of the Accounts settings.
+struct AccountsSections: View {
+    let overview: AccountsOverview
+
+    var body: some View {
+        Section("GitHub CLI") { gitHub }
+        Section {
+            helpers
+        } header: {
+            Text("HTTPS Credential Helpers")
+        } footer: {
+            if overview.usesHttpPath {
+                Text("credential.useHttpPath is on: sign-ins are kept per repository, where the helper supports it.")
+            }
+        }
+        Section("SSH") { ssh }
+    }
+
+    @ViewBuilder
+    private var gitHub: some View {
+        switch overview.github {
+        case .notInstalled:
+            Text("Not installed.").foregroundStyle(.secondary).appFont(.control)
+        case .unavailable(let why):
+            Text(why).foregroundStyle(.secondary).appFont(.control).textSelection(.enabled)
+        case .accounts(let accounts):
+            if accounts.isEmpty {
+                Text("Not signed in.").foregroundStyle(.secondary).appFont(.control)
+            }
+            ForEach(accounts) { account in
+                GitHubAccountRow(account: account, showsHost: true) { EmptyView() }
+                    .help(account.scopes.map { "Token scopes: \($0)" } ?? "")
+            }
+            HStack(spacing: Spacing.m) {
+                CopyButton(title: "Copy “gh auth login”", text: "gh auth login")
+                if accounts.count > 1 { CopyButton(title: "Copy “gh auth switch”", text: "gh auth switch") }
+            }
+            .controlSize(.small)
+        }
+    }
+
+    @ViewBuilder
+    private var helpers: some View {
+        ForEach(overview.rules) { rule in
+            LabeledContent(rule.context ?? (overview.rules.count > 1 ? "Other hosts" : "All hosts")) {
+                Text(rule.helpers.isEmpty ? "None: sign-ins aren't saved" : rule.helpers.names)
+                    .lineLimit(2)
+                    .truncationMode(.middle)
+                    .help(rule.helpers.map { "\($0.command)  (\($0.origin))" }.joined(separator: "\n"))
+            }
+            .appFont(.control)
+        }
+        if overview.rules.allSatisfy(\.helpers.isEmpty) {
+            CopyButton(title: "Copy Keychain Setup Command", text: "git config --global credential.helper osxkeychain")
+                .controlSize(.small)
+        }
+    }
+
+    @ViewBuilder
+    private var ssh: some View {
+        LabeledContent("Agent") {
+            switch overview.agent {
+            case .unreachable: Text("Not running")
+            case .keys(let keys): Text(keys.isEmpty ? "Running, holds no keys" : "Running, holds \(keys.count) key\(keys.count == 1 ? "" : "s")")
+            }
+        }
+        .appFont(.control)
+        if overview.keys.isEmpty {
+            Text("No private keys in ~/.ssh.").foregroundStyle(.secondary).appFont(.control)
+        }
+        ForEach(overview.keys) { item in
+            row(name: item.key.name, detail: item.key.comment) {
+                if item.isInAgent {
+                    Label("In agent", systemImage: "checkmark.circle.fill")
+                        .appFont(.detail)
+                        .foregroundStyle(Palette.positive)
+                } else {
+                    CopyButton(title: "Copy Add Command",
+                               text: "ssh-add --apple-use-keychain \(SSHKey.quoted(item.key.path))")
+                        .controlSize(.small)
+                }
+            }
+        }
+        ForEach(overview.otherAgentKeys) { key in
+            row(name: key.comment.isEmpty ? key.fingerprint : key.comment, detail: "\(key.type), held by the agent") {
+                EmptyView()
+            }
+        }
+    }
+
+    private func row(name: String, detail: String?, @ViewBuilder trailing: () -> some View) -> some View {
+        HStack(spacing: Spacing.m) {
+            Image(systemName: "key").foregroundStyle(.secondary)
+            VStack(alignment: .leading, spacing: Spacing.xxs) {
+                Text(name).appFont(.control).lineLimit(1).truncationMode(.middle)
+                if let detail {
+                    Text(detail).appFont(.detail).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
+                }
+            }
+            Spacer(minLength: Spacing.m)
+            trailing()
+        }
+    }
+}

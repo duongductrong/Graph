@@ -477,11 +477,11 @@ private struct CommitComposer: View {
         let isAmend = amend
         committing = true
         Task {
-            await store.perform(isAmend ? "Amending…" : "Committing…", success: isAmend ? "Commit amended" : "Committed") {
+            let committed = await store.perform(isAmend ? "Amending…" : "Committing…", success: isAmend ? "Commit amended" : "Committed") {
                 try await $0.commit(message: message, amend: isAmend)
             }
             committing = false
-            if store.toast?.kind != .error {
+            if committed {
                 summary = ""; details = ""; amend = false; prefilled = nil
                 previousMessage = nil; generationNote = nil
                 if push { await store.push() }

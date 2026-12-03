@@ -3,19 +3,38 @@ import AppKit
 /// A button on a toast.
 enum ToastAction: Hashable {
     case chooseSSHKey
+    case chooseAccount
     case editRemote(String)
     case copyCommand(String)
+    /// The three below rerun what failed, which now asks what it needs.
+    case signIn
+    case signInAgain
+    case trustHost
     case retry
     case copyDetails
 
     var title: String {
         switch self {
         case .chooseSSHKey: "Choose SSH Key…"
+        case .chooseAccount: "Use Another Account…"
         case .editRemote: "Edit Remote…"
         case .copyCommand: "Copy Command"
+        case .signIn: "Sign In…"
+        case .signInAgain: "Sign In Again…"
+        case .trustHost: "Trust Host…"
         case .retry: "Retry"
         case .copyDetails: "Copy Details"
         }
+    }
+}
+
+extension Toast {
+    /// A sign-in worked but nothing kept it.
+    static func unsavedSignIn(host: String) -> Toast {
+        let isGitHub = host == "github.com"
+        let message = "Signed in, but no credential helper saved it for \(host), so you'll be asked again."
+            + (isGitHub ? " If GitHub CLI manages this host, sign in with it instead." : "")
+        return Toast(kind: .info, message: message, actions: isGitHub ? [.copyCommand("gh auth login")] : [])
     }
 }
 
@@ -40,13 +59,24 @@ extension RepositoryStore {
             actions = [.chooseSSHKey]
         case .repositoryNotFound:
             if parsed?.transport == .ssh { actions.append(.chooseSSHKey) }
+            if parsed?.transport == .http { actions.append(.chooseAccount) }
             if let remote { actions.append(.editRemote(remote.name)) }
+        case .signInRequired:
+            if retry != nil { actions = [.signIn] }
+        case .authentication:
+            if retry != nil { actions = [.signInAgain] }
+        case .accessDenied:
+            // Over SSH the key decides which account is signed in.
+            if parsed?.transport == .ssh { actions.append(.chooseSSHKey) }
+            if parsed?.transport == .http { actions.append(.chooseAccount) }
         case .hostKeyUnknown:
+            if retry != nil { actions = [.trustHost] }
             if let command = parsed?.trustCommand { actions.append(.copyCommand(command)) }
         default:
             break
         }
-        if retry != nil, error.failure != .hostKeyChanged { actions.append(.retry) }
+        let rerunsAlready = actions.contains { [.signIn, .signInAgain, .trustHost].contains($0) }
+        if retry != nil, !rerunsAlready, error.failure != .hostKeyChanged { actions.append(.retry) }
         actions.append(.copyDetails)
         let message = [prefix, error.localizedDescription].compactMap { $0 }.joined(separator: " ")
         return Toast(kind: .error, message: message, actions: actions, details: error.rawMessage,
@@ -70,13 +100,16 @@ extension RepositoryStore {
         case .chooseSSHKey:
             self.toast = nil
             sshKeyRequest = SSHKeyRequest(remote: toast.remote, url: toast.url, retry: toast.retry)
+        case .chooseAccount:
+            self.toast = nil
+            if let url = toast.url { accountRequest = AccountRequest(url: url, retry: toast.retry) }
         case .editRemote(let name):
             self.toast = nil
             if let remote = remotes.first(where: { $0.name == name }) { presentEditRemote(remote) }
         case .copyCommand(let command):
             copyToPasteboard(command)
             info("Copied “\(command)”. Run it in Terminal, then retry.")
-        case .retry:
+        case .retry, .signIn, .signInAgain, .trustHost:
             self.toast = nil
             if let retry = toast.retry { Task { await retry() } }
         case .copyDetails:
@@ -89,6 +122,13 @@ extension RepositoryStore {
         let remote = remote ?? remotes.first { RemoteURL($0.fetchURL)?.transport == .ssh } ?? remotes.first
         sshKeyRequest = SSHKeyRequest(remote: remote, url: remote?.fetchURL)
     }
+
+    func presentAccount(for remote: GitRemote? = nil) {
+        guard let remote = remote ?? firstHTTPRemote else { return }
+        accountRequest = AccountRequest(url: remote.fetchURL)
+    }
+
+    var firstHTTPRemote: GitRemote? { remotes.first { RemoteURL($0.fetchURL)?.transport == .http } }
 
     private func copyToPasteboard(_ text: String) {
         NSPasteboard.general.clearContents()

@@ -8,6 +8,8 @@ struct SettingsView: View {
                 .tabItem { Label("General", systemImage: "gearshape") }
             DiffSettingsView()
                 .tabItem { Label("Diff", systemImage: "plusminus") }
+            AccountsSettingsView()
+                .tabItem { Label("Accounts", systemImage: "person.crop.circle") }
             AISettingsView()
                 .tabItem { Label("AI", systemImage: "sparkles") }
         }

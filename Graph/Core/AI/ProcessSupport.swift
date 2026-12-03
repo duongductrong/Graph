@@ -99,6 +99,7 @@ enum ProcessRunner {
                     directory: URL? = nil,
                     stdin: String? = nil,
                     timeout: TimeInterval?,
+                    isTimeoutPaused: (@Sendable () -> Bool)? = nil,
                     onErrorOutput: (@Sendable (String) -> Void)? = nil) async throws -> ProcessOutput {
         _ = ignoreSIGPIPE
         try Task.checkCancellation()
@@ -125,8 +126,15 @@ enum ProcessRunner {
                     }
                     control.didLaunch()
 
-                    let timer = DispatchWorkItem { control.timeout() }
-                    if let timeout { DispatchQueue.global().asyncAfter(deadline: .now() + timeout, execute: timer) }
+                    let timer = DispatchSource.makeTimerSource(queue: .global())
+                    if let timeout {
+                        timer.schedule(deadline: .now() + timeout)
+                        timer.setEventHandler { [weak timer] in
+                            if isTimeoutPaused?() == true { timer?.schedule(deadline: .now() + timeout) }
+                            else { control.timeout() }
+                        }
+                    }
+                    timer.activate()
 
                     // Drain both pipes concurrently so large output cannot deadlock the child.
                     let outBox = DataBox(), errBox = DataBox()

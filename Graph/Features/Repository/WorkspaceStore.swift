@@ -138,6 +138,15 @@ final class WorkspaceStore {
     var canReopenClosedTab: Bool { !closedTabs.isEmpty }
 
     private var loadingTabIDs: Set<UUID> = []
+    /// Toasts for repositories whose store is still being opened.
+    @ObservationIgnored private var notices: [URL: Toast] = [:]
+
+    /// Shows `toast` in the repository's tab, now or as soon as it has opened.
+    func notify(_ toast: Toast, for url: URL) {
+        let url = url.standardizedFileURL
+        if let store = tabs.first(where: { $0.url?.standardizedFileURL == url })?.store { store.toast = toast }
+        else { notices[url] = toast }
+    }
 
     init(defaults: UserDefaults = .standard,
          storageKey: String = "workspace.openTabs",
@@ -491,6 +500,7 @@ final class WorkspaceStore {
                 guard let tab, tab.url?.standardizedFileURL == url.standardizedFileURL else { return }
                 let store = RepositoryStore(repo: repo)
                 store.workspace = self
+                store.toast = self?.notices.removeValue(forKey: url.standardizedFileURL)
                 tab.content = .repository(url: url, store: store, error: nil)
                 // The visible tab loads now; background tabs load one after another behind it, so a later visit
                 // finds history already in place instead of starting a load.

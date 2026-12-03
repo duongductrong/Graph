@@ -143,6 +143,7 @@ final class RepositoryStore {
     var remoteEditor: RemoteEditorMode? = nil
     var worktreeEditor: WorktreeEditorMode? = nil
     var sshKeyRequest: SSHKeyRequest? = nil
+    var accountRequest: AccountRequest? = nil
     var focusSearchToken = 0
     var focusSidebarFilterToken = 0
     var focusCommitSummaryToken = 0
@@ -417,16 +418,26 @@ final class RepositoryStore {
         case workingTree
     }
 
-    /// Runs a mutating git operation, shows progress + errors, then reloads.
+    /// Runs a mutating git operation, shows progress + errors, then reloads. The user started it, so git and
+    /// ssh may ask them to sign in. False when it failed or they dismissed such a question.
+    @discardableResult
     func perform(_ label: String, success: String? = nil, reload scope: ReloadScope = .full,
                  remote: String? = nil, failurePrefix: String? = nil,
-                 _ op: @escaping @Sendable (GitRepository) async throws -> Void) async {
+                 _ op: @escaping @Sendable (GitRepository) async throws -> Void) async -> Bool {
         busyOperation = label
         defer { busyOperation = nil }
         var failed = false
+        var succeeded = false
+        var unsavedHost: String?
         do {
-            try await op(repo)
+            let repo = repo
+            try await AskpassSession.interactive(scope: .window, label: "\(name) · \(label)",
+                                                 onUnsaved: { unsavedHost = $0 }) { try await op(repo) }
+            succeeded = true
             if let success { toast = Toast(kind: .success, message: success) }
+            if let unsavedHost { toast = .unsavedSignIn(host: unsavedHost) }
+        } catch is CancellationError {
+            // The user dismissed a sign-in: nothing to report.
         } catch {
             failed = true
             show(error, remote: remote, prefix: failurePrefix) { [weak self] in
@@ -441,6 +452,7 @@ final class RepositoryStore {
         if failed, let op = status.operation, !status.conflicted.isEmpty {
             toast = Toast(kind: .info, message: "\(op.title) stopped on conflicts. Resolve them, then continue or abort.")
         }
+        return succeeded
     }
 
     // MARK: - Checkout

@@ -34,6 +34,12 @@ targets:
     sources:
       - Graph
     dependencies:
+      # Answers git's and ssh's questions by asking the running app. Sits beside the app's executable.
+      - target: graph-askpass
+        embed: true
+        codeSign: true
+        copy:
+          destination: executables
       - package: SwiftTreeSitter
       - package: TreeSitterSwift
       - package: TreeSitterPython
@@ -52,6 +58,18 @@ targets:
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
         ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME: AccentColor
         COMBINE_HIDPI_IMAGES: YES
+  graph-askpass:
+    type: tool
+    platform: macOS
+    sources:
+      - AskpassHelper
+      - Graph/Core/Askpass/AskpassWire.swift
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.trongduong.graph.askpass
+        PRODUCT_NAME: graph-askpass
+        ENABLE_HARDENED_RUNTIME: YES
+        SKIP_INSTALL: YES
   GraphTests:
     type: bundle.unit-test
     platform: macOS

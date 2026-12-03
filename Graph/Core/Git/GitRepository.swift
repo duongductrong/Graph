@@ -32,7 +32,8 @@ struct GitRepository: Sendable {
 
     /// Clones `remoteURL` into `destination` and returns the opened repository. Cancelling the calling task
     /// stops the clone and removes what it had written. `sshKey` is saved as the new repository's key.
-    static func clone(remoteURL: String, to destination: URL, sshKey: String? = nil,
+    static func clone(remoteURL: String, to destination: URL, sshKey: String? = nil, username: String? = nil,
+                      account: GitHubCLIPin? = nil, environment: [String: String] = [:],
                       progress: (@Sendable (CloneProgress) -> Void)? = nil) async throws -> GitRepository {
         let trimmedURL = remoteURL.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmedURL.isEmpty else {
@@ -45,9 +46,11 @@ struct GitRepository: Sendable {
         try FileManager.default.createDirectory(at: parent, withIntermediateDirectories: true)
         var args = ["clone", "--progress"]
         if let sshKey { args += ["-c", "core.sshCommand=\(SSHKey.command(for: sshKey))"] }
+        // `clone -c` signs in with the setting and writes it into the new repository.
+        for setting in usernameConfig(username, for: trimmedURL) + pinConfig(account, for: trimmedURL) { args += ["-c", setting] }
         args += ["--", trimmedURL, destination.path]
         do {
-            try await GitRunner(workingDirectory: parent).runCancellable(args, onErrorOutput: { chunk in
+            try await GitRunner(workingDirectory: parent).runCancellable(args, environment: environment, onErrorOutput: { chunk in
                 if let update = CloneProgress.latest(in: chunk) { progress?(update) }
             })
         } catch is CancellationError {

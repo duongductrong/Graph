@@ -99,6 +99,8 @@ struct RepositoryCommands: Commands {
             Menu("Remotes") {
                 Button("Add Remote…") { store?.presentAddRemote() }
                 Button("SSH Key…") { store?.presentSSHKey() }
+                Button("HTTPS Account…") { store?.presentAccount() }
+                    .disabled(store?.firstHTTPRemote == nil)
                 if let remotes = store?.remotes, !remotes.isEmpty {
                     Divider()
                     ForEach(remotes) { remote in

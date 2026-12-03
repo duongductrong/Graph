@@ -3,7 +3,8 @@ import SwiftUI
 /// Sheet for cloning a remote Git repository into a chosen local folder.
 struct CloneRepositorySheet: View {
     let defaultParentDirectory: URL
-    let onComplete: (URL) -> Void
+    /// The cloned folder, and the host whose sign-in no credential helper kept.
+    let onComplete: (URL, String?) -> Void
 
     @Environment(AppState.self) private var appState
     @Environment(\.dismiss) private var dismiss
@@ -17,13 +18,20 @@ struct CloneRepositorySheet: View {
     @State private var progress: CloneProgress?
     @State private var cloneTask: Task<Void, Never>?
     @State private var keyChoice = SSHKeyChoice.automatic
+    @State private var setup: CredentialSetup?
+    @State private var username = ""
+    @State private var github: GitHubCLI.Status?
+    /// The GitHub CLI account to pin; nil leaves it to whichever is active.
+    @State private var login: String?
     @State private var access = AccessState.idle
     @State private var checkAttempt = 0
+    @State private var askedCheck: Task<Void, Never>?
+    @State private var askScope = AskpassScope.sheet(UUID())
     @State private var credentialNote: String?
     @State private var isStoringCredential = false
     @FocusState private var urlFocused: Bool
 
-    init(defaultParentDirectory: URL, onComplete: @escaping (URL) -> Void) {
+    init(defaultParentDirectory: URL, onComplete: @escaping (URL, String?) -> Void) {
         self.defaultParentDirectory = defaultParentDirectory
         self.onComplete = onComplete
         _parentDirectory = State(initialValue: defaultParentDirectory)
@@ -43,10 +51,51 @@ struct CloneRepositorySheet: View {
         return path
     }
 
+    /// The host the user name belongs to; nil unless the URL is HTTP.
+    private var accountHost: String? {
+        CredentialSetup.target(of: trimmedURL).map { "\($0.url.host() ?? ""):\($0.url.port ?? 0)" }
+    }
+    private var cloneUsername: String? {
+        guard setup?.asksForUsername == true else { return nil }
+        let name = username.trimmingCharacters(in: .whitespacesAndNewlines)
+        return name.isEmpty ? nil : name
+    }
+
+    private var cloneAccount: GitHubAccount? {
+        guard let setup, setup.isManagedByGitHubCLI else { return nil }
+        return github?.accounts(for: setup.host).first { $0.login == login }
+    }
+
+    private func loadSetup() async {
+        let loaded = try? await CredentialSetup.forClone(url: trimmedURL)
+        guard !Task.isCancelled else { return }
+        setup = loaded
+        if loaded?.isManagedByGitHubCLI == true, github == nil { await loadAccounts() }
+    }
+
+    private func loadAccounts() async {
+        guard let status = try? await GitHubCLI.status() else { return }
+        github = status
+        // A choice that is gone must not stay selected and be silently ignored.
+        if let setup, let login, !status.accounts(for: setup.host).contains(where: { $0.login == login }) { self.login = nil }
+    }
+
+    /// Checks access with the sign-in the clone would use.
+    private static func check(url: String, sshCommand: String?, username: String?, account: GitHubAccount?) async throws {
+        var config = GitRepository.usernameConfig(username, for: url)
+        if let account {
+            let pin = try await GitHubCLI.pin(host: account.host, login: account.login)
+            config += GitRepository.pinConfig(pin, for: url)
+        }
+        try await GitRepository.checkAccess(url: url, sshCommand: sshCommand, config: config)
+    }
+
     /// Restarts the access check when anything that decides its answer changes.
     private struct CheckID: Hashable {
         let url: String
         let key: String?
+        let username: String?
+        let account: String?
         let attempt: Int
     }
 
@@ -58,7 +107,8 @@ struct CloneRepositorySheet: View {
         access = .checking
         let url = trimmedURL
         let command = sshKey.map(SSHKey.command(for:))
-        if let result = await AccessState.run(url: url, { try await GitRepository.checkAccess(url: url, sshCommand: command) }) {
+        let user = cloneUsername, account = cloneAccount
+        if let result = await AccessState.run(url: url, { try await Self.check(url: url, sshCommand: command, username: user, account: account) }) {
             access = result
         }
     }
@@ -102,8 +152,40 @@ struct CloneRepositorySheet: View {
                 }
             }
 
+            if let setup, setup.asksForUsername {
+                SheetField("User Name", hint: "Optional. Saved in the new repository's settings for this URL, to pick the account on \(setup.host).") {
+                    TextField(setup.username ?? "Not set", text: $username)
+                        .textFieldStyle(.roundedBorder)
+                        .appFont(.control)
+                        .autocorrectionDisabled()
+                        .disabled(isCloning)
+                        .onSubmit { if canClone { performClone() } }
+                }
+            }
+
+            if let setup, setup.isManagedByGitHubCLI {
+                SheetField("GitHub Account",
+                           hint: cloneAccount.map { "Saved in the new repository for this URL: it signs in as \($0.login) whichever account is active." }
+                               ?? "GitHub CLI signs in for \(setup.host) with whichever account is active at the time.") {
+                    GitHubAccountsContent(status: github, host: setup.host) { accounts in
+                        Picker("GitHub Account", selection: $login) {
+                            Text("Active account").tag(String?.none)
+                            Divider()
+                            ForEach(accounts) { account in
+                                Text(account.isActive ? "\(account.login) (active now)" : account.login)
+                                    .tag(String?.some(account.login))
+                            }
+                        }
+                        .labelsHidden()
+                        .fillsWidth()
+                        .appFont(.control)
+                        .disabled(isCloning)
+                    }
+                }
+            }
+
             if remote != nil, !isCloning {
-                AccessStatusView(state: access) { checkAttempt += 1 }
+                AccessStatusView(state: access, onCheckAgain: checkAsking)
             }
 
             SheetField("Destination") {
@@ -144,16 +226,50 @@ struct CloneRepositorySheet: View {
             }
         }
         .onAppear { urlFocused = true }
-        .onDisappear { cloneTask?.cancel() }
-        .task(id: CheckID(url: trimmedURL, key: sshKey, attempt: checkAttempt)) { await checkAccess() }
+        .onDisappear {
+            cloneTask?.cancel()
+            askedCheck?.cancel()
+        }
+        .askpassPrompts(askScope)
+        .task(id: trimmedURL) { await loadSetup() }
+        .task(id: CheckID(url: trimmedURL, key: sshKey, username: cloneUsername,
+                            account: cloneAccount?.id, attempt: checkAttempt)) { await checkAccess() }
+        .onChange(of: accountHost) {
+            // A user name typed for one host must not follow the URL to another.
+            username = ""
+            login = nil
+            setup = nil
+        }
+        .onChange(of: username) { askedCheck?.cancel() }
+        .onChange(of: login) { askedCheck?.cancel() }
         .onChange(of: trimmedURL) {
+            askedCheck?.cancel()
             errorMessage = nil
             credentialNote = nil
         }
     }
 
     private func isShownByAccessCheck(_ message: String) -> Bool {
-        if case .failed(message, _) = access { true } else { false }
+        if case .failed(message, _, _) = access { true } else { false }
+    }
+
+    /// The check the user asks for. Unlike the automatic one, it may ask them to sign in or trust the host.
+    private func checkAsking() {
+        askedCheck?.cancel()
+        let url = trimmedURL
+        let command = sshKey.map(SSHKey.command(for:))
+        let user = cloneUsername, account = cloneAccount
+        let scope = askScope
+        access = .checking
+        askedCheck = Task {
+            // The user may have signed in to another account since the sheet opened.
+            if setup?.isManagedByGitHubCLI == true { await loadAccounts() }
+            if let result = await AccessState.asking(scope: scope, url: url,
+                                                     onUnsaved: { credentialNote = Toast.unsavedSignIn(host: $0).message },
+                                                     { try await Self.check(url: url, sshCommand: command, username: user, account: account) }) {
+                access = result
+            }
+        }
     }
 
     private func store(_ credential: EmbeddedCredential) {
@@ -184,6 +300,9 @@ struct CloneRepositorySheet: View {
         let target = destinationURL
         let urlString = trimmedURL
         let key = sshKey
+        let user = cloneUsername, account = cloneAccount
+        let scope = askScope
+        askedCheck?.cancel()
         let (updates, continuation) = AsyncStream.makeStream(of: CloneProgress.self, bufferingPolicy: .bufferingNewest(1))
         cloneTask = Task {
             let display = Task { for await update in updates { progress = update } }
@@ -193,11 +312,18 @@ struct CloneRepositorySheet: View {
                 isCloning = false
             }
             do {
-                let repo = try await GitRepository.clone(remoteURL: urlString, to: target, sshKey: key) {
-                    continuation.yield($0)
+                var unsavedHost: String?
+                let repo = try await AskpassSession.interactive(scope: scope, label: "Cloning \(target.lastPathComponent)",
+                                                                onUnsaved: { unsavedHost = $0 }) {
+                    var pin: GitHubCLIPin?
+                    if let account { pin = try await GitHubCLI.pin(host: account.host, login: account.login) }
+                    return try await GitRepository.clone(remoteURL: urlString, to: target, sshKey: key, username: user,
+                                                         account: pin) {
+                        continuation.yield($0)
+                    }
                 }
                 dismiss()
-                onComplete(repo.url)
+                onComplete(repo.url, unsavedHost)
             } catch is CancellationError {
                 errorMessage = nil
             } catch {
