@@ -241,22 +241,34 @@ struct PlaceholderToolbar: ToolbarContent {
         }
 
         ToolbarItem(placement: .principal) {
-            Button { workspace.presentOpenRepository() } label: {
-                HStack(spacing: Spacing.s) {
-                    Image(systemName: "folder")
-                        .appFont(.caption)
-                        .foregroundStyle(.secondary)
-                    Text("No Repository")
-                        .appFont(.control, .semibold)
-                }
-                .padding(.horizontal, Spacing.l)
-                .padding(.vertical, Spacing.xs)
-                .frame(minWidth: 190, minHeight: 28)
-                .contentShape(Capsule())
+            let label = HStack(spacing: Spacing.s) {
+                Image(systemName: "folder")
+                    .appFont(.caption)
+                    .foregroundStyle(.secondary)
+                Text("No Repository")
+                    .appFont(.control, .semibold)
             }
-            .buttonStyle(.plain)
-            .pointingHandCursor()
-            .help("Open a repository")
+
+            if #available(macOS 26.0, *) {
+                Button { workspace.presentOpenRepository() } label: {
+                    label
+                        .padding(.horizontal, Spacing.s)
+                        .frame(minWidth: 190)
+                }
+                .pointingHandCursor()
+                .help("Open a repository")
+            } else {
+                Button { workspace.presentOpenRepository() } label: {
+                    label
+                        .padding(.horizontal, Spacing.l)
+                        .padding(.vertical, Spacing.xs)
+                        .frame(minWidth: 190, minHeight: 28)
+                        .contentShape(Capsule())
+                }
+                .buttonStyle(.plain)
+                .pointingHandCursor()
+                .help("Open a repository")
+            }
         }
 
         ToolbarItemGroup(placement: .primaryAction) {

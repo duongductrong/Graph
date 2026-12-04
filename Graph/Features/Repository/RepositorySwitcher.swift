@@ -16,54 +16,12 @@ struct RepositorySwitcherPill: View {
     private var pillMinWidth: CGFloat { store.isCompactWindow ? 150 : 190 }
 
     var body: some View {
-        Button {
+        let button = Button {
             store.showRepoSwitcher = false
             store.showBranchSwitcher.toggle()
         } label: {
-            HStack(spacing: Spacing.s) {
-                if store.busyOperation != nil {
-                    ProgressView().controlSize(.mini)
-                } else {
-                    Image(systemName: "arrow.triangle.branch")
-                        .appFont(.caption)
-                        .foregroundStyle(.secondary)
-                }
-
-                Text(store.busyOperation ?? branchLabel)
-                    .appFont(.control, .semibold)
-                    .foregroundStyle(.primary)
-                    .lineLimit(1)
-                    .truncationMode(.middle)
-
-                if !store.status.isClean {
-                    Circle()
-                        .fill(Palette.warning)
-                        .frame(width: 6, height: 6)
-                }
-
-                if store.status.ahead > 0 {
-                    Text("↑\(store.status.ahead)")
-                        .font(Font.app(.label, .semibold).monospacedDigit())
-                        .foregroundStyle(.secondary)
-                }
-                if store.status.behind > 0 {
-                    Text("↓\(store.status.behind)")
-                        .font(Font.app(.label, .semibold).monospacedDigit())
-                        .foregroundStyle(.secondary)
-                }
-
-                Image(systemName: "chevron.down")
-                    .appFont(.nano, .semibold)
-                    .foregroundStyle(.tertiary)
-            }
-            .padding(.horizontal, Spacing.l)
-            .padding(.vertical, Spacing.xs)
-            .frame(minWidth: pillMinWidth, maxWidth: 300, minHeight: 28)
-            .background { pillBackground }
-            .contentShape(Capsule())
+            pillLabel
         }
-        .buttonStyle(.plain)
-        .onHover { isHovered = $0 }
         .pointingHandCursor()
         .help("Switch branch (⇧⌘O to switch repository)")
         .popover(isPresented: $store.showBranchSwitcher, arrowEdge: .bottom) {
@@ -72,18 +30,69 @@ struct RepositorySwitcherPill: View {
         .popover(isPresented: $store.showRepoSwitcher, arrowEdge: .bottom) {
             RepositorySwitcherPopover(store: store, workspace: workspace)
         }
+
+        if #available(macOS 26.0, *) {
+            button
+        } else {
+            button
+                .buttonStyle(.plain)
+                .onHover { isHovered = $0 }
+        }
     }
 
     @ViewBuilder
-    private var pillBackground: some View {
-        if #available(macOS 26.0, *) {
-            if isHovered || store.showRepoSwitcher || store.showBranchSwitcher {
-                Capsule()
-                    .fill(Color.primary.opacity(0.06))
+    private var pillLabel: some View {
+        let content = HStack(spacing: Spacing.s) {
+            if store.busyOperation != nil {
+                ProgressView().controlSize(.mini)
+            } else {
+                Image(systemName: "arrow.triangle.branch")
+                    .appFont(.caption)
+                    .foregroundStyle(.secondary)
             }
+
+            Text(store.busyOperation ?? branchLabel)
+                .appFont(.control, .semibold)
+                .foregroundStyle(.primary)
+                .lineLimit(1)
+                .truncationMode(.middle)
+
+            if !store.status.isClean {
+                Circle()
+                    .fill(Palette.warning)
+                    .frame(width: 6, height: 6)
+            }
+
+            if store.status.ahead > 0 {
+                Text("↑\(store.status.ahead)")
+                    .font(Font.app(.label, .semibold).monospacedDigit())
+                    .foregroundStyle(.secondary)
+            }
+            if store.status.behind > 0 {
+                Text("↓\(store.status.behind)")
+                    .font(Font.app(.label, .semibold).monospacedDigit())
+                    .foregroundStyle(.secondary)
+            }
+
+            Image(systemName: "chevron.down")
+                .appFont(.nano, .semibold)
+                .foregroundStyle(.tertiary)
+        }
+
+        if #available(macOS 26.0, *) {
+            content
+                .padding(.horizontal, Spacing.s)
+                .frame(minWidth: pillMinWidth, maxWidth: 300)
         } else {
-            Capsule()
-                .fill(.quaternary.opacity(isHovered || store.showRepoSwitcher || store.showBranchSwitcher ? 0.65 : 0.45))
+            content
+                .padding(.horizontal, Spacing.l)
+                .padding(.vertical, Spacing.xs)
+                .frame(minWidth: pillMinWidth, maxWidth: 300, minHeight: 28)
+                .background {
+                    Capsule()
+                        .fill(.quaternary.opacity(isHovered || store.showRepoSwitcher || store.showBranchSwitcher ? 0.65 : 0.45))
+                }
+                .contentShape(Capsule())
         }
     }
 }
