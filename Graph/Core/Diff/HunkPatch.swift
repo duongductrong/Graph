@@ -32,6 +32,37 @@ struct RawHunk: Equatable, Sendable, Identifiable {
         }
         return (nil, nil)
     }
+
+    /// Maps each index in `lines` to its 1-based `(old, new)` line numbers and marker character.
+    func numberedLines() -> [(index: Int, old: Int?, new: Int?, kind: Character)] {
+        var o = oldCount == 0 ? oldStart + 1 : oldStart
+        var n = newCount == 0 ? newStart + 1 : newStart
+        var out: [(index: Int, old: Int?, new: Int?, kind: Character)] = []
+        out.reserveCapacity(lines.count)
+        for (i, l) in lines.enumerated() {
+            switch l.first {
+            case "-":
+                out.append((i, o, nil, "-"))
+                o += 1
+            case "+":
+                out.append((i, nil, n, "+"))
+                n += 1
+            case "\\":
+                out.append((i, nil, nil, "\\"))
+            default:
+                out.append((i, o, n, " "))
+                o += 1
+                n += 1
+            }
+        }
+        return out
+    }
+}
+
+/// Identifies a single changed (`+` or `-`) line inside a `FileDiffPatch`.
+struct HunkLineTarget: Hashable, Sendable {
+    let hunkIndex: Int
+    let lineIndex: Int
 }
 
 /// The header and hunks of the diff of a single file.
@@ -114,6 +145,159 @@ enum HunkPatch {
         text += "@@ -\(os),\(oc) +\(ns),\(nc) @@" + (hunk.section.isEmpty ? "" : " " + hunk.section) + "\n"
         text += body.joined(separator: "\n") + "\n"
         return text
+    }
+
+    /// Builds a minimal patch affecting only `selectedLines` (indices into `hunk.lines`).
+    ///
+    /// - `reverse == false`: forward patch against the `old` side (stage selected lines into the index).
+    ///   Unselected `+` lines are dropped; unselected `-` lines become context (`' '`).
+    /// - `reverse == true`: reverse patch for `git apply -R` against the `new` side (unstage or discard).
+    ///   Unselected `-` lines are dropped; unselected `+` lines become context (`' '`).
+    /// Returns `nil` when `selectedLines` contains no `+` or `-` lines of `hunk`.
+    static func linePatch(header: [String], hunk: RawHunk, selectedLines: IndexSet, reverse: Bool) -> String? {
+        struct TaggedLine {
+            let index: Int
+            let text: String
+            let noNewline: String?
+        }
+
+        // Pair each line with any immediately following `\ No newline at end of file` marker.
+        var tagged: [TaggedLine] = []
+        tagged.reserveCapacity(hunk.lines.count)
+        var idx = 0
+        while idx < hunk.lines.count {
+            let line = hunk.lines[idx]
+            if line.first == "\\" {
+                idx += 1
+                continue
+            }
+            var marker: String? = nil
+            if idx + 1 < hunk.lines.count, hunk.lines[idx + 1].first == "\\" {
+                marker = hunk.lines[idx + 1]
+            }
+            tagged.append(TaggedLine(index: idx, text: line, noNewline: marker))
+            idx += marker != nil ? 2 : 1
+        }
+
+        var body: [String] = []
+        body.reserveCapacity(hunk.lines.count)
+        var oc = 0, nc = 0
+        var selectedChangeCount = 0
+
+        func emitContext(_ text: String, noNewline: String?) {
+            oc += 1; nc += 1
+            body.append(text)
+            if let noNewline { body.append(noNewline) }
+        }
+        func emitDelete(_ text: String, noNewline: String?) {
+            oc += 1; selectedChangeCount += 1
+            body.append(text)
+            if let noNewline { body.append(noNewline) }
+        }
+        func emitAdd(_ text: String, noNewline: String?) {
+            nc += 1; selectedChangeCount += 1
+            body.append(text)
+            if let noNewline { body.append(noNewline) }
+        }
+
+        var pos = 0
+        while pos < tagged.count {
+            let firstChar = tagged[pos].text.first
+            if firstChar != "-" && firstChar != "+" {
+                let item = tagged[pos]
+                let ctx = item.text.first == " " ? item.text : " " + item.text
+                emitContext(ctx, noNewline: item.noNewline)
+                pos += 1
+                continue
+            }
+
+            // Collect a contiguous cluster of `-` lines followed by `+` lines.
+            var dels: [TaggedLine] = []
+            while pos < tagged.count, tagged[pos].text.first == "-" {
+                dels.append(tagged[pos])
+                pos += 1
+            }
+            var adds: [TaggedLine] = []
+            while pos < tagged.count, tagged[pos].text.first == "+" {
+                adds.append(tagged[pos])
+                pos += 1
+            }
+
+            // Emit paired positions together so staging/discarding line k of a modified block
+            // places the replacement at line k rather than shifting past unselected siblings.
+            let count = max(dels.count, adds.count)
+            for k in 0..<count {
+                if k < dels.count {
+                    let d = dels[k]
+                    if selectedLines.contains(d.index) {
+                        emitDelete(d.text, noNewline: d.noNewline)
+                    } else if !reverse {
+                        emitContext(" " + String(d.text.dropFirst()), noNewline: d.noNewline)
+                    }
+                }
+                if k < adds.count {
+                    let a = adds[k]
+                    if selectedLines.contains(a.index) {
+                        emitAdd(a.text, noNewline: a.noNewline)
+                    } else if reverse {
+                        emitContext(" " + String(a.text.dropFirst()), noNewline: a.noNewline)
+                    }
+                }
+            }
+        }
+
+        guard selectedChangeCount > 0 else { return nil }
+
+        let os: Int, ns: Int
+        if reverse {
+            ns = hunk.newStart
+            os = counterpartStart(of: ns, count: nc, otherCount: oc)
+        } else {
+            os = hunk.oldStart
+            ns = counterpartStart(of: os, count: oc, otherCount: nc)
+        }
+
+        let effectiveHeader = adjustedHeaderForPartialPatch(header, oldCount: oc, newCount: nc, reverse: reverse)
+        var text = effectiveHeader.joined(separator: "\n") + "\n"
+        text += "@@ -\(os),\(oc) +\(ns),\(nc) @@" + (hunk.section.isEmpty ? "" : " " + hunk.section) + "\n"
+        text += body.joined(separator: "\n") + "\n"
+        return text
+    }
+
+    /// Keeps `git apply` valid when partially unstaging a newly-added file or partially staging a deleted file.
+    private static func adjustedHeaderForPartialPatch(_ header: [String], oldCount: Int, newCount: Int, reverse: Bool) -> [String] {
+        var out = header
+        if reverse && oldCount > 0,
+           let plusLine = out.first(where: { $0.hasPrefix("+++ b/") }),
+           out.contains("--- /dev/null") {
+            let path = String(plusLine.dropFirst("+++ b/".count))
+            out.removeAll { $0.hasPrefix("new file mode ") }
+            out = out.map { $0 == "--- /dev/null" ? "--- a/\(path)" : $0 }
+        }
+        if !reverse && newCount > 0,
+           let minusLine = out.first(where: { $0.hasPrefix("--- a/") }),
+           out.contains("+++ /dev/null") {
+            let path = String(minusLine.dropFirst("--- a/".count))
+            out.removeAll { $0.hasPrefix("deleted file mode ") }
+            out = out.map { $0 == "+++ /dev/null" ? "+++ b/\(path)" : $0 }
+        }
+        return out
+    }
+
+    /// Indexes 1-based old/new line numbers of every changed (`-`/`+`) line across `hunks`.
+    static func lineLookup(hunks: [RawHunk]) -> (byOldLine: [Int: HunkLineTarget], byNewLine: [Int: HunkLineTarget]) {
+        var byOld: [Int: HunkLineTarget] = [:]
+        var byNew: [Int: HunkLineTarget] = [:]
+        for hunk in hunks {
+            for entry in hunk.numberedLines() {
+                if entry.kind == "-", let o = entry.old {
+                    byOld[o] = HunkLineTarget(hunkIndex: hunk.index, lineIndex: entry.index)
+                } else if entry.kind == "+", let n = entry.new {
+                    byNew[n] = HunkLineTarget(hunkIndex: hunk.index, lineIndex: entry.index)
+                }
+            }
+        }
+        return (byOld, byNew)
     }
 
     /// Start line of the other side of a lone hunk. Empty ranges are addressed as "after line N".

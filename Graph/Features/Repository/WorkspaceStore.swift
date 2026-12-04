@@ -128,7 +128,13 @@ final class WorkspaceStore {
 
     private(set) var tabs: [RepositoryTab] = []
     private(set) var closedTabs: [ClosedTab] = []
-    var activeTabID: UUID?
+    var activeTabID: UUID? {
+        didSet {
+            if oldValue != activeTabID {
+                syncWatchers()
+            }
+        }
+    }
     var columnVisibility: NavigationSplitViewVisibility = .all
     var showRepoSwitcherPopover = false
     var activeSheet: RepoActionSheet? = nil
@@ -303,6 +309,7 @@ final class WorkspaceStore {
         guard let idx = tabs.firstIndex(where: { $0.id == id }) else { return !tabs.isEmpty }
         let wasActive = activeTabID == id
         let removed = tabs.remove(at: idx)
+        removed.store?.stopWatching()
         recordClosedTab(removed, at: idx)
         loadingTabIDs.remove(id)
 
@@ -325,6 +332,7 @@ final class WorkspaceStore {
     func closeOtherTabs(keeping id: UUID) {
         guard let kept = tabs.first(where: { $0.id == id }) else { return }
         for (idx, tab) in tabs.enumerated().reversed() where tab.id != id {
+            tab.store?.stopWatching()
             recordClosedTab(tab, at: idx)
         }
         tabs = [kept]
@@ -337,6 +345,7 @@ final class WorkspaceStore {
     func closeTabsToTheRight(of id: UUID) {
         guard let idx = tabs.firstIndex(where: { $0.id == id }) else { return }
         for i in stride(from: tabs.count - 1, through: idx + 1, by: -1) {
+            tabs[i].store?.stopWatching()
             recordClosedTab(tabs[i], at: i)
         }
         let removedIDs = Set(tabs.dropFirst(idx + 1).map(\.id))
@@ -449,6 +458,25 @@ final class WorkspaceStore {
         }
     }
 
+    /// Keeps an active FSEvents watcher on the visible repository tab only, stopping background ones.
+    func syncWatchers() {
+        let activeID = activeTab?.id
+        for tab in tabs {
+            guard let store = tab.store else { continue }
+            if tab.id == activeID {
+                store.startWatching()
+            } else {
+                store.stopWatching()
+            }
+        }
+    }
+
+    func stopAllWatchers() {
+        for tab in tabs {
+            tab.store?.stopWatching()
+        }
+    }
+
     /// Marks background tabs as possibly out of date, for when the window regains focus.
     func markBackgroundTabsStale() {
         for tab in tabs where tab.id != activeTab?.id {
@@ -502,6 +530,7 @@ final class WorkspaceStore {
                 store.workspace = self
                 store.toast = self?.notices.removeValue(forKey: url.standardizedFileURL)
                 tab.content = .repository(url: url, store: store, error: nil)
+                self?.syncWatchers()
                 // The visible tab loads now; background tabs load one after another behind it, so a later visit
                 // finds history already in place instead of starting a load.
                 if self?.activeTab?.id == tab.id {

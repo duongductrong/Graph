@@ -6,6 +6,7 @@ struct ChangeListActions {
     var stage: ([FileChange]) -> Void
     var unstage: ([FileChange]) -> Void
     var discard: ([FileChange]) -> Void
+    var stash: ([FileChange]) -> Void
     var activate: (FileChange) -> Void
     var stageAll: () -> Void
     var unstageAll: () -> Void
@@ -298,6 +299,7 @@ struct ChangeListView: NSViewRepresentable {
             if !unstaged.isEmpty { add("Stage") { actions.stage(unstaged) } }
             if !staged.isEmpty { add("Unstage") { actions.unstage(staged) } }
             if !unstaged.isEmpty { add("Discard…") { actions.discard(unstaged) } }
+            add(items.count == 1 ? "Stash File…" : "Stash Selected Files…") { actions.stash(items) }
             menu.addItem(.separator())
             guard let first = items.first else { return }
             add("Reveal in Finder") { actions.reveal(items) }

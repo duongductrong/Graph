@@ -80,6 +80,7 @@ struct CommitGraphTableSnapshot {
     let uncommitted: UncommittedRowInfo?
     let columns: ColumnLayout
     let selectedCommitID: String?
+    let secondarySelectedCommitID: String?
     let expandedCommitID: String?
     let filesViewMode: CommitFilesViewMode
     let headSHA: String?
@@ -93,6 +94,7 @@ struct CommitGraphTableSnapshot {
         uncommitted: UncommittedRowInfo?,
         columns: ColumnLayout,
         selectedCommitID: String?,
+        secondarySelectedCommitID: String? = nil,
         expandedCommitID: String? = nil,
         filesViewMode: CommitFilesViewMode = .tree,
         headSHA: String?,
@@ -105,6 +107,7 @@ struct CommitGraphTableSnapshot {
         self.uncommitted = uncommitted
         self.columns = columns
         self.selectedCommitID = selectedCommitID
+        self.secondarySelectedCommitID = secondarySelectedCommitID
         self.expandedCommitID = expandedCommitID
         self.filesViewMode = filesViewMode
         self.headSHA = headSHA
@@ -148,6 +151,7 @@ struct CommitGraphTableSnapshot {
 struct CommitGraphTableActions {
     let onSelectUncommitted: () -> Void
     let onClickCommit: (String) -> Void
+    let onCommandClickCommit: (String) -> Void
     let onMoveSelection: (String) -> Void
     let onToggleInspectorOrSelectFirst: () -> Void
     let onEscape: () -> Bool
@@ -160,6 +164,13 @@ struct CommitGraphTableActions {
     let onReset: (Commit, String) -> Void
     let onHardReset: (Commit) -> Void
     let onUndoLastCommit: () -> Void
+    let onInteractiveRebase: (Commit) -> Void
+    let onRewordCommit: (Commit) -> Void
+    let onSquashCommit: (Commit) -> Void
+    let onDropCommit: (Commit) -> Void
+    let onCompareTwoCommits: (String, String) -> Void
+    let onCompareWithHead: (Commit) -> Void
+    let onCompareWithWorkingTree: (Commit) -> Void
     let onCopy: (String) -> Void
     let onCloseInlineDetail: () -> Void
     let onSelectParent: (String) -> Void
@@ -172,6 +183,7 @@ struct CommitGraphTableActions {
     init(
         onSelectUncommitted: @escaping () -> Void,
         onClickCommit: @escaping (String) -> Void,
+        onCommandClickCommit: @escaping (String) -> Void = { _ in },
         onMoveSelection: @escaping (String) -> Void,
         onToggleInspectorOrSelectFirst: @escaping () -> Void,
         onEscape: @escaping () -> Bool,
@@ -184,6 +196,13 @@ struct CommitGraphTableActions {
         onReset: @escaping (Commit, String) -> Void,
         onHardReset: @escaping (Commit) -> Void,
         onUndoLastCommit: @escaping () -> Void,
+        onInteractiveRebase: @escaping (Commit) -> Void = { _ in },
+        onRewordCommit: @escaping (Commit) -> Void = { _ in },
+        onSquashCommit: @escaping (Commit) -> Void = { _ in },
+        onDropCommit: @escaping (Commit) -> Void = { _ in },
+        onCompareTwoCommits: @escaping (String, String) -> Void = { _, _ in },
+        onCompareWithHead: @escaping (Commit) -> Void = { _ in },
+        onCompareWithWorkingTree: @escaping (Commit) -> Void = { _ in },
         onCopy: @escaping (String) -> Void,
         onCloseInlineDetail: @escaping () -> Void = {},
         onSelectParent: @escaping (String) -> Void = { _ in },
@@ -195,6 +214,7 @@ struct CommitGraphTableActions {
     ) {
         self.onSelectUncommitted = onSelectUncommitted
         self.onClickCommit = onClickCommit
+        self.onCommandClickCommit = onCommandClickCommit
         self.onMoveSelection = onMoveSelection
         self.onToggleInspectorOrSelectFirst = onToggleInspectorOrSelectFirst
         self.onEscape = onEscape
@@ -207,6 +227,13 @@ struct CommitGraphTableActions {
         self.onReset = onReset
         self.onHardReset = onHardReset
         self.onUndoLastCommit = onUndoLastCommit
+        self.onInteractiveRebase = onInteractiveRebase
+        self.onRewordCommit = onRewordCommit
+        self.onSquashCommit = onSquashCommit
+        self.onDropCommit = onDropCommit
+        self.onCompareTwoCommits = onCompareTwoCommits
+        self.onCompareWithHead = onCompareWithHead
+        self.onCompareWithWorkingTree = onCompareWithWorkingTree
         self.onCopy = onCopy
         self.onCloseInlineDetail = onCloseInlineDetail
         self.onSelectParent = onSelectParent
@@ -270,7 +297,10 @@ struct CommitGraphTableView: NSViewRepresentable {
             coordinator?.snapshot.isExpandedRow(row) ?? false
         }
         tableView.onRowClick = { [weak coordinator] row, point, width, clickCount in
-            coordinator?.handleRowClick(row, at: point, rowWidth: width, clickCount: clickCount)
+            coordinator?.handleRowClick(row, at: point, rowWidth: width, clickCount: clickCount, isCommand: false)
+        }
+        tableView.onCommandRowClick = { [weak coordinator] row, point, width, clickCount in
+            coordinator?.handleRowClick(row, at: point, rowWidth: width, clickCount: clickCount, isCommand: true)
         }
         tableView.onArrowMove = { [weak coordinator] delta in coordinator?.handleArrowMove(delta) }
         tableView.onReturnOrSpace = { [weak coordinator] in coordinator?.actions.onToggleInspectorOrSelectFirst() }
@@ -404,12 +434,15 @@ struct CommitGraphTableView: NSViewRepresentable {
                     configureInlineCell(inlineCell)
                 }
 
-                if old.selectedCommitID != newSnapshot.selectedCommitID {
-                    if let oldID = old.selectedCommitID, let oldRow = newSnapshot.tableRow(forCommitID: oldID) {
-                        cellView(at: oldRow)?.setRowSelected(false)
+                if old.selectedCommitID != newSnapshot.selectedCommitID
+                    || old.secondarySelectedCommitID != newSnapshot.secondarySelectedCommitID {
+                    let oldSelected = Set([old.selectedCommitID, old.secondarySelectedCommitID].compactMap { $0 })
+                    let newSelected = Set([newSnapshot.selectedCommitID, newSnapshot.secondarySelectedCommitID].compactMap { $0 })
+                    for id in oldSelected.subtracting(newSelected) {
+                        if let r = newSnapshot.tableRow(forCommitID: id) { cellView(at: r)?.setRowSelected(false) }
                     }
-                    if let newID = newSnapshot.selectedCommitID, let newRow = newSnapshot.tableRow(forCommitID: newID) {
-                        cellView(at: newRow)?.setRowSelected(true)
+                    for id in newSelected.subtracting(oldSelected) {
+                        if let r = newSnapshot.tableRow(forCommitID: id) { cellView(at: r)?.setRowSelected(true) }
                     }
                 }
 
@@ -519,6 +552,7 @@ struct CommitGraphTableView: NSViewRepresentable {
                 cell.configureUncommitted(info, columns: snapshot.columns, isHovered: highlighted)
             } else if let commitRow = snapshot.commit(atTableRow: row) {
                 let isSelected = snapshot.selectedCommitID == commitRow.id
+                    || snapshot.secondarySelectedCommitID == commitRow.id
                 cell.configureCommit(commitRow, columns: snapshot.columns, isSelected: isSelected, isHovered: highlighted)
             }
         }
@@ -595,7 +629,7 @@ struct CommitGraphTableView: NSViewRepresentable {
 
         /// Ref badges are their own target: a single click on one does nothing (so the inspector stays as it is) and a
         /// double click checks the ref out. A click anywhere else on the row selects the commit.
-        func handleRowClick(_ row: Int, at pointInRow: CGPoint, rowWidth: CGFloat, clickCount: Int) {
+        func handleRowClick(_ row: Int, at pointInRow: CGPoint, rowWidth: CGFloat, clickCount: Int, isCommand: Bool = false) {
             if snapshot.hasUncommitted && row == 0 {
                 actions.onSelectUncommitted()
                 return
@@ -609,7 +643,11 @@ struct CommitGraphTableView: NSViewRepresentable {
             case .overflow:
                 break
             case nil:
-                actions.onClickCommit(commitRow.id)
+                if isCommand {
+                    actions.onCommandClickCommit(commitRow.id)
+                } else {
+                    actions.onClickCommit(commitRow.id)
+                }
             }
         }
 
@@ -768,6 +806,25 @@ struct CommitGraphTableView: NSViewRepresentable {
             let menu = NSMenu()
             menu.delegate = self
 
+            if let first = snapshot.selectedCommitID,
+               let second = snapshot.secondarySelectedCommitID,
+               (sha == first || sha == second), first != second {
+                menu.addItem(item("Compare Selected Commits", symbol: "arrow.left.arrow.right") { [weak self] in
+                    self?.actions.onCompareTwoCommits(first, second)
+                })
+                menu.addItem(.separator())
+            } else {
+                if let head = snapshot.headSHA, sha != head {
+                    menu.addItem(item("Compare with HEAD", symbol: "arrow.left.arrow.right") { [weak self] in
+                        self?.actions.onCompareWithHead(commit)
+                    })
+                }
+                menu.addItem(item("Compare with Working Copy", symbol: "doc.text.magnifyingglass") { [weak self] in
+                    self?.actions.onCompareWithWorkingTree(commit)
+                })
+                menu.addItem(.separator())
+            }
+
             menu.addItem(item("Checkout (Detached)…", symbol: "arrow.uturn.right") { [weak self] in
                 self?.actions.onCheckoutDetached(commit)
             })
@@ -807,6 +864,27 @@ struct CommitGraphTableView: NSViewRepresentable {
                 })
             }
 
+            let rebaseMenu = NSMenu()
+            rebaseMenu.addItem(item("Interactive Rebase from Here…", symbol: "arrow.up.arrow.down") { [weak self] in
+                self?.actions.onInteractiveRebase(commit)
+            })
+            rebaseMenu.addItem(.separator())
+            rebaseMenu.addItem(item("Reword Commit…", symbol: "pencil") { [weak self] in
+                self?.actions.onRewordCommit(commit)
+            })
+            if !commit.parents.isEmpty {
+                rebaseMenu.addItem(item("Squash into Parent…", symbol: "arrow.turn.left.up") { [weak self] in
+                    self?.actions.onSquashCommit(commit)
+                })
+            }
+            rebaseMenu.addItem(item("Drop Commit…", symbol: "trash") { [weak self] in
+                self?.actions.onDropCommit(commit)
+            })
+            let rebaseParent = NSMenuItem(title: "Rewrite History", action: nil, keyEquivalent: "")
+            rebaseParent.image = NSImage(systemSymbolName: "wand.and.stars", accessibilityDescription: nil)
+            rebaseParent.submenu = rebaseMenu
+            menu.addItem(rebaseParent)
+
             menu.addItem(.separator())
             menu.addItem(item("Copy SHA", symbol: "doc.on.doc") { [weak self] in
                 self?.actions.onCopy(sha)
@@ -836,6 +914,7 @@ struct CommitGraphTableView: NSViewRepresentable {
 final class GraphTableView: NSTableView, NSViewToolTipOwner {
     /// Row, point in row coordinates, row width, click count.
     var onRowClick: ((Int, CGPoint, CGFloat, Int) -> Void)?
+    var onCommandRowClick: ((Int, CGPoint, CGFloat, Int) -> Void)?
     /// Returns true for the commit row currently expanded inline (header behaves like a row, body hosts AppKit controls).
     var onIsExpandedRow: ((Int) -> Bool)?
     var onArrowMove: ((Int) -> Void)?
@@ -929,7 +1008,11 @@ final class GraphTableView: NSTableView, NSViewToolTipOwner {
                 return
             }
             window?.makeFirstResponder(self)
-            onRowClick?(r, rowPt, bounds.width, event.clickCount)
+            if event.modifierFlags.contains(.command) {
+                onCommandRowClick?(r, rowPt, bounds.width, event.clickCount)
+            } else {
+                onRowClick?(r, rowPt, bounds.width, event.clickCount)
+            }
         } else {
             window?.makeFirstResponder(self)
         }

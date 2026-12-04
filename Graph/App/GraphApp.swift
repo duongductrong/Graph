@@ -37,6 +37,14 @@ struct GraphApp: App {
         .defaultSize(width: 1400, height: 860)
         .windowToolbarStyle(.unified(showsTitle: true))
 
+        WindowGroup("Compare", id: "compare", for: CompareRequest.self) { $request in
+            if let request {
+                CompareWindow(request: request)
+            }
+        }
+        .defaultSize(width: 1440, height: 880)
+        .windowToolbarStyle(.unified(showsTitle: true))
+
         #if DEBUG
         Window("Design System", id: DesignSystemWindow.id) { DesignSystemView() }
             .defaultSize(width: 900, height: 700)

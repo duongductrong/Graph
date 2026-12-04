@@ -131,6 +131,8 @@ final class RepositoryStore {
 
     var sidebarSelection: SidebarItem? = .history
     var selectedCommitID: String?
+    /// Optional second commit chosen via ⌘-click in the graph for comparing two commits.
+    var secondarySelectedCommitID: String?
     var showCommitInspector = false
     /// Lane colour of the selected commit, published by the history view for the inspector.
     var selectedCommitAccent: Color = Palette.accent
@@ -142,9 +144,12 @@ final class RepositoryStore {
     var activeRepoSheet: RepoActionSheet? = nil
     var remoteEditor: RemoteEditorMode? = nil
     var worktreeEditor: WorktreeEditorMode? = nil
+    var stashSheetRequest: StashSheetRequest? = nil
+    var interactiveRebaseRequest: InteractiveRebaseRequest? = nil
     var sshKeyRequest: SSHKeyRequest? = nil
     var accountRequest: AccountRequest? = nil
     var focusSearchToken = 0
+    var focusDiffFindToken = 0
     var focusSidebarFilterToken = 0
     var focusCommitSummaryToken = 0
     var toggleAmendToken = 0
@@ -191,6 +196,8 @@ final class RepositoryStore {
 
     /// Diff window request (opened from history / changes).
     var diffRequest: DiffSource?
+    /// Multi-file comparison window request (opened from history / sidebar).
+    var compareRequest: CompareRequest?
 
     /// Checkout that failed because of local changes; drives the "Stash & Checkout" dialog.
     var pendingStashCheckout: CheckoutTarget?
@@ -198,6 +205,17 @@ final class RepositoryStore {
     var confirmForcePush = false
     /// Set when "Undo Last Commit" hits a commit that is already on a remote; drives the warning dialog.
     var confirmUndoPublishedCommit = false
+    /// Bumped whenever external file-system edits or status refreshes may have changed working-tree content,
+    /// even when a file's line counts stayed identical.
+    private(set) var workingTreeVersion = 0
+    @ObservationIgnored private var watcher: RepositoryWatcher?
+    @ObservationIgnored private var watcherSetupTask: Task<Void, Never>?
+    @ObservationIgnored private var isWatchingRequested = false
+    @ObservationIgnored private var pendingWatchScope: RepositoryWatcher.ChangeScope?
+    @ObservationIgnored private var watcherSuppressionCount = 0
+    @ObservationIgnored private var watcherSuppressedUntil: ContinuousClock.Instant?
+    @ObservationIgnored private var isRefreshingStatus = false
+
     /// Message of the commit that was just undone; the commit composer consumes it.
     var restoredCommitMessage: String?
 
@@ -284,6 +302,10 @@ final class RepositoryStore {
         focusSearchToken += 1
     }
 
+    func focusDiffFind() {
+        focusDiffFindToken += 1
+    }
+
     func focusCommitSummary() {
         sidebarSelection = .changes
         focusCommitSummaryToken += 1
@@ -304,9 +326,71 @@ final class RepositoryStore {
         info("Copied \(sha.prefix(7))")
     }
 
+    func presentStashSheet(paths: [String] = []) {
+        guard !status.isClean else { return }
+        stashSheetRequest = StashSheetRequest(paths: paths)
+    }
+
+    func openCompare(baseRef: String, baseLabel: String, targetRef: String, targetLabel: String, mode: CompareMode = .twoDot) {
+        compareRequest = CompareRequest(
+            repoPath: repo.url.path,
+            baseRef: baseRef,
+            baseLabel: baseLabel,
+            targetRef: targetRef,
+            targetLabel: targetLabel,
+            mode: mode
+        )
+    }
+
+    func presentInteractiveRebase(_ preset: InteractiveRebaseRequest.Preset) {
+        guard status.branch != nil else {
+            info("Check out a branch before starting an interactive rebase.")
+            return
+        }
+        guard status.operation == nil else {
+            info("Finish or abort the current \(status.operation?.command ?? "operation") before rebasing.")
+            return
+        }
+        interactiveRebaseRequest = InteractiveRebaseRequest(preset: preset)
+    }
+
+    func runInteractiveRebase(_ plan: InteractiveRebasePlan) async throws {
+        busyOperation = "Rebasing…"
+        beginWatcherSuppression()
+        defer {
+            if busyOperation == "Rebasing…" { busyOperation = nil }
+            endWatcherSuppression()
+            drainPendingWatchScope()
+        }
+        do {
+            try await repo.runInteractiveRebase(plan)
+            await reload()
+            toast = Toast(kind: .success, message: "Interactive rebase complete (\(plan.summaryText))")
+        } catch {
+            await reload()
+            if status.operation == .rebase && !status.conflicted.isEmpty {
+                toast = Toast(kind: .info, message: "Rebase stopped on conflicts. Resolve them, then continue or abort.")
+            }
+            throw error
+        }
+    }
+
     func stashChanges() async {
         guard !status.isClean else { return }
         await perform("Stashing…", success: "Changes stashed", toolbarAction: .stash) { try await $0.stashPush() }
+    }
+
+    /// Runs a customized stash from `StashSheet`, throwing git errors back to the sheet while suppressing watcher noise.
+    func stashChanges(_ options: GitRepository.StashOptions) async throws {
+        beginToolbarAction(.stash)
+        beginWatcherSuppression()
+        defer {
+            endToolbarAction(.stash)
+            endWatcherSuppression()
+            drainPendingWatchScope()
+        }
+        try await repo.stashPush(options)
+        await reload()
     }
 
     func popLatestStash() async {
@@ -347,9 +431,88 @@ final class RepositoryStore {
         await reload()
     }
 
+    func startWatching() {
+        guard !isWatchingRequested else { return }
+        isWatchingRequested = true
+        watcherSetupTask?.cancel()
+        let repo = self.repo
+        watcherSetupTask = Task { [weak self] in
+            let dirs = try? await repo.gitDirectories()
+            guard let self, !Task.isCancelled, self.isWatchingRequested else { return }
+            let workingTree = URL(fileURLWithPath: GitRepository.canonicalPath(repo.url.path))
+            let gitDir = dirs?.gitDir ?? workingTree.appendingPathComponent(".git")
+            let commonDir = dirs?.commonDir ?? gitDir
+            let watcher = RepositoryWatcher(workingTree: workingTree, gitDir: gitDir, commonDir: commonDir) { [weak self] scope in
+                Task { @MainActor [weak self] in
+                    self?.handleWatcherEvent(scope)
+                }
+            }
+            self.watcher = watcher
+            watcher.start()
+        }
+    }
+
+    func stopWatching() {
+        isWatchingRequested = false
+        watcherSetupTask?.cancel()
+        watcherSetupTask = nil
+        watcher?.stop()
+        watcher = nil
+        pendingWatchScope = nil
+    }
+
+    private func beginWatcherSuppression() {
+        watcherSuppressionCount += 1
+    }
+
+    private func endWatcherSuppression(cooldown: Duration = .milliseconds(450)) {
+        watcherSuppressionCount = max(0, watcherSuppressionCount - 1)
+        if watcherSuppressionCount == 0 {
+            watcherSuppressedUntil = ContinuousClock.now.advanced(by: cooldown)
+        }
+    }
+
+    private var isWatcherSuppressed: Bool {
+        if watcherSuppressionCount > 0 { return true }
+        if let until = watcherSuppressedUntil, ContinuousClock.now < until { return true }
+        return false
+    }
+
+    private func handleWatcherEvent(_ scope: RepositoryWatcher.ChangeScope) {
+        guard isWatchingRequested, !isWatcherSuppressed else { return }
+        if isBusy || isLoading || isRefreshingStatus {
+            pendingWatchScope = pendingWatchScope.map { $0.merged(with: scope) } ?? scope
+            return
+        }
+        Task { await applyWatchScope(scope) }
+    }
+
+    private func applyWatchScope(_ scope: RepositoryWatcher.ChangeScope) async {
+        switch scope {
+        case .full:
+            await reload()
+            workingTreeVersion &+= 1
+        case .workingTree:
+            await refreshStatus()
+            workingTreeVersion &+= 1
+        }
+        drainPendingWatchScope()
+    }
+
+    private func drainPendingWatchScope() {
+        guard isWatchingRequested, !isBusy, !isLoading, !isRefreshingStatus,
+              let next = pendingWatchScope else { return }
+        pendingWatchScope = nil
+        guard !isWatcherSuppressed else { return }
+        Task { await applyWatchScope(next) }
+    }
+
     func reload() async {
         isLoading = true
-        defer { isLoading = false }
+        defer {
+            isLoading = false
+            drainPendingWatchScope()
+        }
         do {
             async let r = repo.refs()
             async let rem = repo.remoteInfos()
@@ -433,6 +596,11 @@ final class RepositoryStore {
     }
 
     func refreshStatus() async {
+        isRefreshingStatus = true
+        defer {
+            isRefreshingStatus = false
+            drainPendingWatchScope()
+        }
         do {
             let s = try await repo.status()
             if s != status { status = s }
@@ -462,12 +630,15 @@ final class RepositoryStore {
         } else {
             busyOperation = label
         }
+        beginWatcherSuppression()
         defer {
             if let toolbarAction {
                 endToolbarAction(toolbarAction)
             } else if busyOperation == label {
                 busyOperation = nil
             }
+            endWatcherSuppression()
+            drainPendingWatchScope()
         }
         var failed = false
         var succeeded = false

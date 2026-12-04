@@ -158,6 +158,10 @@ struct CommitGraphView: View {
 
         VStack(spacing: 0) {
             headerBar(displayedCount: projection.commits.count, totalCount: rows.count, isSearching: projection.isSearching)
+            if let first = store.selectedCommitID, let second = store.secondarySelectedCommitID, first != second {
+                Divider()
+                compareSelectionBar(first: first, second: second)
+            }
             Divider()
             VStack(spacing: 0) {
                 columnHeader(cols)
@@ -428,7 +432,9 @@ struct CommitGraphView: View {
         CommitGraphTableActions(
             onSelectUncommitted: { store.sidebarSelection = .changes },
             onClickCommit: { select($0) },
+            onCommandClickCommit: { commandSelect($0) },
             onMoveSelection: { id in
+                store.secondarySelectedCommitID = nil
                 internalSelection = id
                 store.selectedCommitID = id
             },
@@ -440,6 +446,10 @@ struct CommitGraphView: View {
                 }
             },
             onEscape: {
+                if store.secondarySelectedCommitID != nil {
+                    store.secondarySelectedCommitID = nil
+                    return true
+                }
                 if store.showCommitInspector {
                     store.showCommitInspector = false
                     return true
@@ -473,6 +483,27 @@ struct CommitGraphView: View {
             },
             onUndoLastCommit: {
                 Task { await store.undoLastCommit() }
+            },
+            onInteractiveRebase: { commit in
+                startInteractiveRebase(for: commit, mode: .interactive)
+            },
+            onRewordCommit: { commit in
+                startInteractiveRebase(for: commit, mode: .reword)
+            },
+            onSquashCommit: { commit in
+                startInteractiveRebase(for: commit, mode: .squash)
+            },
+            onDropCommit: { commit in
+                startInteractiveRebase(for: commit, mode: .drop)
+            },
+            onCompareTwoCommits: { a, b in compareCommits(a, b) },
+            onCompareWithHead: { commit in
+                guard let head = store.headSHA else { return }
+                let headLabel = store.status.branch ?? String(head.prefix(8))
+                store.openCompare(baseRef: commit.id, baseLabel: commit.shortID, targetRef: head, targetLabel: headLabel)
+            },
+            onCompareWithWorkingTree: { commit in
+                store.openCompare(baseRef: commit.id, baseLabel: commit.shortID, targetRef: "", targetLabel: "Working Copy")
             },
             onCopy: { copy($0) },
             onCloseInlineDetail: {
@@ -525,6 +556,7 @@ struct CommitGraphView: View {
     // MARK: Selection / navigation
 
     private func select(_ id: String) {
+        store.secondarySelectedCommitID = nil
         if inspectorStyle == .inline && store.selectedCommitID == id && store.showCommitInspector {
             store.showCommitInspector = false
             return
@@ -532,6 +564,97 @@ struct CommitGraphView: View {
         internalSelection = id
         store.selectedCommitID = id
         store.showCommitInspector = true
+    }
+
+    private func commandSelect(_ id: String) {
+        if store.selectedCommitID == nil {
+            select(id)
+            return
+        }
+        if store.selectedCommitID == id {
+            if let second = store.secondarySelectedCommitID {
+                store.selectedCommitID = second
+                store.secondarySelectedCommitID = nil
+            } else {
+                store.selectedCommitID = nil
+            }
+            return
+        }
+        if store.secondarySelectedCommitID == id {
+            store.secondarySelectedCommitID = nil
+        } else {
+            store.secondarySelectedCommitID = id
+        }
+    }
+
+    private enum RebaseShortcutMode { case interactive, reword, squash, drop }
+
+    private func startInteractiveRebase(for commit: Commit, mode: RebaseShortcutMode) {
+        guard let head = store.headSHA else { return }
+        Task {
+            let isAnc = (try? await store.repo.isAncestor(commit.id, of: head)) ?? false
+            guard isAnc else {
+                store.info("Select a commit on the current branch’s history to rebase.")
+                return
+            }
+            switch mode {
+            case .interactive:
+                // When user picks HEAD itself, start from its parent so HEAD is included in the list.
+                let base = commit.id == head ? commit.parents.first : commit.id
+                store.presentInteractiveRebase(.interactive(baseSHA: base))
+            case .reword:
+                store.presentInteractiveRebase(.reword(commitSHA: commit.id, baseSHA: commit.parents.first))
+            case .squash:
+                guard let parent = commit.parents.first else {
+                    store.info("The root commit has no parent to squash into.")
+                    return
+                }
+                let grandParent = try? await store.repo.commit(parent)?.parents.first
+                store.presentInteractiveRebase(.squash(commitSHA: commit.id, baseSHA: grandParent))
+            case .drop:
+                store.presentInteractiveRebase(.drop(commitSHA: commit.id, baseSHA: commit.parents.first))
+            }
+        }
+    }
+
+    private func compareCommits(_ first: String, _ second: String) {
+        // Order older commit as A (base) and newer commit as B (target) using history row order (newest is index 0).
+        let idxA = indexByID[first] ?? 0
+        let idxB = indexByID[second] ?? 0
+        let (base, target) = idxA > idxB ? (first, second) : (second, first)
+        store.openCompare(
+            baseRef: base,
+            baseLabel: String(base.prefix(8)),
+            targetRef: target,
+            targetLabel: String(target.prefix(8))
+        )
+    }
+
+    private func compareSelectionBar(first: String, second: String) -> some View {
+        let idxA = indexByID[first] ?? 0
+        let idxB = indexByID[second] ?? 0
+        let (base, target) = idxA > idxB ? (first, second) : (second, first)
+        return HStack(spacing: Spacing.m) {
+            Image(systemName: "arrow.left.arrow.right")
+                .appFont(.caption, .semibold)
+                .foregroundStyle(Palette.accent)
+            Text("2 commits selected:")
+                .appFont(.control, .medium)
+            Text("\(String(base.prefix(8))) → \(String(target.prefix(8)))")
+                .appFont(.control, .semibold, design: .monospaced)
+            Spacer()
+            Button("Clear") { store.secondarySelectedCommitID = nil }
+                .glassButtonStyle()
+                .controlSize(.small)
+                .pointingHandCursor()
+            Button("Compare Files") { compareCommits(first, second) }
+                .glassButtonStyle(prominent: true)
+                .controlSize(.small)
+                .pointingHandCursor()
+        }
+        .padding(.horizontal, Spacing.xl)
+        .padding(.vertical, Spacing.s)
+        .background(Palette.accent.opacity(0.08))
     }
 
     /// The inspector lives in `RepositoryContentView` (so it spans the full height up to the toolbar, beside the tab
@@ -641,6 +764,7 @@ private struct CommitGraphListHost: View {
                 uncommitted: uncommittedInfo,
                 columns: columns,
                 selectedCommitID: store.selectedCommitID,
+                secondarySelectedCommitID: store.secondarySelectedCommitID,
                 expandedCommitID: expandedCommitID,
                 filesViewMode: filesViewMode,
                 headSHA: store.headSHA,

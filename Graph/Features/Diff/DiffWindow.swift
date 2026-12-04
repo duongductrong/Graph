@@ -54,6 +54,7 @@ struct DiffWindow: View {
                 setMode: { model.mode = $0 },
                 toggleHistory: { showHistory.toggle() },
                 toggleInfo: { showInfo.toggle() },
+                focusFind: { model.openFind() },
                 focusFilter: { showHistory = true; focusFilterToken += 1 }
             ))
             .onChange(of: request) { _, r in

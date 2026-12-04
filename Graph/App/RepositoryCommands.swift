@@ -17,6 +17,7 @@ struct DiffWindowCommandActions {
     let setMode: @MainActor (DiffViewMode) -> Void
     let toggleHistory: @MainActor () -> Void
     let toggleInfo: @MainActor () -> Void
+    let focusFind: @MainActor () -> Void
     let focusFilter: @MainActor () -> Void
 }
 
@@ -113,8 +114,11 @@ struct RepositoryCommands: Commands {
             Button("New Branch…") { store?.showNewBranchPopover = true }
                 .keyboardShortcut("n")
                 .disabled(store == nil || store?.isRunning(.newBranch) == true)
-            Button("Stash Changes") { run { await $0.stashChanges() } }
+            Button("Stash Changes…") { store?.presentStashSheet() }
                 .keyboardShortcut("s", modifiers: [.command, .shift])
+                .disabled((store?.status.isClean ?? true) || store?.isRunning(.stash) == true)
+            Button("Quick Stash") { run { await $0.stashChanges() } }
+                .keyboardShortcut("s", modifiers: [.command, .shift, .control])
                 .disabled((store?.status.isClean ?? true) || store?.isRunning(.stash) == true)
             Button("Pop Latest Stash") { run { await $0.popLatestStash() } }
                 .keyboardShortcut("s", modifiers: [.command, .shift, .option])
@@ -250,15 +254,23 @@ struct ViewCommands: Commands {
 
             Divider()
             Button("Find…") {
-                if let diffActions { diffActions.focusFilter() }
-                else { store?.focusHistorySearch() }
+                if let diffActions {
+                    diffActions.focusFind()
+                } else if store?.sidebarSelection == .changes {
+                    store?.focusDiffFind()
+                } else {
+                    store?.focusHistorySearch()
+                }
             }
             .keyboardShortcut("f")
             .disabled(diffActions == nil && store == nil)
 
-            Button("Filter Sidebar…") { workspace?.focusSidebarFilter() }
-                .keyboardShortcut("f", modifiers: [.command, .option])
-                .disabled(store == nil)
+            Button(diffActions != nil ? "Filter File History…" : "Filter Sidebar…") {
+                if let diffActions { diffActions.focusFilter() }
+                else { workspace?.focusSidebarFilter() }
+            }
+            .keyboardShortcut("f", modifiers: [.command, .option])
+            .disabled(diffActions == nil && store == nil)
 
             Button("Focus Commit Message") { store?.focusCommitSummary() }
                 .keyboardShortcut("k")

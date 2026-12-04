@@ -113,22 +113,102 @@ struct DiffTextLayout {
         emphasis = emphasized
     }
 
-    /// Draws the word-level emphasis, then the text. `origin.x` is where column 0 goes.
-    func draw(at origin: CGPoint, lineHeight: CGFloat, emphasisColor: NSColor, in ctx: CGContext) {
+    /// Draws word emphasis, search highlights, text selection, then the text. `origin.x` is where column 0 goes.
+    func draw(
+        at origin: CGPoint,
+        lineHeight: CGFloat,
+        emphasisColor: NSColor,
+        searchRanges: [(range: Range<Int>, isActive: Bool)] = [],
+        selectionRange: Range<Int>? = nil,
+        isSelectionFocused: Bool = true,
+        in ctx: CGContext
+    ) {
         let font = DiffMetrics.nsCodeFont
         let x = origin.x + CGFloat(firstColumn) * DiffMetrics.charWidth
+        let hasSearch = !searchRanges.isEmpty
+        let matchColor = hasSearch ? NSColor.systemYellow.withAlphaComponent(0.32) : nil
+        let activeMatchColor = hasSearch ? NSColor.systemOrange.withAlphaComponent(0.55) : nil
+        let selColor: NSColor? = selectionRange != nil
+            ? (isSelectionFocused ? NSColor.selectedTextBackgroundColor : NSColor.unemphasizedSelectedTextBackgroundColor).withAlphaComponent(0.75)
+            : nil
+
+        func fillRange(_ range: Range<Int>, in line: Line, baseline: CGFloat, color: NSColor) {
+            let lo = max(range.lowerBound, line.range.lowerBound)
+            let hi = min(range.upperBound, line.range.upperBound)
+            guard lo < hi else { return }
+            let x0 = CTLineGetOffsetForStringIndex(line.text, lo - line.range.lowerBound, nil)
+            let x1 = CTLineGetOffsetForStringIndex(line.text, hi - line.range.lowerBound, nil)
+            ctx.setFillColor(color.cgColor)
+            ctx.fill(CGRect(x: x + x0, y: baseline - font.ascender, width: max(1, x1 - x0), height: font.ascender - font.descender))
+        }
+
         for (index, line) in lines.enumerated() {
             let baseline = CanvasText.baseline(font, top: origin.y + CGFloat(index) * lineHeight, height: lineHeight)
             for range in emphasis {
-                let lo = max(range.lowerBound, line.range.lowerBound), hi = min(range.upperBound, line.range.upperBound)
-                guard lo < hi else { continue }
-                let x0 = CTLineGetOffsetForStringIndex(line.text, lo - line.range.lowerBound, nil)
-                let x1 = CTLineGetOffsetForStringIndex(line.text, hi - line.range.lowerBound, nil)
-                ctx.setFillColor(emphasisColor.cgColor)
-                ctx.fill(CGRect(x: x + x0, y: baseline - font.ascender, width: x1 - x0, height: font.ascender - font.descender))
+                fillRange(range, in: line, baseline: baseline, color: emphasisColor)
+            }
+            if hasSearch, let matchColor, let activeMatchColor {
+                for match in searchRanges {
+                    fillRange(match.range, in: line, baseline: baseline, color: match.isActive ? activeMatchColor : matchColor)
+                }
+            }
+            if let selectionRange, let selColor {
+                if selectionRange.isEmpty && line.range.isEmpty {
+                    ctx.setFillColor(selColor.cgColor)
+                    ctx.fill(CGRect(x: x, y: baseline - font.ascender, width: DiffMetrics.charWidth * 0.6, height: font.ascender - font.descender))
+                } else {
+                    fillRange(selectionRange, in: line, baseline: baseline, color: selColor)
+                }
             }
             CanvasText.draw(line.text, x: x, baseline: baseline, in: ctx)
         }
+    }
+
+    /// Maps a point in code-column coordinates (where column 0 is at `origin.x`) to a UTF-16 offset in the cell text.
+    func column(at point: CGPoint, origin: CGPoint, lineHeight: CGFloat) -> Int {
+        guard !lines.isEmpty else { return 0 }
+        let lineIdx = max(0, min(lines.count - 1, Int(floor((point.y - origin.y) / max(1, lineHeight)))))
+        let line = lines[lineIdx]
+        let x = origin.x + CGFloat(firstColumn) * DiffMetrics.charWidth
+        let relX = point.x - x
+        if relX <= 0 { return line.range.lowerBound }
+        let localOffset = CTLineGetStringIndexForPosition(line.text, CGPoint(x: relX, y: 0))
+        if localOffset == kCFNotFound { return line.range.upperBound }
+        return max(line.range.lowerBound, min(line.range.upperBound, line.range.lowerBound + localOffset))
+    }
+}
+
+/// Shared column geometry for `DiffRowRenderer` and hit-testing (text selection + gutter line selection).
+struct DiffRowGeometry {
+    let style: DiffRowStyle
+    let width: CGFloat
+
+    var metrics: DiffMetrics { style.metrics }
+
+    var sideBySideLeftPane: CGRect {
+        let paneWidth = floor((width - metrics.connectorWidth) / 2)
+        return CGRect(x: 0, y: 0, width: paneWidth, height: 1)
+    }
+
+    var sideBySideRightPane: CGRect {
+        let paneWidth = floor((width - metrics.connectorWidth) / 2)
+        let rightX = paneWidth + metrics.connectorWidth
+        return CGRect(x: rightX, y: 0, width: max(0, width - rightX), height: 1)
+    }
+
+    func sideBySideGutterRange(for side: DiffPaneSide) -> ClosedRange<CGFloat> {
+        let pane = side == .a ? sideBySideLeftPane : sideBySideRightPane
+        return pane.minX...(pane.minX + metrics.gutterWidth + metrics.markerWidth)
+    }
+
+    func sideBySideCodeMinX(for side: DiffPaneSide) -> CGFloat {
+        let pane = side == .a ? sideBySideLeftPane : sideBySideRightPane
+        return pane.minX + metrics.gutterWidth + metrics.markerWidth
+    }
+
+    var unifiedGutterEndX: CGFloat {
+        let x: CGFloat = style.mode == .blocks ? metrics.bracketWidth : 0
+        return x + 2 * metrics.gutterWidth + metrics.markerWidth
     }
 }
 
@@ -141,6 +221,13 @@ struct DiffRowRenderer {
     let style: DiffRowStyle
     let isCurrent: Bool
     let horizontalOffset: CGFloat
+    var searchMatches: [DiffSearchMatch] = []
+    var activeMatch: DiffSearchMatch? = nil
+    var selectionLeft: Range<Int>? = nil
+    var selectionRight: Range<Int>? = nil
+    var isSelectionFocused: Bool = true
+    var isLineSelectedLeft: Bool = false
+    var isLineSelectedRight: Bool = false
 
     /// Cached text layouts of the row's two sides, rebuilt only when their inputs change.
     final class TextCache {
@@ -200,14 +287,20 @@ struct DiffRowRenderer {
         }
 
         if let cell {
+            let isLineSelected = (side == .a && isLineSelectedLeft) || (side == .b && isLineSelectedRight)
+            if isLineSelected {
+                fill(CGRect(x: rect.minX, y: 0, width: metrics.gutterWidth + metrics.markerWidth, height: rect.height),
+                     NSColor.controlAccentColor.withAlphaComponent(0.24), ctx)
+                fill(CGRect(x: rect.minX, y: 0, width: 3, height: rect.height), NSColor.controlAccentColor, ctx)
+            }
             let codeX = rect.minX + metrics.gutterWidth + metrics.markerWidth
             let code = CGRect(x: codeX, y: 0, width: max(0, rect.maxX - codeX), height: rect.height)
             let height = drawCode(side, cell: cell, in: code, top: 0, columns: columns,
                                   emphasis: color?.faded(0.30) ?? .clear, cache, ctx)
             drawNumber(cell.number, trailing: rect.minX + metrics.gutterWidth, top: 0, height: height,
-                       color: color ?? .tertiaryLabelColor, ctx)
+                       color: isLineSelected ? .controlAccentColor : (color ?? .tertiaryLabelColor), ctx)
             drawMarker(row.block == nil ? "" : Self.marker(row.kind), x: rect.minX + metrics.gutterWidth, top: 0, height: height,
-                       color: color ?? .secondaryLabelColor, ctx)
+                       color: isLineSelected ? .controlAccentColor : (color ?? .secondaryLabelColor), ctx)
         }
 
         guard let color, let block else { return }
@@ -288,6 +381,12 @@ struct DiffRowRenderer {
             x = metrics.bracketWidth
         }
         let codeX = x + 2 * metrics.gutterWidth + metrics.markerWidth
+        let isLineSelected = (row.kind == .deleted && isLineSelectedLeft) || (row.kind == .added && isLineSelectedRight)
+        if isLineSelected {
+            fill(CGRect(x: x, y: 0, width: codeX - x, height: bounds.height),
+                 NSColor.controlAccentColor.withAlphaComponent(0.24), ctx)
+            fill(CGRect(x: x, y: 0, width: 3, height: bounds.height), NSColor.controlAccentColor, ctx)
+        }
         var height = bounds.height, top: CGFloat = 0
         if let cell = row.right ?? row.left {
             let code = CGRect(x: codeX, y: 0, width: max(0, bounds.width - codeX), height: bounds.height)
@@ -365,13 +464,23 @@ struct DiffRowRenderer {
         ctx.saveGState()
         defer { ctx.restoreGState() }
         ctx.clip(to: rect)
+        let searchSide: DiffSearchSide = side == .a ? .left : .right
+        let sideMatches: [(range: Range<Int>, isActive: Bool)] = searchMatches.isEmpty
+            ? []
+            : searchMatches.compactMap { m in
+                guard m.side == searchSide else { return nil }
+                return (m.range, m == activeMatch)
+            }
+        let selRange = side == .a ? selectionLeft : selectionRight
         if columns != nil {
             layout.draw(at: CGPoint(x: rect.minX, y: top + 1), lineHeight: DiffMetrics.wrapLineHeight,
-                        emphasisColor: emphasis, in: ctx)
+                        emphasisColor: emphasis, searchRanges: sideMatches,
+                        selectionRange: selRange, isSelectionFocused: isSelectionFocused, in: ctx)
             return CGFloat(layout.lineCount) * DiffMetrics.wrapLineHeight + 2
         }
         layout.draw(at: CGPoint(x: rect.minX - horizontalOffset, y: 0), lineHeight: metrics.rowHeight,
-                    emphasisColor: emphasis, in: ctx)
+                    emphasisColor: emphasis, searchRanges: sideMatches,
+                    selectionRange: selRange, isSelectionFocused: isSelectionFocused, in: ctx)
         return metrics.rowHeight
     }
 

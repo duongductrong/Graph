@@ -10,6 +10,7 @@ struct ChangesView: View {
     @State private var activeID: String?
     @State private var pendingDiscard: [FileChange] = []
     @State private var pendingHunkDiscard: PendingHunkDiscard?
+    @State private var pendingLinesDiscard: PendingLinesDiscard?
     /// Bumped after every hunk action so the diff reloads even if the file's +/- counts did not change.
     @State private var diffRefresh = 0
 
@@ -17,6 +18,13 @@ struct ChangesView: View {
         let id = UUID()
         let path: String
         let hunk: RawHunk
+    }
+
+    private struct PendingLinesDiscard: Identifiable {
+        let id = UUID()
+        let path: String
+        let hunk: RawHunk
+        let lines: IndexSet
     }
 
     @State private var listCache = ChangeListCache()
@@ -48,6 +56,25 @@ struct ChangesView: View {
         } message: {
             if let p = pendingHunkDiscard {
                 Text("\(p.hunk.additions) added and \(p.hunk.deletions) removed line\(p.hunk.additions + p.hunk.deletions == 1 ? "" : "s") in “\((p.path as NSString).lastPathComponent)” will be reverted. This cannot be undone.")
+            }
+        }
+        .alert("Discard selected lines?", isPresented: Binding(get: { pendingLinesDiscard != nil }, set: { if !$0 { pendingLinesDiscard = nil } })) {
+            Button("Discard Lines", role: .destructive) {
+                if let p = pendingLinesDiscard {
+                    pendingLinesDiscard = nil
+                    Task {
+                        await store.perform("Discarding lines…", success: "Lines discarded", reload: .workingTree) {
+                            try await $0.applyLines(.discard, path: p.path, hunk: p.hunk, selectedLines: p.lines)
+                        }
+                        diffRefresh += 1
+                    }
+                }
+            }
+            Button("Cancel", role: .cancel) { pendingLinesDiscard = nil }
+        } message: {
+            if let p = pendingLinesDiscard {
+                let n = p.lines.count
+                Text("\(n) selected line\(n == 1 ? "" : "s") in “\((p.path as NSString).lastPathComponent)” will be reverted. This cannot be undone.")
             }
         }
     }
@@ -124,6 +151,7 @@ struct ChangesView: View {
                 Task { await store.perform("Unstaging…", reload: .workingTree) { try await $0.unstage(paths) } }
             },
             discard: { pendingDiscard = $0 },
+            stash: { items in store.presentStashSheet(paths: items.map(\.path)) },
             activate: { store.diffRequest = source(for: $0) },
             stageAll: { Task { await store.stageAllChanges() } },
             unstageAll: { Task { await store.unstageAllChanges() } },
@@ -162,8 +190,10 @@ struct ChangesView: View {
                 Divider()
                 // Keyed by file only: staging a hunk reloads the diff in place instead of resetting the scroll position.
                 DiffContentView(repo: store.repo, source: source(for: c),
-                                refreshToken: "\(c.id)|\(c.additions)|\(c.deletions)|\(diffRefresh)",
-                                hunkActions: handleHunk)
+                                refreshToken: "\(c.id)|\(c.additions)|\(c.deletions)|\(diffRefresh)|\(store.workingTreeVersion)",
+                                findTriggerToken: store.focusDiffFindToken,
+                                hunkActions: handleHunk,
+                                lineActions: handleLines)
                     .id(c.id)
             }
         } else {
@@ -200,6 +230,33 @@ struct ChangesView: View {
                 await store.perform("Unstaging hunk…", success: "Hunk unstaged", reload: .workingTree) { try await $0.applyHunk(.unstage, path: path, hunk: hunk) }
                 diffRefresh += 1
             }
+        case .clearSelection:
+            break
+        }
+    }
+
+    private func handleLines(_ action: HunkAction, _ hunk: RawHunk, _ lines: IndexSet, _ path: String) {
+        switch action {
+        case .discard:
+            pendingLinesDiscard = PendingLinesDiscard(path: path, hunk: hunk, lines: lines)
+        case .stage:
+            Task {
+                let n = lines.count
+                await store.perform("Staging lines…", success: "Staged \(n) line\(n == 1 ? "" : "s")", reload: .workingTree) {
+                    try await $0.applyLines(.stage, path: path, hunk: hunk, selectedLines: lines)
+                }
+                diffRefresh += 1
+            }
+        case .unstage:
+            Task {
+                let n = lines.count
+                await store.perform("Unstaging lines…", success: "Unstaged \(n) line\(n == 1 ? "" : "s")", reload: .workingTree) {
+                    try await $0.applyLines(.unstage, path: path, hunk: hunk, selectedLines: lines)
+                }
+                diffRefresh += 1
+            }
+        case .clearSelection:
+            break
         }
     }
 

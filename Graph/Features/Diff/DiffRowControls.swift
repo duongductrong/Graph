@@ -5,11 +5,17 @@ final class HunkActionBarView: NSView {
     enum Kind: Hashable {
         /// An untracked file, which can only be staged whole.
         case wholeFile
-        case staged
-        case unstaged
+        case staged(selectedLines: Int)
+        case unstaged(selectedLines: Int)
 
-        init(entry: HunkEntry, stagedSource: Bool) {
-            self = entry.hunk == nil ? .wholeFile : (stagedSource ? .staged : .unstaged)
+        init(entry: HunkEntry, stagedSource: Bool, selectedLines: Int = 0) {
+            if entry.hunk == nil {
+                self = .wholeFile
+            } else if stagedSource {
+                self = .staged(selectedLines: selectedLines)
+            } else {
+                self = .unstaged(selectedLines: selectedLines)
+            }
         }
     }
 
@@ -24,13 +30,36 @@ final class HunkActionBarView: NSView {
     private static func specs(_ kind: Kind) -> [Spec] {
         switch kind {
         case .wholeFile:
-            [Spec(title: "Stage File", symbol: "plus.circle", action: .stage, help: "Stage this new file")]
-        case .staged:
-            [Spec(title: "Unstage Hunk", symbol: "minus.circle", action: .unstage, help: "Remove this hunk from the index")]
-        case .unstaged:
-            [Spec(title: "Stage Hunk", symbol: "plus.circle", action: .stage, help: "Add this hunk to the index"),
-             Spec(title: "Discard Hunk", symbol: "arrow.uturn.backward", action: .discard,
-                  help: "Throw away this hunk's changes", color: Palette.deletionNS)]
+            return [Spec(title: "Stage File", symbol: "plus.circle", action: .stage, help: "Stage this new file")]
+        case .staged(let selected):
+            if selected > 0 {
+                let unit = selected == 1 ? "Line" : "Lines"
+                return [
+                    Spec(title: "Unstage \(selected) \(unit)", symbol: "minus.circle", action: .unstage,
+                         help: "Remove the selected \(unit.lowercased()) from the index"),
+                    Spec(title: "Clear", symbol: "xmark.circle", action: .clearSelection,
+                         help: "Clear selected lines (Esc)", color: .secondaryLabelColor),
+                ]
+            }
+            return [Spec(title: "Unstage Hunk", symbol: "minus.circle", action: .unstage,
+                         help: "Remove this hunk from the index")]
+        case .unstaged(let selected):
+            if selected > 0 {
+                let unit = selected == 1 ? "Line" : "Lines"
+                return [
+                    Spec(title: "Stage \(selected) \(unit)", symbol: "plus.circle", action: .stage,
+                         help: "Add the selected \(unit.lowercased()) to the index"),
+                    Spec(title: "Discard \(selected) \(unit)", symbol: "arrow.uturn.backward", action: .discard,
+                         help: "Revert the selected \(unit.lowercased())", color: Palette.deletionNS),
+                    Spec(title: "Clear", symbol: "xmark.circle", action: .clearSelection,
+                         help: "Clear selected lines (Esc)", color: .secondaryLabelColor),
+                ]
+            }
+            return [
+                Spec(title: "Stage Hunk", symbol: "plus.circle", action: .stage, help: "Add this hunk to the index"),
+                Spec(title: "Discard Hunk", symbol: "arrow.uturn.backward", action: .discard,
+                     help: "Throw away this hunk's changes", color: Palette.deletionNS),
+            ]
         }
     }
 
@@ -78,6 +107,7 @@ final class HunkActionBarView: NSView {
         let size = CGSize(width: ceil(widths.reduce(0) { $0 + $1 + 2 * buttonPadding }
                                       + CGFloat(max(0, widths.count - 1)) * spacing + 2 * buttonPadding),
                           height: height)
+        if sizes.count > 32 { sizes.removeAll(keepingCapacity: true) }
         sizes[kind] = size
         return size
     }

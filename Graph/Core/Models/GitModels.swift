@@ -174,11 +174,11 @@ enum DiffSource: Hashable, Sendable, Codable {
     case workingTree(path: String)          // index → worktree
     case staged(path: String)               // HEAD → index
     case commit(sha: String, path: String)  // sha^ → sha
-    case compare(a: String, b: String, path: String)
+    case compare(a: String, b: String, path: String, oldPath: String? = nil)
 
     var path: String {
         switch self {
-        case .workingTree(let p), .staged(let p), .commit(_, let p), .compare(_, _, let p): p
+        case .workingTree(let p), .staged(let p), .commit(_, let p), .compare(_, _, let p, _): p
         }
     }
 }
@@ -187,4 +187,41 @@ enum DiffSource: Hashable, Sendable, Codable {
 struct DiffWindowRequest: Hashable, Codable, Sendable {
     let repoPath: String
     let source: DiffSource
+}
+
+/// How two revisions are compared in the multi-file compare window.
+enum CompareMode: String, CaseIterable, Identifiable, Codable, Sendable {
+    /// Direct snapshot difference between A and B (`git diff A..B`).
+    case twoDot
+    /// Changes introduced on B since its merge-base with A (`git diff A...B`, PR-style).
+    case threeDot
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .twoDot: "Direct (A..B)"
+        case .threeDot: "Since Common Ancestor (A...B)"
+        }
+    }
+
+    var shortTitle: String {
+        switch self {
+        case .twoDot: "Direct"
+        case .threeDot: "Merge Base"
+        }
+    }
+}
+
+/// Payload for opening a standalone multi-file comparison window.
+/// An empty `targetRef` compares `baseRef` against the working copy.
+struct CompareRequest: Hashable, Codable, Sendable {
+    let repoPath: String
+    var baseRef: String
+    var baseLabel: String
+    var targetRef: String
+    var targetLabel: String
+    var mode: CompareMode = .twoDot
+
+    var isComparingWorkingTree: Bool { targetRef.isEmpty }
 }

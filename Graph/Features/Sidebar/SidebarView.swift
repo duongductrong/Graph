@@ -975,6 +975,11 @@ private struct SidebarRowHost: View {
             .disabled(ref.isCurrent)
         Button("Rebase Current onto This") { actions.run("Rebasing…", "Rebased onto \(name)") { try await $0.rebase(onto: name) } }
             .disabled(ref.isCurrent)
+        if !ref.isCurrent, let current = store.status.branch ?? store.headSHA.map({ String($0.prefix(8)) }) {
+            Button("Compare with \(current)") {
+                store.openCompare(baseRef: name, baseLabel: name, targetRef: store.status.branch ?? "HEAD", targetLabel: current, mode: .threeDot)
+            }
+        }
         Divider()
         Button("Create Branch from…") { actions.createBranchFrom(ref) }
         Button("Rename…") { actions.renameBranch(ref) }
@@ -1013,6 +1018,11 @@ private struct SidebarRowHost: View {
         Button("Review in New Worktree…") { store.reviewInNewWorktree(ref) }
         Button("Merge into Current") { actions.run("Merging…", "Merged \(name)") { try await $0.merge(name) } }
         Button("Rebase Current onto This") { actions.run("Rebasing…", "Rebased onto \(name)") { try await $0.rebase(onto: name) } }
+        if let current = store.status.branch ?? store.headSHA.map({ String($0.prefix(8)) }) {
+            Button("Compare with \(current)") {
+                store.openCompare(baseRef: name, baseLabel: name, targetRef: store.status.branch ?? "HEAD", targetLabel: current, mode: .threeDot)
+            }
+        }
         Button("Create Branch from…") { actions.createBranchFrom(ref) }
         Divider()
         Button("Copy Name") { actions.copy(name) }
@@ -1024,6 +1034,12 @@ private struct SidebarRowHost: View {
     private func tagMenu(_ ref: GitRef) -> some View {
         let name = ref.name
         Button("Push Tag") { actions.run("Pushing tag…", "Pushed tag \(name)") { try await $0.pushTag(name) } }
+        if let head = store.headSHA {
+            let headLabel = store.status.branch ?? String(head.prefix(8))
+            Button("Compare with \(headLabel)") {
+                store.openCompare(baseRef: name, baseLabel: name, targetRef: "HEAD", targetLabel: headLabel)
+            }
+        }
         Button("Create Branch from…") { actions.createBranchFrom(ref) }
         Divider()
         Button("Copy Name") { actions.copy(name) }

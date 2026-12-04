@@ -13,6 +13,10 @@ struct DiffTableSnapshot {
     let currentChange: Int
     let scrollRequest: Int
     let hunkEntries: [Int: HunkEntry]
+    var findResult: DiffSearchResult = .empty
+    var activeMatch: DiffSearchMatch? = nil
+    var rowScrollTarget: DiffViewModel.RowScrollTarget? = nil
+    var selectedLines: Set<HunkLineTarget> = []
 
     var layout: DiffLayout { mode == .sideBySide ? document.sideBySide : document.unified }
     var style: DiffRowStyle { DiffRowStyle(mode: mode, wrap: wrap, metrics: DiffMetrics(document: document)) }
@@ -44,7 +48,6 @@ struct DiffTableView: NSViewRepresentable {
         table.gridStyleMask = []
         table.selectionHighlightStyle = .none
         table.focusRingType = .none
-        table.refusesFirstResponder = true
         table.allowsColumnResizing = false
         table.columnAutoresizingStyle = .uniformColumnAutoresizingStyle
         table.setAccessibilityLabel("Diff")
@@ -74,14 +77,14 @@ struct DiffTableView: NSViewRepresentable {
     // MARK: Coordinator
 
     @MainActor
-    final class Coordinator: NSObject, NSTableViewDataSource, NSTableViewDelegate {
+    final class Coordinator: NSObject, NSTableViewDataSource, NSTableViewDelegate, NSMenuDelegate {
         static let bottomPadding: CGFloat = 24
 
         private(set) var snapshot: DiffTableSnapshot
         private(set) var items = DiffItemList()
         private var style: DiffRowStyle
         private var model: DiffViewModel
-        private weak var table: NSTableView?
+        private weak var table: DiffNSTableView?
         private weak var scrollView: NSScrollView?
         private var observer: NSObjectProtocol?
         /// Columns the wrapped row heights were computed for.
@@ -91,6 +94,13 @@ struct DiffTableView: NSViewRepresentable {
         private var widthUpdateScheduled = false
         /// Re-measures the off-screen rows once a resize settles.
         private var reheightTask: Task<Void, Never>?
+        /// Active text selection inside the diff table (kept out of SwiftUI state so 120 Hz dragging stays in AppKit).
+        private(set) var textSelection: DiffTextSelection?
+        private var isDraggingSelection = false
+        private var isDraggingGutter = false
+        private var gutterDragSelectValue = true
+        private var contextMenuLineText: String?
+        private var contextMenuLineTarget: (hunkIndex: Int, indices: IndexSet)?
 
         init(snapshot: DiffTableSnapshot, model: DiffViewModel) {
             self.snapshot = snapshot
@@ -99,12 +109,17 @@ struct DiffTableView: NSViewRepresentable {
             self.items = DiffItemList(layout: snapshot.layout, expanded: snapshot.expanded)
         }
 
-        func attach(_ table: NSTableView, scrollView: NSScrollView) {
+        func attach(_ table: DiffNSTableView, scrollView: NSScrollView) {
             self.table = table
             self.scrollView = scrollView
             wrapColumns = style.wrapColumns(width: table.bounds.width)
             table.dataSource = self
             table.delegate = self
+            table.coordinator = self
+            let menu = NSMenu()
+            menu.delegate = self
+            menu.autoenablesItems = false
+            table.menu = menu
             table.reloadData()
             // The initial position is the current change, once there is a viewport to place it in.
             pendingScroll = false
@@ -132,6 +147,7 @@ struct DiffTableView: NSViewRepresentable {
 
             let newDocument = modelChanged || old.version != new.version
             if newDocument || old.mode != new.mode || old.wrap != new.wrap { style = new.style }
+            if newDocument || old.mode != new.mode { textSelection = nil }
 
             if old.mode != new.mode {
                 rebuildItems()
@@ -151,11 +167,18 @@ struct DiffTableView: NSViewRepresentable {
                 let anchor = topAnchor()
                 reload()
                 restore(anchor)
-            } else if old.horizontalOffset != new.horizontalOffset || old.currentChange != new.currentChange {
+            } else if old.horizontalOffset != new.horizontalOffset
+                        || old.currentChange != new.currentChange
+                        || old.findResult != new.findResult
+                        || old.activeMatch != new.activeMatch
+                        || old.selectedLines != new.selectedLines {
                 refreshVisibleRows()
             }
 
             if old.scrollRequest != new.scrollRequest { scrollToCurrentChange(animated: true) }
+            if old.rowScrollTarget != new.rowScrollTarget, let target = new.rowScrollTarget {
+                scrollToRow(target.rowIndex, column: target.column, animated: true)
+            }
         }
 
         private func rebuildItems() {
@@ -249,10 +272,37 @@ struct DiffTableView: NSViewRepresentable {
             let row = snapshot.layout.rows[i]
             let block = row.block.map { snapshot.document.blocks[$0] }
             let hunk = row.indexInBlock == 0 ? row.block.flatMap { snapshot.hunkEntries[$0] } : nil
+            let rowMatches = snapshot.findResult.matches(forRow: i)
+            let active = snapshot.activeMatch.flatMap { $0.rowIndex == i ? $0 : nil }
+            let selLeft = textSelection.flatMap { sel -> Range<Int>? in
+                guard let left = row.left else { return nil }
+                return sel.range(forRow: i, side: .left, textLength: left.text.utf16.count)
+            }
+            let selRight = textSelection.flatMap { sel -> Range<Int>? in
+                guard let right = row.right else { return nil }
+                return sel.range(forRow: i, side: .right, textLength: right.text.utf16.count)
+            }
+            let focused = textSelection != nil ? (table.map { $0.window?.firstResponder === $0 } ?? false) : false
+            let lineSelectedLeft: Bool = if row.kind != .unchanged, let left = row.left,
+                                            let target = model.lineLookup.byOldLine[left.number] {
+                snapshot.selectedLines.contains(target)
+            } else { false }
+            let lineSelectedRight: Bool = if row.kind != .unchanged, let right = row.right,
+                                             let target = model.lineLookup.byNewLine[right.number] {
+                snapshot.selectedLines.contains(target)
+            } else { false }
+            let hunkSelectedCount = hunk?.hunk.map { model.selectedLineIndices(forHunk: $0.index).count } ?? 0
             cell.configure(DiffCodeCellView.Content(row: row, block: block, style: style,
                                                     isCurrent: row.block != nil && row.block == snapshot.currentChange,
-                                                    horizontalOffset: snapshot.wrap ? 0 : snapshot.horizontalOffset),
-                           hunk: hunk, model: model)
+                                                    horizontalOffset: snapshot.wrap ? 0 : snapshot.horizontalOffset,
+                                                    searchMatches: rowMatches,
+                                                    activeMatch: active,
+                                                    selectionLeft: selLeft,
+                                                    selectionRight: selRight,
+                                                    isSelectionFocused: focused,
+                                                    isLineSelectedLeft: lineSelectedLeft,
+                                                    isLineSelectedRight: lineSelectedRight),
+                           hunk: hunk, selectedLinesInHunk: hunkSelectedCount, model: model)
         }
 
         // MARK: Sizing
@@ -320,6 +370,385 @@ struct DiffTableView: NSViewRepresentable {
             scroll(to: rect.minY + 0.3 * rect.height - 0.3 * scrollView.contentView.bounds.height, animated: animated)
         }
 
+        private func scrollToRow(_ rowIndex: Int, column: Int?, animated: Bool) {
+            guard let table, let scrollView else { return }
+            guard let position = items.position(ofRow: rowIndex), position < table.numberOfRows else { return }
+            let rect = table.rect(ofRow: position)
+            scroll(to: rect.minY + 0.5 * rect.height - 0.35 * scrollView.contentView.bounds.height, animated: animated)
+            if !snapshot.wrap, let column {
+                let geom = DiffRowGeometry(style: style, width: table.bounds.width)
+                let codeWidth: CGFloat = style.mode == .sideBySide
+                    ? max(1, geom.sideBySideLeftPane.width - style.metrics.gutterWidth - style.metrics.markerWidth)
+                    : max(1, table.bounds.width - geom.unifiedGutterEndX)
+                let targetX = CGFloat(column) * DiffMetrics.charWidth
+                let visibleLo = model.horizontalOffset
+                let visibleHi = model.horizontalOffset + codeWidth - 40
+                if targetX < visibleLo || targetX > visibleHi {
+                    model.horizontalOffset = max(0, targetX - codeWidth * 0.25)
+                }
+            }
+        }
+
+        // MARK: Text selection & clipboard
+
+        private struct HitText {
+            let scope: DiffTextSelection.Scope
+            let position: DiffTextPosition
+            let cellText: String
+        }
+
+        private func hitTestText(at tablePoint: NSPoint, forcedScope: DiffTextSelection.Scope? = nil) -> HitText? {
+            guard let table, items.count > 0 else { return nil }
+            let clampedY = max(0, min(tablePoint.y, max(0, table.bounds.height - 1)))
+            let tableRow = table.row(at: NSPoint(x: max(1, tablePoint.x), y: clampedY))
+            guard tableRow >= 0, tableRow < items.count, case .row(let rowIndex) = items[tableRow] else { return nil }
+            let row = snapshot.layout.rows[rowIndex]
+            let rowRect = table.rect(ofRow: tableRow)
+            let localPoint = CGPoint(x: tablePoint.x - rowRect.minX, y: tablePoint.y - rowRect.minY)
+            let geom = DiffRowGeometry(style: style, width: rowRect.width)
+            let wrapCols = style.wrap ? style.wrapColumns(width: rowRect.width) : nil
+            let hOffset: CGFloat = style.wrap ? 0 : snapshot.horizontalOffset
+
+            if style.mode == .sideBySide {
+                let side: DiffSearchSide
+                if case .sideBySide(let forced) = forcedScope {
+                    side = forced
+                } else if localPoint.x < geom.sideBySideRightPane.minX {
+                    side = .left
+                } else {
+                    side = .right
+                }
+                let paneSide: DiffPaneSide = side == .left ? .a : .b
+                let codeMinX = geom.sideBySideCodeMinX(for: paneSide)
+                if forcedScope == nil && localPoint.x < codeMinX { return nil }
+                guard let cell = side == .left ? row.left : row.right else {
+                    if forcedScope != nil {
+                        return HitText(scope: .sideBySide(side), position: DiffTextPosition(rowIndex: rowIndex, column: 0), cellText: "")
+                    }
+                    return nil
+                }
+                let paneWidth = (side == .left ? geom.sideBySideLeftPane.width : geom.sideBySideRightPane.width)
+                let codeWidth = max(1, paneWidth - style.metrics.gutterWidth - style.metrics.markerWidth)
+                let col = computeColumn(cell: cell, localPoint: localPoint, codeMinX: codeMinX, top: 0,
+                                        codeWidth: codeWidth, wrapCols: wrapCols, hOffset: hOffset)
+                return HitText(scope: .sideBySide(side), position: DiffTextPosition(rowIndex: rowIndex, column: col), cellText: cell.text)
+            } else {
+                let codeMinX = geom.unifiedGutterEndX
+                if forcedScope == nil && localPoint.x < codeMinX { return nil }
+                guard let cell = row.right ?? row.left else { return nil }
+                let codeWidth = max(1, rowRect.width - codeMinX)
+                var top: CGFloat = 0
+                if let wrapCols {
+                    let h = CGFloat(DiffWrap.lineCount(cell.text, width: wrapCols)) * DiffMetrics.wrapLineHeight + 2
+                    top = max(0, floor((rowRect.height - h) / 2))
+                }
+                let col = computeColumn(cell: cell, localPoint: localPoint, codeMinX: codeMinX, top: top,
+                                        codeWidth: codeWidth, wrapCols: wrapCols, hOffset: hOffset)
+                return HitText(scope: .unified, position: DiffTextPosition(rowIndex: rowIndex, column: col), cellText: cell.text)
+            }
+        }
+
+        private func computeColumn(
+            cell: DiffCell,
+            localPoint: CGPoint,
+            codeMinX: CGFloat,
+            top: CGFloat,
+            codeWidth: CGFloat,
+            wrapCols: Int?,
+            hOffset: CGFloat
+        ) -> Int {
+            let window = wrapCols != nil ? nil : DiffTextLayout.window(for: cell.text, offset: hOffset)
+            let layout = DiffTextLayout(cell: cell, wrapColumns: wrapCols, window: window, visibleWidth: codeWidth)
+            if wrapCols != nil {
+                return layout.column(at: localPoint, origin: CGPoint(x: codeMinX, y: top + 1), lineHeight: DiffMetrics.wrapLineHeight)
+            }
+            return layout.column(at: localPoint, origin: CGPoint(x: codeMinX - hOffset, y: 0), lineHeight: style.metrics.rowHeight)
+        }
+
+        private func hitTestGutterLine(at tablePoint: NSPoint) -> HunkLineTarget? {
+            guard model.canSelectLines, let table, items.count > 0 else { return nil }
+            let clampedY = max(0, min(tablePoint.y, max(0, table.bounds.height - 1)))
+            let tableRow = table.row(at: NSPoint(x: max(1, tablePoint.x), y: clampedY))
+            guard tableRow >= 0, tableRow < items.count, case .row(let rowIndex) = items[tableRow] else { return nil }
+            let row = snapshot.layout.rows[rowIndex]
+            guard row.kind != .unchanged else { return nil }
+            let rowRect = table.rect(ofRow: tableRow)
+            let localX = tablePoint.x - rowRect.minX
+            let geom = DiffRowGeometry(style: style, width: rowRect.width)
+
+            if style.mode == .sideBySide {
+                if geom.sideBySideGutterRange(for: .a).contains(localX), let left = row.left {
+                    return model.lineLookup.byOldLine[left.number]
+                }
+                if geom.sideBySideGutterRange(for: .b).contains(localX), let right = row.right {
+                    return model.lineLookup.byNewLine[right.number]
+                }
+                return nil
+            } else {
+                guard localX <= geom.unifiedGutterEndX else { return nil }
+                if row.kind == .deleted, let left = row.left {
+                    return model.lineLookup.byOldLine[left.number]
+                }
+                if row.kind == .added, let right = row.right {
+                    return model.lineLookup.byNewLine[right.number]
+                }
+                return nil
+            }
+        }
+
+        func handleMouseDown(_ event: NSEvent) -> Bool {
+            guard let table else { return false }
+            let point = table.convert(event.locationInWindow, from: nil)
+            // Let subview controls (hunk bar / fold pill) take their own clicks.
+            if let superview = table.superview {
+                let superPoint = superview.convert(event.locationInWindow, from: nil)
+                if let hit = table.hitTest(superPoint),
+                   sequence(first: hit, next: \.superview).contains(where: {
+                       $0 is RowControlButton || $0 is HunkActionBarView || $0 is DiffFoldCellView
+                   }) {
+                    return false
+                }
+            }
+            if let target = hitTestGutterLine(at: point) {
+                table.window?.makeFirstResponder(table)
+                if event.modifierFlags.contains(.shift) {
+                    model.selectLineRange(to: target)
+                    isDraggingGutter = false
+                } else {
+                    gutterDragSelectValue = !model.selectedLines.contains(target)
+                    model.setLine(target, selected: gutterDragSelectValue)
+                    isDraggingGutter = true
+                }
+                return true
+            }
+            guard let hit = hitTestText(at: point) else {
+                if textSelection != nil {
+                    textSelection = nil
+                    refreshVisibleRows()
+                }
+                return false
+            }
+            table.window?.makeFirstResponder(table)
+
+            if event.clickCount >= 3 {
+                textSelection = DiffTextSelection(
+                    scope: hit.scope,
+                    anchor: DiffTextPosition(rowIndex: hit.position.rowIndex, column: 0),
+                    head: DiffTextPosition(rowIndex: hit.position.rowIndex, column: hit.cellText.utf16.count)
+                )
+                isDraggingSelection = false
+            } else if event.clickCount == 2 {
+                let word = DiffTextSelection.wordRange(at: hit.position.column, in: hit.cellText)
+                textSelection = DiffTextSelection(
+                    scope: hit.scope,
+                    anchor: DiffTextPosition(rowIndex: hit.position.rowIndex, column: word.lowerBound),
+                    head: DiffTextPosition(rowIndex: hit.position.rowIndex, column: word.upperBound)
+                )
+                isDraggingSelection = false
+            } else if event.modifierFlags.contains(.shift), let existing = textSelection, existing.scope == hit.scope {
+                textSelection = DiffTextSelection(scope: existing.scope, anchor: existing.anchor, head: hit.position)
+                isDraggingSelection = true
+            } else {
+                textSelection = DiffTextSelection(scope: hit.scope, anchor: hit.position, head: hit.position)
+                isDraggingSelection = true
+            }
+            refreshVisibleRows()
+            return true
+        }
+
+        func handleMouseDragged(_ event: NSEvent) -> Bool {
+            if isDraggingGutter, let table {
+                let point = table.convert(event.locationInWindow, from: nil)
+                table.autoscroll(with: event)
+                if let target = hitTestGutterLine(at: point) {
+                    model.setLine(target, selected: gutterDragSelectValue)
+                }
+                return true
+            }
+            guard isDraggingSelection, let table, var sel = textSelection else { return false }
+            let point = table.convert(event.locationInWindow, from: nil)
+            table.autoscroll(with: event)
+            guard let hit = hitTestText(at: point, forcedScope: sel.scope) else { return true }
+            if sel.head != hit.position {
+                sel.head = hit.position
+                textSelection = sel
+                refreshVisibleRows()
+            }
+            return true
+        }
+
+        func handleMouseUp() {
+            isDraggingSelection = false
+            isDraggingGutter = false
+            if textSelection?.isEmpty == true {
+                textSelection = nil
+                refreshVisibleRows()
+            }
+        }
+
+        func handleFocusChange() {
+            if textSelection != nil { refreshVisibleRows() }
+        }
+
+        func copySelection() -> Bool {
+            guard let sel = textSelection, !sel.isEmpty else { return false }
+            let text = sel.extractText(from: snapshot.layout)
+            guard !text.isEmpty else { return false }
+            NSPasteboard.general.clearContents()
+            NSPasteboard.general.setString(text, forType: .string)
+            return true
+        }
+
+        func selectAllInDiff() {
+            let rows = snapshot.layout.rows
+            guard !rows.isEmpty else { return }
+            let scope: DiffTextSelection.Scope
+            if style.mode == .sideBySide {
+                if case .sideBySide(let s) = textSelection?.scope {
+                    scope = .sideBySide(s)
+                } else {
+                    scope = .sideBySide(.right)
+                }
+            } else {
+                scope = .unified
+            }
+            let lastIdx = rows.count - 1
+            let lastLen: Int = switch scope {
+            case .sideBySide(.left): rows[lastIdx].left?.text.utf16.count ?? 0
+            case .sideBySide(.right): rows[lastIdx].right?.text.utf16.count ?? 0
+            case .unified: (rows[lastIdx].right ?? rows[lastIdx].left)?.text.utf16.count ?? 0
+            }
+            textSelection = DiffTextSelection(
+                scope: scope,
+                anchor: DiffTextPosition(rowIndex: 0, column: 0),
+                head: DiffTextPosition(rowIndex: lastIdx, column: lastLen)
+            )
+            refreshVisibleRows()
+        }
+
+        func clearTextSelection() -> Bool {
+            var handled = false
+            if !model.selectedLines.isEmpty {
+                model.clearSelectedLines()
+                handled = true
+            }
+            if textSelection != nil {
+                textSelection = nil
+                refreshVisibleRows()
+                handled = true
+            }
+            return handled
+        }
+
+        /// Computes a single-hunk line selection from either gutter selection or overlapping text selection.
+        private func lineSelectionForContextMenu() -> (hunkIndex: Int, indices: IndexSet)? {
+            guard model.canSelectLines else { return nil }
+            if !model.selectedLines.isEmpty {
+                let hunks = Set(model.selectedLines.map(\.hunkIndex))
+                if hunks.count == 1, let hi = hunks.first {
+                    return (hi, model.selectedLineIndices(forHunk: hi))
+                }
+            }
+            guard let sel = textSelection, !sel.isEmpty else { return nil }
+            let rows = snapshot.layout.rows
+            let lo = max(0, min(sel.start.rowIndex, rows.count - 1))
+            let hi = max(lo, min(sel.end.rowIndex, rows.count - 1))
+            var found: [HunkLineTarget] = []
+            for r in lo...hi {
+                let row = rows[r]
+                guard row.kind != .unchanged else { continue }
+                switch sel.scope {
+                case .sideBySide(.left):
+                    if let l = row.left, let t = model.lineLookup.byOldLine[l.number] { found.append(t) }
+                case .sideBySide(.right):
+                    if let rr = row.right, let t = model.lineLookup.byNewLine[rr.number] { found.append(t) }
+                case .unified:
+                    if row.kind == .deleted, let l = row.left, let t = model.lineLookup.byOldLine[l.number] { found.append(t) }
+                    else if row.kind == .added, let rr = row.right, let t = model.lineLookup.byNewLine[rr.number] { found.append(t) }
+                }
+            }
+            let hunks = Set(found.map(\.hunkIndex))
+            guard hunks.count == 1, let hunkIdx = hunks.first else { return nil }
+            return (hunkIdx, IndexSet(found.map(\.lineIndex)))
+        }
+
+        // MARK: Context menu
+
+        func menuNeedsUpdate(_ menu: NSMenu) {
+            menu.removeAllItems()
+            contextMenuLineText = nil
+            contextMenuLineTarget = nil
+            guard let table else { return }
+
+            if let target = lineSelectionForContextMenu() {
+                contextMenuLineTarget = target
+                let n = target.indices.count
+                let unit = n == 1 ? "Line" : "Lines"
+                if model.isStagedSource {
+                    let item = NSMenuItem(title: "Unstage \(n) Selected \(unit)", action: #selector(menuUnstageLines), keyEquivalent: "")
+                    item.target = self
+                    menu.addItem(item)
+                } else {
+                    let stageItem = NSMenuItem(title: "Stage \(n) Selected \(unit)", action: #selector(menuStageLines), keyEquivalent: "")
+                    stageItem.target = self
+                    menu.addItem(stageItem)
+                    let discardItem = NSMenuItem(title: "Discard \(n) Selected \(unit)…", action: #selector(menuDiscardLines), keyEquivalent: "")
+                    discardItem.target = self
+                    menu.addItem(discardItem)
+                }
+                menu.addItem(.separator())
+            }
+
+            let hasSelection = textSelection.map { !$0.isEmpty } ?? false
+            let copyItem = NSMenuItem(title: "Copy", action: #selector(menuCopySelection), keyEquivalent: "c")
+            copyItem.target = self
+            copyItem.isEnabled = hasSelection
+            menu.addItem(copyItem)
+
+            if let window = table.window {
+                let pt = table.convert(window.mouseLocationOutsideOfEventStream, from: nil)
+                if let hit = hitTestText(at: pt), !hit.cellText.isEmpty {
+                    contextMenuLineText = hit.cellText
+                    let lineItem = NSMenuItem(title: "Copy Line", action: #selector(menuCopyLine), keyEquivalent: "")
+                    lineItem.target = self
+                    menu.addItem(lineItem)
+                }
+            }
+
+            menu.addItem(.separator())
+            let pathItem = NSMenuItem(title: "Copy File Path", action: #selector(menuCopyFilePath), keyEquivalent: "")
+            pathItem.target = self
+            menu.addItem(pathItem)
+        }
+
+        @objc private func menuStageLines() {
+            guard let target = contextMenuLineTarget else { return }
+            model.performLineAction(.stage, hunkIndex: target.hunkIndex, lineIndices: target.indices)
+        }
+
+        @objc private func menuUnstageLines() {
+            guard let target = contextMenuLineTarget else { return }
+            model.performLineAction(.unstage, hunkIndex: target.hunkIndex, lineIndices: target.indices)
+        }
+
+        @objc private func menuDiscardLines() {
+            guard let target = contextMenuLineTarget else { return }
+            model.performLineAction(.discard, hunkIndex: target.hunkIndex, lineIndices: target.indices)
+        }
+
+        @objc private func menuCopySelection() { _ = copySelection() }
+
+        @objc private func menuCopyLine() {
+            guard let text = contextMenuLineText else { return }
+            NSPasteboard.general.clearContents()
+            NSPasteboard.general.setString(text, forType: .string)
+        }
+
+        @objc private func menuCopyFilePath() {
+            NSPasteboard.general.clearContents()
+            NSPasteboard.general.setString(model.sideB.path, forType: .string)
+        }
+
         private func scroll(to y: CGFloat, animated: Bool) {
             guard let table, let scrollView, table.numberOfRows > 0 else { return }
             let clip = scrollView.contentView
@@ -368,10 +797,65 @@ struct DiffTableView: NSViewRepresentable {
 // MARK: - AppKit views
 
 final class DiffNSTableView: NSTableView {
-    override var isOpaque: Bool { false }
+    weak var coordinator: DiffTableView.Coordinator?
 
-    /// Lets the SwiftUI buttons inside rows (hunk actions, folds) take clicks directly.
+    override var isOpaque: Bool { false }
+    override var acceptsFirstResponder: Bool { true }
+
+    /// Lets the AppKit buttons inside rows (hunk actions, folds) take clicks directly.
     override func validateProposedFirstResponder(_ responder: NSResponder, for event: NSEvent?) -> Bool { true }
+
+    override func becomeFirstResponder() -> Bool {
+        let ok = super.becomeFirstResponder()
+        coordinator?.handleFocusChange()
+        return ok
+    }
+
+    override func resignFirstResponder() -> Bool {
+        let ok = super.resignFirstResponder()
+        coordinator?.handleFocusChange()
+        return ok
+    }
+
+    override func mouseDown(with event: NSEvent) {
+        if coordinator?.handleMouseDown(event) == true { return }
+        super.mouseDown(with: event)
+    }
+
+    override func mouseDragged(with event: NSEvent) {
+        if coordinator?.handleMouseDragged(event) == true { return }
+        super.mouseDragged(with: event)
+    }
+
+    override func mouseUp(with event: NSEvent) {
+        coordinator?.handleMouseUp()
+        super.mouseUp(with: event)
+    }
+
+    override func keyDown(with event: NSEvent) {
+        if event.keyCode == 53, coordinator?.clearTextSelection() == true { return }
+        super.keyDown(with: event)
+    }
+
+    @objc func copy(_ sender: Any?) {
+        if coordinator?.copySelection() != true {
+            NSSound.beep()
+        }
+    }
+
+    override func selectAll(_ sender: Any?) {
+        coordinator?.selectAllInDiff()
+    }
+
+    override func validateUserInterfaceItem(_ item: any NSValidatedUserInterfaceItem) -> Bool {
+        if item.action == #selector(copy(_:)) {
+            return coordinator?.textSelection.map { !$0.isEmpty } ?? false
+        }
+        if item.action == #selector(selectAll(_:)) {
+            return (coordinator?.snapshot.layout.rows.isEmpty == false)
+        }
+        return super.validateUserInterfaceItem(item)
+    }
 }
 
 final class DiffTableRowView: NSTableRowView {
@@ -400,6 +884,13 @@ final class DiffCodeCellView: NSView {
         var style: DiffRowStyle
         var isCurrent: Bool
         var horizontalOffset: CGFloat
+        var searchMatches: [DiffSearchMatch] = []
+        var activeMatch: DiffSearchMatch? = nil
+        var selectionLeft: Range<Int>? = nil
+        var selectionRight: Range<Int>? = nil
+        var isSelectionFocused: Bool = true
+        var isLineSelectedLeft: Bool = false
+        var isLineSelectedRight: Bool = false
     }
 
     private(set) var content: Content?
@@ -420,7 +911,7 @@ final class DiffCodeCellView: NSView {
     override var isFlipped: Bool { true }
     override var isOpaque: Bool { false }
 
-    func configure(_ content: Content, hunk: HunkEntry?, model: DiffViewModel) {
+    func configure(_ content: Content, hunk: HunkEntry?, selectedLinesInHunk: Int = 0, model: DiffViewModel) {
         if self.content != content {
             if self.content?.row != content.row || self.content?.style != content.style { cache.removeAll() }
             self.content = content
@@ -437,7 +928,7 @@ final class DiffCodeCellView: NSView {
                 hunkBar = bar
                 return bar
             }()
-            let kind = HunkActionBarView.Kind(entry: hunk, stagedSource: model.isStagedSource)
+            let kind = HunkActionBarView.Kind(entry: hunk, stagedSource: model.isStagedSource, selectedLines: selectedLinesInHunk)
             if bar.kind != kind || bar.isHidden { needsLayout = true }
             bar.configure(kind)
             bar.isHidden = false
@@ -481,7 +972,14 @@ final class DiffCodeCellView: NSView {
         ctx.saveGState()
         ctx.clip(to: bounds)
         DiffRowRenderer(row: content.row, block: content.block, style: content.style, isCurrent: content.isCurrent,
-                        horizontalOffset: content.horizontalOffset)
+                        horizontalOffset: content.horizontalOffset,
+                        searchMatches: content.searchMatches,
+                        activeMatch: content.activeMatch,
+                        selectionLeft: content.selectionLeft,
+                        selectionRight: content.selectionRight,
+                        isSelectionFocused: content.isSelectionFocused,
+                        isLineSelectedLeft: content.isLineSelectedLeft,
+                        isLineSelectedRight: content.isLineSelectedRight)
             .draw(in: bounds, cache: cache, ctx: ctx)
         ctx.restoreGState()
     }

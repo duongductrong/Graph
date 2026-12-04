@@ -116,8 +116,11 @@ struct RepositoryToolbar: ToolbarContent {
 
     @ViewBuilder
     private var stashItems: some View {
-        Button("Stash Changes") { Task { await store.stashChanges() } }
+        Button("Stash Changes…") { store.presentStashSheet() }
             .disabled(store.status.isClean || store.isRunning(.stash))
+        Button("Quick Stash") { Task { await store.stashChanges() } }
+            .disabled(store.status.isClean || store.isRunning(.stash))
+        Divider()
         Button("Pop Latest Stash") { Task { await store.popLatestStash() } }
             .disabled(store.stashes.isEmpty || store.isRunning(.stash))
     }

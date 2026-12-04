@@ -51,8 +51,8 @@ enum DiffLoader {
             return (DiffSide(revision: head.map { .commit($0) } ?? .empty, path: p), DiffSide(revision: .index, path: p))
         case .commit(let sha, let p):
             return await previousSides(of: sha, path: p, repo: repo)
-        case .compare(let a, let b, let p):
-            return (DiffSide(revision: revision(a), path: p), DiffSide(revision: revision(b), path: p))
+        case .compare(let a, let b, let p, let oldPath):
+            return (DiffSide(revision: revision(a), path: oldPath ?? p), DiffSide(revision: revision(b), path: p))
         }
     }
 

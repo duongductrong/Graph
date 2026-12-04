@@ -8,6 +8,7 @@ struct DiffContentView: View {
     let repo: GitRepository
     let source: DiffSource
     let refreshToken: String
+    var findTriggerToken: Int = 0
     @State private var model: DiffViewModel
 
     /// - Parameters:
@@ -15,12 +16,16 @@ struct DiffContentView: View {
     ///     with the action, the hunk and the file path.
     ///   - refreshToken: changing it reloads the diff in place (scroll position is kept).
     init(repo: GitRepository, source: DiffSource, refreshToken: String = "",
-         hunkActions: ((HunkAction, HunkEntry, String) -> Void)? = nil) {
+         findTriggerToken: Int = 0,
+         hunkActions: ((HunkAction, HunkEntry, String) -> Void)? = nil,
+         lineActions: ((HunkAction, RawHunk, IndexSet, String) -> Void)? = nil) {
         self.repo = repo
         self.source = source
         self.refreshToken = refreshToken
+        self.findTriggerToken = findTriggerToken
         let m = DiffViewModel(repo: repo, source: source, hunkEditing: hunkActions != nil)
         m.hunkHandler = hunkActions
+        m.lineHandler = lineActions
         _model = State(initialValue: m)
     }
 
@@ -29,6 +34,7 @@ struct DiffContentView: View {
             .onChange(of: source) { _, s in model.setSource(s, repo: repo) }
             .onChange(of: repo.url) { _, _ in model.setSource(source, repo: repo) }
             .onChange(of: refreshToken) { _, _ in model.reloadSoon() }
+            .onChange(of: findTriggerToken) { _, _ in model.openFind() }
     }
 }
 
@@ -75,6 +81,10 @@ struct DiffBody: View {
         VStack(spacing: 0) {
             DiffBreadcrumbBar(model: model)
             Divider()
+            if model.isFindPresented {
+                DiffFindBar(model: model)
+                Divider()
+            }
             content
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             Divider()
@@ -139,7 +149,10 @@ struct DiffRowsView: View {
         let snapshot = DiffTableSnapshot(document: document, version: model.resultVersion, mode: mode,
                                          expanded: model.expanded, wrap: model.wrapLines,
                                          horizontalOffset: model.horizontalOffset, currentChange: model.currentChange,
-                                         scrollRequest: model.scrollRequest, hunkEntries: model.hunkEntries)
+                                         scrollRequest: model.scrollRequest, hunkEntries: model.hunkEntries,
+                                         findResult: model.findResult, activeMatch: model.activeFindMatch,
+                                         rowScrollTarget: model.rowScrollTarget,
+                                         selectedLines: model.selectedLines)
         // Rows are width-agnostic and drawn by AppKit: there is no `GeometryReader` here, so resizing the pane
         // (sidebar open / close, window drag) repaints the visible rows without re-running this body.
         DiffTableView(snapshot: snapshot, model: model)
@@ -249,6 +262,8 @@ struct DiffBottomBar: View {
 
     var body: some View {
         HStack(spacing: 8) {
+            Button { model.openFind() } label: { Image(systemName: "magnifyingglass") }
+                .help("Find in Diff (⌘F)")
             Toggle(isOn: $model.ignoreWhitespace) {
                 Image(systemName: "text.word.spacing")
             }

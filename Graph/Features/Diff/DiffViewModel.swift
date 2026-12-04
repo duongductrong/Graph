@@ -15,8 +15,8 @@ enum DiffViewMode: String, CaseIterable, Identifiable, Sendable {
     }
 }
 
-/// What a per-hunk button does.
-enum HunkAction: Sendable { case stage, unstage, discard }
+/// What a per-hunk / per-line button does.
+enum HunkAction: Sendable { case stage, unstage, discard, clearSelection }
 
 /// A git hunk shown next to the change block it belongs to. `hunk == nil` means the whole file
 /// (untracked files cannot be split, so they are staged in one go).
@@ -58,7 +58,7 @@ final class DiffViewModel {
     private(set) var isLoading = false
     private var sidesResolved = false
 
-    var mode = DiffPreferences.defaultMode
+    var mode = DiffPreferences.defaultMode { didSet { if oldValue != mode { recomputeFind(jumpToFirst: false) } } }
     var ignoreWhitespace = DiffPreferences.defaultIgnoreWhitespace { didSet { if oldValue != ignoreWhitespace { reload() } } }
     var wrapLines = DiffPreferences.defaultWrapLines
     var currentChange = 0
@@ -68,11 +68,38 @@ final class DiffViewModel {
     var expandedUnified: Set<Int> = []
     var horizontalOffset: CGFloat = 0
 
+    // MARK: Find in diff
+    var isFindPresented = false
+    var findQuery = "" { didSet { if oldValue != findQuery { recomputeFind(jumpToFirst: true) } } }
+    var findCaseSensitive = false { didSet { if oldValue != findCaseSensitive { recomputeFind(jumpToFirst: true) } } }
+    var findWholeWord = false { didSet { if oldValue != findWholeWord { recomputeFind(jumpToFirst: true) } } }
+    private(set) var findResult: DiffSearchResult = .empty
+    private(set) var currentMatchIndex = 0
+    var focusFindToken = 0
+    struct RowScrollTarget: Equatable {
+        let token: Int
+        let rowIndex: Int
+        let column: Int?
+    }
+    private(set) var rowScrollTarget: RowScrollTarget?
+    private var rowScrollToken = 0
+
+    var activeFindMatch: DiffSearchMatch? {
+        guard isFindPresented, findResult.matches.indices.contains(currentMatchIndex) else { return nil }
+        return findResult.matches[currentMatchIndex]
+    }
+
     /// Hunk buttons are only offered for working-copy diffs that opt in (the Changes screen).
     var hunkEditing = false
     /// Block index -> hunk, for the current document.
     private(set) var hunkEntries: [Int: HunkEntry] = [:]
+    /// Lookup from 1-based old/new line numbers to `(hunkIndex, lineIndex)` for line-level staging.
+    private(set) var lineLookup: (byOldLine: [Int: HunkLineTarget], byNewLine: [Int: HunkLineTarget]) = ([:], [:])
+    /// Individual changed lines currently selected in the gutter for line-level staging/unstaging/discarding.
+    private(set) var selectedLines: Set<HunkLineTarget> = []
+    @ObservationIgnored var lastSelectedLine: HunkLineTarget?
     @ObservationIgnored var hunkHandler: ((HunkAction, HunkEntry, String) -> Void)?
+    @ObservationIgnored var lineHandler: ((HunkAction, RawHunk, IndexSet, String) -> Void)?
 
     private var loadTask: Task<Void, Never>?
     private var reloadDebounce: Task<Void, Never>?
@@ -93,7 +120,7 @@ final class DiffViewModel {
         case .workingTree: sideA = DiffSide(revision: .index, path: p); sideB = DiffSide(revision: .workingTree, path: p)
         case .staged: sideA = DiffSide(revision: .empty, path: p); sideB = DiffSide(revision: .index, path: p)
         case .commit(let sha, _): sideA = DiffSide(revision: .empty, path: p); sideB = DiffSide(revision: .commit(sha), path: p)
-        case .compare(let a, let b, _): sideA = DiffSide(revision: .commit(a), path: p); sideB = DiffSide(revision: .commit(b), path: p)
+        case .compare(let a, let b, _, let oldPath): sideA = DiffSide(revision: .commit(a), path: oldPath ?? p); sideB = DiffSide(revision: .commit(b), path: p)
         }
     }
 
@@ -170,11 +197,87 @@ final class DiffViewModel {
         expandedSideBySide = []
         expandedUnified = []
         horizontalOffset = 0
+        selectedLines = []
+        lastSelectedLine = nil
     }
 
     var isStagedSource: Bool { if case .staged = source { true } else { false } }
 
-    func performHunk(_ action: HunkAction, _ entry: HunkEntry) { hunkHandler?(action, entry, source.path) }
+    var canSelectLines: Bool {
+        hunkEditing && !ignoreWhitespace && (!lineLookup.byOldLine.isEmpty || !lineLookup.byNewLine.isEmpty)
+    }
+
+    func selectedLineIndices(forHunk hunkIndex: Int) -> IndexSet {
+        var set = IndexSet()
+        for t in selectedLines where t.hunkIndex == hunkIndex {
+            set.insert(t.lineIndex)
+        }
+        return set
+    }
+
+    func toggleLine(_ target: HunkLineTarget) {
+        if selectedLines.contains(target) {
+            selectedLines.remove(target)
+        } else {
+            selectedLines.insert(target)
+        }
+        lastSelectedLine = target
+    }
+
+    func setLine(_ target: HunkLineTarget, selected: Bool) {
+        if selected { selectedLines.insert(target) }
+        else { selectedLines.remove(target) }
+        lastSelectedLine = target
+    }
+
+    func selectLineRange(to target: HunkLineTarget) {
+        guard let anchor = lastSelectedLine, anchor.hunkIndex == target.hunkIndex,
+              let hunk = hunkEntries.values.compactMap(\.hunk).first(where: { $0.index == target.hunkIndex }) else {
+            toggleLine(target)
+            return
+        }
+        let lo = min(anchor.lineIndex, target.lineIndex)
+        let hi = max(anchor.lineIndex, target.lineIndex)
+        for entry in hunk.numberedLines() where entry.index >= lo && entry.index <= hi && (entry.kind == "+" || entry.kind == "-") {
+            selectedLines.insert(HunkLineTarget(hunkIndex: target.hunkIndex, lineIndex: entry.index))
+        }
+        lastSelectedLine = target
+    }
+
+    func clearSelectedLines() {
+        guard !selectedLines.isEmpty else { return }
+        selectedLines = []
+        lastSelectedLine = nil
+    }
+
+    func performHunk(_ action: HunkAction, _ entry: HunkEntry) {
+        if action == .clearSelection {
+            if let hunk = entry.hunk {
+                selectedLines = selectedLines.filter { $0.hunkIndex != hunk.index }
+            } else {
+                clearSelectedLines()
+            }
+            return
+        }
+        if let hunk = entry.hunk {
+            let indices = selectedLineIndices(forHunk: hunk.index)
+            if !indices.isEmpty, let lineHandler {
+                lineHandler(action, hunk, indices, source.path)
+                selectedLines = selectedLines.filter { $0.hunkIndex != hunk.index }
+                return
+            }
+        }
+        hunkHandler?(action, entry, source.path)
+    }
+
+    /// Applies a line action directly to a specific hunk + line indices (e.g. from context menu).
+    func performLineAction(_ action: HunkAction, hunkIndex: Int, lineIndices: IndexSet) {
+        guard !lineIndices.isEmpty,
+              let hunk = hunkEntries.values.compactMap(\.hunk).first(where: { $0.index == hunkIndex }),
+              let lineHandler else { return }
+        lineHandler(action, hunk, lineIndices, source.path)
+        selectedLines = selectedLines.filter { $0.hunkIndex != hunkIndex }
+    }
 
     /// Reloads shortly after the last call, so the several triggers a single stage / unstage fires
     /// (status change, explicit refresh) result in one load instead of a cancelled one plus a real one.
@@ -227,7 +330,19 @@ final class DiffViewModel {
     private func publish(_ r: DiffLoadResult, entries: [Int: HunkEntry], keepPosition: Bool, firstPublish: Bool) {
         result = r
         hunkEntries = entries
+        let allHunks = entries.values.compactMap(\.hunk)
+        lineLookup = HunkPatch.lineLookup(hunks: allHunks)
+        if !selectedLines.isEmpty {
+            let validHunks = Set(allHunks.map(\.index))
+            selectedLines = selectedLines.filter { validHunks.contains($0.hunkIndex) }
+        }
         resultVersion += 1
+        if isFindPresented && !findQuery.isEmpty {
+            recomputeFind(jumpToFirst: false)
+        } else if !findResult.isEmpty {
+            findResult = .empty
+            currentMatchIndex = 0
+        }
         if let d = document, !d.blocks.isEmpty {
             currentChange = min(currentChange, d.blocks.count - 1)
             if !keepPosition, firstPublish { scrollRequest += 1 }
@@ -260,4 +375,65 @@ final class DiffViewModel {
         expanded = Set(l.collapsible.indices)
     }
     func collapseAll() { expanded = [] }
+
+    // MARK: Find
+
+    func openFind() {
+        isFindPresented = true
+        focusFindToken &+= 1
+        if !findQuery.isEmpty {
+            recomputeFind(jumpToFirst: false)
+        }
+    }
+
+    func closeFind() {
+        isFindPresented = false
+        findResult = .empty
+        currentMatchIndex = 0
+    }
+
+    func nextMatch() {
+        guard !findResult.isEmpty else { return }
+        currentMatchIndex = (currentMatchIndex + 1) % findResult.count
+        revealCurrentMatch()
+    }
+
+    func previousMatch() {
+        guard !findResult.isEmpty else { return }
+        currentMatchIndex = (currentMatchIndex - 1 + findResult.count) % findResult.count
+        revealCurrentMatch()
+    }
+
+    private func recomputeFind(jumpToFirst: Bool) {
+        guard isFindPresented, !findQuery.isEmpty, let layout else {
+            findResult = .empty
+            currentMatchIndex = 0
+            return
+        }
+        findResult = DiffSearch.search(
+            query: findQuery,
+            in: layout,
+            sideBySide: mode == .sideBySide,
+            caseSensitive: findCaseSensitive,
+            wholeWord: findWholeWord
+        )
+        if findResult.isEmpty {
+            currentMatchIndex = 0
+        } else if jumpToFirst || currentMatchIndex >= findResult.count {
+            currentMatchIndex = 0
+            if jumpToFirst { revealCurrentMatch() }
+        }
+    }
+
+    private func revealCurrentMatch() {
+        guard let match = activeFindMatch, let layout else { return }
+        if let foldIndex = layout.collapsible.firstIndex(where: { $0.contains(match.rowIndex) }),
+           !expanded.contains(foldIndex) {
+            var next = expanded
+            next.insert(foldIndex)
+            expanded = next
+        }
+        rowScrollToken &+= 1
+        rowScrollTarget = RowScrollTarget(token: rowScrollToken, rowIndex: match.rowIndex, column: match.range.lowerBound)
+    }
 }

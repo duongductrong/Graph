@@ -23,11 +23,13 @@ struct WorkspaceWindow: View {
             } else {
                 // Every restored tab gets its store now (cheap); only the visible one loads history.
                 workspace.hydrateStores()
+                workspace.syncWatchers()
             }
             openLaunchArgument()
         }
         .onDisappear {
             workspace.isWindowKey = false
+            workspace.stopAllWatchers()
         }
         .onChange(of: activeState, initial: true) { _, state in
             workspace.isWindowKey = (state == .key)
@@ -347,10 +349,21 @@ private struct RepositoryPrompts: View {
             .sheet(item: $store.worktreeEditor) { mode in
                 WorktreeEditorSheet(store: store, mode: mode)
             }
+            .sheet(item: $store.stashSheetRequest) { request in
+                StashSheet(store: store, request: request)
+            }
+            .sheet(item: $store.interactiveRebaseRequest) { request in
+                InteractiveRebaseSheet(store: store, request: request)
+            }
             .onChange(of: store.diffRequest) { _, source in
                 guard let source else { return }
                 openWindow(id: "diff", value: DiffWindowRequest(repoPath: store.repo.url.path, source: source))
                 store.diffRequest = nil
+            }
+            .onChange(of: store.compareRequest) { _, request in
+                guard let request else { return }
+                openWindow(id: "compare", value: request)
+                store.compareRequest = nil
             }
     }
 

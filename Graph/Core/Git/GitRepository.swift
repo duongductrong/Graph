@@ -85,6 +85,21 @@ struct GitRepository: Sendable {
         try await git.run(args, allowedExitCodes: allowedExitCodes)
     }
 
+    /// Resolves the canonical `.git` directory and shared common directory (differs for linked worktrees).
+    func gitDirectories() async throws -> (gitDir: URL, commonDir: URL) {
+        let out = try await git.run(["rev-parse", "--git-dir", "--git-common-dir"])
+        let lines = out.components(separatedBy: "\n")
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+        func resolve(_ raw: String) -> URL {
+            let candidate = raw.hasPrefix("/") ? URL(fileURLWithPath: raw) : url.appendingPathComponent(raw)
+            return URL(fileURLWithPath: Self.canonicalPath(candidate.path))
+        }
+        let gitDir = lines.indices.contains(0) ? resolve(lines[0]) : URL(fileURLWithPath: Self.canonicalPath(url.appendingPathComponent(".git").path))
+        let commonDir = lines.indices.contains(1) ? resolve(lines[1]) : gitDir
+        return (gitDir, commonDir)
+    }
+
     // MARK: - History
 
     private static let fieldSep = "\u{1f}"
@@ -128,6 +143,37 @@ struct GitRepository: Sendable {
     func commitFiles(_ sha: String) async throws -> [CommitFile] {
         let nameStatus = try await git.run(["show", "--format=", "--name-status", "-M", "--first-parent", sha])
         let numstat = try await git.run(["show", "--format=", "--numstat", "-M", "--first-parent", sha])
+        return Self.parseChangedFiles(nameStatus: nameStatus, numstat: numstat)
+    }
+
+    /// Files changed between two refs (or between `base` and the working tree when `target` is empty).
+    func compareFiles(from base: String, to target: String, mode: CompareMode = .twoDot) async throws -> [CommitFile] {
+        let rangeArgs: [String]
+        if target.isEmpty {
+            rangeArgs = [base]
+        } else {
+            rangeArgs = [mode == .threeDot ? "\(base)...\(target)" : "\(base)..\(target)"]
+        }
+        async let ns = git.run(["diff", "--name-status", "-M"] + rangeArgs)
+        async let num = git.run(["diff", "--numstat", "-M"] + rangeArgs)
+        let (nameStatus, numstat) = try await (ns, num)
+        return Self.parseChangedFiles(nameStatus: nameStatus, numstat: numstat)
+    }
+
+    /// Common ancestor commit SHA of `a` and `b`, or `nil` when they share no history.
+    func mergeBase(_ a: String, _ b: String) async throws -> String? {
+        let out = try await git.run(["merge-base", a, b], allowedExitCodes: [0, 1, 128])
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        return out.count == 40 ? out : nil
+    }
+
+    /// Commits reachable from `target` but not `base`.
+    func commitsBetween(from base: String, to target: String, limit: Int = 500) async throws -> [Commit] {
+        guard !target.isEmpty else { return [] }
+        return try await log(limit: limit, all: false, ref: "\(base)..\(target)")
+    }
+
+    static func parseChangedFiles(nameStatus: String, numstat: String) -> [CommitFile] {
         var stats: [String: (Int, Int)] = [:]
         for line in numstat.split(separator: "\n") {
             let p = line.split(separator: "\t", maxSplits: 2).map(String.init)
@@ -367,7 +413,7 @@ struct GitRepository: Sendable {
             let parents = try await commit(sha)?.parents ?? []
             if let p = parents.first { args += [p, sha, "--", path] }
             else { args = ["show", "--format=", "--no-color", "-U\(context)", sha, "--", path] }
-        case .compare(let a, let b, let path):
+        case .compare(let a, let b, let path, _):
             args += [a, b, "--", path]
         }
         return try await git.run(args)
@@ -432,6 +478,27 @@ struct GitRepository: Sendable {
                            stderr: "This hunk no longer matches the file, so nothing was changed. The diff has been refreshed.")
         }
         let patch = HunkPatch.patch(header: current.header, hunk: target, reverse: op != .stage)
+        var args = ["apply", "--recount", "--whitespace=nowarn"]
+        switch op {
+        case .stage: args.append("--cached")
+        case .unstage: args += ["--cached", "-R"]
+        case .discard: args.append("-R")
+        }
+        args.append("-")
+        try await git.runData(args, stdin: HunkPatch.data(patch))
+    }
+
+    /// Stages, unstages or discards only the selected lines inside `hunk`.
+    func applyLines(_ op: HunkOperation, path: String, hunk: RawHunk, selectedLines: IndexSet) async throws {
+        let current = try await hunkDiff(path: path, staged: op == .unstage)
+        guard let target = HunkPatch.locate(hunk, in: current.hunks) else {
+            throw GitError(command: "apply", status: 1,
+                           stderr: "This hunk no longer matches the file, so nothing was changed. The diff has been refreshed.")
+        }
+        guard let patch = HunkPatch.linePatch(header: current.header, hunk: target,
+                                              selectedLines: selectedLines, reverse: op != .stage) else {
+            return
+        }
         var args = ["apply", "--recount", "--whitespace=nowarn"]
         switch op {
         case .stage: args.append("--cached")
@@ -640,23 +707,145 @@ struct GitRepository: Sendable {
     }
 
     func continueOperation(_ op: RepoOperation) async throws {
-        try await git.run([op.command, "--continue"])
+        try await git.run([op.command, "--continue"], environment: ["GIT_EDITOR": "true"])
+        if op == .rebase, try await currentOperation() == nil {
+            await cleanupInteractiveRebaseArtifacts()
+        }
     }
     func skipOperation(_ op: RepoOperation) async throws {
         guard op.canSkip else { return }
-        try await git.run([op.command, "--skip"])
+        try await git.run([op.command, "--skip"], environment: ["GIT_EDITOR": "true"])
+        if op == .rebase, try await currentOperation() == nil {
+            await cleanupInteractiveRebaseArtifacts()
+        }
     }
     func abortOperation(_ op: RepoOperation) async throws {
         try await git.run([op.command, "--abort"])
+        if op == .rebase {
+            await cleanupInteractiveRebaseArtifacts()
+        }
+    }
+
+    // MARK: Interactive rebase
+
+    /// True when `ancestor` is an ancestor of `descendant` (or equal to it).
+    func isAncestor(_ ancestor: String, of descendant: String) async throws -> Bool {
+        let count = try await git.run(["rev-list", "--count", "\(descendant)..\(ancestor)"], allowedExitCodes: [0, 128])
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        return count == "0"
+    }
+
+    /// Commits from `baseSHA` (exclusive) up to `HEAD` in oldest-first order. Pass `nil` for `--root`.
+    func rebaseableCommits(onto baseSHA: String?) async throws -> [Commit] {
+        var args = ["log", "--reverse", "--topo-order",
+                    "--format=%H\u{1f}%P\u{1f}%an\u{1f}%ae\u{1f}%at\u{1f}%s\u{1f}%b\u{1e}"]
+        if let baseSHA {
+            args.append("\(baseSHA)..HEAD")
+        } else {
+            args.append("HEAD")
+        }
+        let out = try await git.run(args, allowedExitCodes: [0, 128])
+        return Self.parseLog(out)
+    }
+
+    /// Subset of `shas` already contained in at least one remote-tracking branch.
+    func publishedSHAs(among shas: [String]) async throws -> Set<String> {
+        guard !shas.isEmpty else { return [] }
+        let out = try await git.run(["rev-list", "--remotes"], allowedExitCodes: [0, 128])
+        let remoteSet = Set(out.split(separator: "\n").map(String.init))
+        return Set(shas.filter { remoteSet.contains($0) })
+    }
+
+    /// Executes an interactive rebase completely non-interactively using `GIT_SEQUENCE_EDITOR` and `GIT_EDITOR=true`.
+    func runInteractiveRebase(_ plan: InteractiveRebasePlan) async throws {
+        if let err = plan.validate() {
+            throw GitError(command: "rebase -i", status: 1, stderr: err.description)
+        }
+        let dirs = try await gitDirectories()
+        let msgDir = dirs.gitDir.appendingPathComponent("graph-rebase-msgs", isDirectory: true)
+        try? FileManager.default.removeItem(at: msgDir)
+        try FileManager.default.createDirectory(at: msgDir, withIntermediateDirectories: true)
+
+        let built = plan.buildTodoAndMessages(messageDirectory: msgDir)
+        for (fileURL, content) in built.messageFiles {
+            try content.write(to: fileURL, atomically: true, encoding: .utf8)
+        }
+        let todoURL = msgDir.appendingPathComponent("todo.txt")
+        try built.todo.write(to: todoURL, atomically: true, encoding: .utf8)
+
+        let seqScriptURL = msgDir.appendingPathComponent("sequence-editor.sh")
+        let script = "#!/bin/sh\ncp \(InteractiveRebasePlan.shellQuote(todoURL.path)) \"$1\"\n"
+        try script.write(to: seqScriptURL, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: seqScriptURL.path)
+
+        var args = ["rebase", "-i"]
+        if plan.autostash { args.append("--autostash") }
+        if let onto = plan.onto {
+            args.append(onto)
+        } else {
+            args.append("--root")
+        }
+
+        let env = [
+            "GIT_SEQUENCE_EDITOR": seqScriptURL.path,
+            "GIT_EDITOR": "true",
+        ]
+
+        do {
+            try await git.run(args, environment: env)
+            await cleanupInteractiveRebaseArtifacts()
+        } catch {
+            // Keep `graph-rebase-msgs` if git paused on conflicts so `--continue` can finish `exec` steps.
+            if (try? await currentOperation()) != .rebase {
+                await cleanupInteractiveRebaseArtifacts()
+            }
+            throw error
+        }
+    }
+
+    func cleanupInteractiveRebaseArtifacts() async {
+        guard let dirs = try? await gitDirectories() else { return }
+        let msgDir = dirs.gitDir.appendingPathComponent("graph-rebase-msgs", isDirectory: true)
+        try? FileManager.default.removeItem(at: msgDir)
     }
 
     // MARK: - Stash
 
+    struct StashOptions: Equatable, Sendable {
+        var message: String = ""
+        var includeUntracked: Bool = true
+        var keepIndex: Bool = false
+        var stagedOnly: Bool = false
+        var paths: [String] = []
+
+        var arguments: [String] {
+            var args = ["stash", "push"]
+            if stagedOnly {
+                args.append("--staged")
+            } else {
+                if includeUntracked { args.append("-u") }
+                if keepIndex { args.append("--keep-index") }
+            }
+            let trimmed = message.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !trimmed.isEmpty {
+                args += ["-m", trimmed]
+            }
+            var seen = Set<String>()
+            let uniquePaths = paths.filter { !$0.isEmpty && seen.insert($0).inserted }
+            if !uniquePaths.isEmpty {
+                args.append("--")
+                args.append(contentsOf: uniquePaths)
+            }
+            return args
+        }
+    }
+
+    func stashPush(_ options: StashOptions) async throws {
+        try await git.run(options.arguments)
+    }
+
     func stashPush(message: String? = nil, includeUntracked: Bool = true) async throws {
-        var args = ["stash", "push"]
-        if includeUntracked { args.append("-u") }
-        if let message, !message.isEmpty { args += ["-m", message] }
-        try await git.run(args)
+        try await stashPush(StashOptions(message: message ?? "", includeUntracked: includeUntracked))
     }
     func stashPop(_ ref: String = "stash@{0}") async throws { try await git.run(["stash", "pop", ref]) }
     func stashApply(_ ref: String) async throws { try await git.run(["stash", "apply", ref]) }
