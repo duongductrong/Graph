@@ -153,6 +153,10 @@ final class RepositoryStore {
     var branchFilter: String? = nil        // nil = show all
     var searchText = ""
 
+    enum ToolbarAction: Hashable {
+        case fetch, pull, push, stash, newBranch, refresh
+    }
+
     var isLoading = false
     /// False until the first `reload()` finishes, so a store created ahead of its first visit shows a loading
     /// state (not "No Commits") and the workspace knows it still owes the tab a load.
@@ -160,8 +164,30 @@ final class RepositoryStore {
     /// Set when something outside the app may have changed the repository while this tab was in the background.
     var needsRefresh = false
     private(set) var lastLoadedAt: Date?
-    var busyOperation: String?             // "Fetching…" etc.
+    var busyOperation: String?             // "Checking out…" etc. (non-toolbar operations shown in the center pill)
+    private var runningToolbarActions: [ToolbarAction: Int] = [:]
     var toast: Toast?
+
+    func isRunning(_ action: ToolbarAction) -> Bool {
+        (runningToolbarActions[action] ?? 0) > 0
+    }
+
+    var isBusy: Bool {
+        busyOperation != nil || !runningToolbarActions.isEmpty
+    }
+
+    private func beginToolbarAction(_ action: ToolbarAction) {
+        runningToolbarActions[action, default: 0] += 1
+    }
+
+    private func endToolbarAction(_ action: ToolbarAction) {
+        let remaining = (runningToolbarActions[action] ?? 1) - 1
+        if remaining > 0 {
+            runningToolbarActions[action] = remaining
+        } else {
+            runningToolbarActions.removeValue(forKey: action)
+        }
+    }
 
     /// Diff window request (opened from history / changes).
     var diffRequest: DiffSource?
@@ -280,12 +306,12 @@ final class RepositoryStore {
 
     func stashChanges() async {
         guard !status.isClean else { return }
-        await perform("Stashing…", success: "Changes stashed") { try await $0.stashPush() }
+        await perform("Stashing…", success: "Changes stashed", toolbarAction: .stash) { try await $0.stashPush() }
     }
 
     func popLatestStash() async {
         guard !stashes.isEmpty else { return }
-        await perform("Popping stash…", success: "Stash applied") { try await $0.stashPop() }
+        await perform("Popping stash…", success: "Stash applied", toolbarAction: .stash) { try await $0.stashPop() }
     }
 
     func stageAllChanges() async {
@@ -313,6 +339,12 @@ final class RepositoryStore {
         hasLoadedOnce = true
         needsRefresh = false
         lastLoadedAt = date
+    }
+
+    func refresh() async {
+        beginToolbarAction(.refresh)
+        defer { endToolbarAction(.refresh) }
+        await reload()
     }
 
     func reload() async {
@@ -423,9 +455,20 @@ final class RepositoryStore {
     @discardableResult
     func perform(_ label: String, success: String? = nil, reload scope: ReloadScope = .full,
                  remote: String? = nil, failurePrefix: String? = nil,
+                 toolbarAction: ToolbarAction? = nil,
                  _ op: @escaping @Sendable (GitRepository) async throws -> Void) async -> Bool {
-        busyOperation = label
-        defer { busyOperation = nil }
+        if let toolbarAction {
+            beginToolbarAction(toolbarAction)
+        } else {
+            busyOperation = label
+        }
+        defer {
+            if let toolbarAction {
+                endToolbarAction(toolbarAction)
+            } else if busyOperation == label {
+                busyOperation = nil
+            }
+        }
         var failed = false
         var succeeded = false
         var unsavedHost: String?
@@ -441,7 +484,7 @@ final class RepositoryStore {
         } catch {
             failed = true
             show(error, remote: remote, prefix: failurePrefix) { [weak self] in
-                await self?.perform(label, success: success, reload: scope, remote: remote, failurePrefix: failurePrefix, op)
+                await self?.perform(label, success: success, reload: scope, remote: remote, failurePrefix: failurePrefix, toolbarAction: toolbarAction, op)
             }
         }
         switch scope {
@@ -532,19 +575,19 @@ final class RepositoryStore {
 
     func fetch() async {
         let prune = GitSettings.prunesOnFetch()
-        await perform("Fetching…", success: "Fetched all remotes") { try await $0.fetch(prune: prune) }
+        await perform("Fetching…", success: "Fetched all remotes", toolbarAction: .fetch) { try await $0.fetch(prune: prune) }
     }
 
     func fetch(remote name: String, failurePrefix: String? = nil) async {
         let prune = GitSettings.prunesOnFetch()
-        await perform("Fetching \(name)…", success: "Fetched \(name)", remote: name, failurePrefix: failurePrefix) {
+        await perform("Fetching \(name)…", success: "Fetched \(name)", remote: name, failurePrefix: failurePrefix, toolbarAction: .fetch) {
             try await $0.fetch(remote: name, prune: prune)
         }
     }
 
     func pull(_ mode: GitRepository.PullMode? = nil) async {
         let mode = mode ?? pullMode
-        await perform("Pulling (\(mode.title.lowercased()))…", success: "Pulled") { try await $0.pull(mode: mode) }
+        await perform("Pulling (\(mode.title.lowercased()))…", success: "Pulled", toolbarAction: .pull) { try await $0.pull(mode: mode) }
     }
 
     func push(forceWithLease: Bool = false) async {
@@ -559,8 +602,15 @@ final class RepositoryStore {
         }
         let publishing = status.upstream == nil
         await perform(forceWithLease ? "Force pushing…" : "Pushing…",
-                      success: forceWithLease ? "Force pushed" : (publishing ? "Pushed and set upstream" : "Pushed")) {
+                      success: forceWithLease ? "Force pushed" : (publishing ? "Pushed and set upstream" : "Pushed"),
+                      toolbarAction: .push) {
             try await $0.push(forceWithLease: forceWithLease)
+        }
+    }
+
+    func push(setUpstream branch: String) async {
+        await perform("Pushing…", success: "Pushed \(branch)", toolbarAction: .push) {
+            try await $0.push(setUpstream: branch)
         }
     }
 

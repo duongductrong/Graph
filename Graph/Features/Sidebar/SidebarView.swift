@@ -979,7 +979,7 @@ private struct SidebarRowHost: View {
         Button("Create Branch from…") { actions.createBranchFrom(ref) }
         Button("Rename…") { actions.renameBranch(ref) }
         Divider()
-        Button("Push (Set Upstream)") { actions.run("Pushing…", "Pushed \(name)") { try await $0.push(setUpstream: name) } }
+        Button("Push (Set Upstream)") { Task { await store.push(setUpstream: name) } }
         Divider()
         Button("Copy Name") { actions.copy(name) }
         Button("Delete…", role: .destructive) { actions.deleteBranch(ref) }

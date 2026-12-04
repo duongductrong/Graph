@@ -90,7 +90,7 @@ final class RepositoryTab: Identifiable {
     /// Only user-initiated operations (fetch, pull, checkout…). Background refreshes stay silent so a tab
     /// switch never pops a spinner into the strip.
     var isBusy: Bool {
-        store?.busyOperation != nil
+        store?.isBusy ?? false
     }
 }
 

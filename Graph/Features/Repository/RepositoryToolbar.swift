@@ -1,3 +1,4 @@
+import AppKit
 import SwiftUI
 
 struct RepositoryToolbar: ToolbarContent {
@@ -7,6 +8,13 @@ struct RepositoryToolbar: ToolbarContent {
     @FocusState private var branchNameFocused: Bool
 
     var body: some ToolbarContent {
+        let isFetching = store.isRunning(.fetch)
+        let isPulling = store.isRunning(.pull)
+        let isPushing = store.isRunning(.push)
+        let isStashing = store.isRunning(.stash)
+        let isCreatingBranch = store.isRunning(.newBranch)
+        let isRefreshing = store.isRunning(.refresh)
+
         QuickLaunchToolbar(store: store)
 
         ToolbarItem(placement: .principal) {
@@ -16,9 +24,13 @@ struct RepositoryToolbar: ToolbarContent {
         ToolbarItemGroup(placement: .primaryAction) {
             Button {
                 Task { await store.fetch() }
-            } label: { Label("Fetch", systemImage: "arrow.triangle.2.circlepath") }
-            .help("Fetch all remotes (⇧⌘F)")
-            .pointingHandCursor()
+            } label: {
+                toolbarIcon("Fetch", symbol: "arrow.triangle.2.circlepath", loading: isFetching)
+            }
+            .disabled(isFetching)
+            .overlay { toolbarSpinner(visible: isFetching) }
+            .help(isFetching ? "Fetching…" : "Fetch all remotes (⇧⌘F)")
+            .pointingHandCursor(!isFetching)
 
             Menu {
                 ForEach(GitRepository.PullMode.allCases) { mode in
@@ -29,54 +41,75 @@ struct RepositoryToolbar: ToolbarContent {
                     ForEach(GitRepository.PullMode.allCases) { Text($0.title).tag($0.rawValue) }
                 }
             } label: {
-                remoteLabel("Pull", symbol: "arrow.down", count: store.status.behind)
+                remoteLabel("Pull", symbol: "arrow.down", count: store.status.behind, loading: isPulling)
             } primaryAction: {
                 Task { await store.pull() }
             }
-            .help(pullHelp)
-            .pointingHandCursor()
+            .disabled(isPulling)
+            .overlay(alignment: .leading) { toolbarSpinner(visible: isPulling, leading: 10) }
+            .help(isPulling ? "Pulling…" : pullHelp)
+            .pointingHandCursor(!isPulling)
 
             Menu {
                 Button("Push") { Task { await store.push() } }
                 Button("Force Push (with Lease)…") { store.confirmForcePush = true }
                     .disabled(store.status.branch == nil)
             } label: {
-                remoteLabel("Push", symbol: "arrow.up", count: store.status.ahead)
+                remoteLabel("Push", symbol: "arrow.up", count: store.status.ahead, loading: isPushing)
             } primaryAction: {
                 Task { await store.push() }
             }
-            .help(pushHelp)
-            .pointingHandCursor()
+            .disabled(isPushing)
+            .overlay(alignment: .leading) { toolbarSpinner(visible: isPushing, leading: 10) }
+            .help(isPushing ? "Pushing…" : pushHelp)
+            .pointingHandCursor(!isPushing)
         }
 
         ToolbarItemGroup(placement: .primaryAction) {
             if store.isCompactWindow {
+                let isMoreBusy = isStashing || isCreatingBranch || isRefreshing
                 Menu {
                     stashItems
                     Divider()
                     Button { store.showNewBranchPopover = true } label: { Label("New Branch…", systemImage: "arrow.branch") }
-                    Button { Task { await store.reload() } } label: { Label("Refresh", systemImage: "arrow.clockwise") }
+                        .disabled(isCreatingBranch)
+                    Button { Task { await store.refresh() } } label: { Label("Refresh", systemImage: "arrow.clockwise") }
+                        .disabled(isRefreshing)
                 } label: {
-                    Label("More", systemImage: "ellipsis.circle")
+                    toolbarIcon("More", symbol: "ellipsis.circle", loading: isMoreBusy)
                 }
-                .help("Stash, new branch, refresh")
-                .pointingHandCursor()
+                .disabled(isMoreBusy)
+                .overlay(alignment: .leading) { toolbarSpinner(visible: isMoreBusy, leading: 10) }
+                .help(isMoreBusy ? "Working…" : "Stash, new branch, refresh")
+                .pointingHandCursor(!isMoreBusy)
                 .popover(isPresented: $store.showNewBranchPopover, arrowEdge: .bottom) { newBranchPopover }
             } else {
-                Menu { stashItems } label: { Label("Stash", systemImage: "tray.and.arrow.down") }
-                    .help("Stash (⇧⌘S / ⌥⇧⌘S)")
-                    .pointingHandCursor()
+                Menu { stashItems } label: {
+                    toolbarIcon("Stash", symbol: "tray.and.arrow.down", loading: isStashing)
+                }
+                .disabled(isStashing)
+                .overlay(alignment: .leading) { toolbarSpinner(visible: isStashing, leading: 11) }
+                .help(isStashing ? "Stashing…" : "Stash (⇧⌘S / ⌥⇧⌘S)")
+                .pointingHandCursor(!isStashing)
 
-                Button { store.showNewBranchPopover = true } label: { Label("New Branch", systemImage: "arrow.branch") }
-                    .help("Create a branch from HEAD (⌘N)")
-                    .pointingHandCursor()
-                    .popover(isPresented: $store.showNewBranchPopover, arrowEdge: .bottom) { newBranchPopover }
+                Button { store.showNewBranchPopover = true } label: {
+                    toolbarIcon("New Branch", symbol: "arrow.branch", loading: isCreatingBranch)
+                }
+                .disabled(isCreatingBranch)
+                .overlay { toolbarSpinner(visible: isCreatingBranch) }
+                .help(isCreatingBranch ? "Creating branch…" : "Create a branch from HEAD (⌘N)")
+                .pointingHandCursor(!isCreatingBranch)
+                .popover(isPresented: $store.showNewBranchPopover, arrowEdge: .bottom) { newBranchPopover }
 
                 Button {
-                    Task { await store.reload() }
-                } label: { Label("Refresh", systemImage: "arrow.clockwise") }
-                .help("Reload repository (⌘R)")
-                .pointingHandCursor()
+                    Task { await store.refresh() }
+                } label: {
+                    toolbarIcon("Refresh", symbol: "arrow.clockwise", loading: isRefreshing)
+                }
+                .disabled(isRefreshing)
+                .overlay { toolbarSpinner(visible: isRefreshing) }
+                .help(isRefreshing ? "Refreshing…" : "Reload repository (⌘R)")
+                .pointingHandCursor(!isRefreshing)
             }
         }
     }
@@ -84,21 +117,61 @@ struct RepositoryToolbar: ToolbarContent {
     @ViewBuilder
     private var stashItems: some View {
         Button("Stash Changes") { Task { await store.stashChanges() } }
-            .disabled(store.status.isClean)
+            .disabled(store.status.isClean || store.isRunning(.stash))
         Button("Pop Latest Stash") { Task { await store.popLatestStash() } }
-            .disabled(store.stashes.isEmpty)
+            .disabled(store.stashes.isEmpty || store.isRunning(.stash))
+    }
+
+    @ViewBuilder
+    private func toolbarIcon(_ title: String, symbol: String, loading: Bool) -> some View {
+        if loading {
+            Image(nsImage: Self.blankSymbol(symbol))
+                .accessibilityLabel("\(title), in progress")
+        } else {
+            Label(title, systemImage: symbol)
+        }
     }
 
     /// Icon plus the ahead/behind count, so remote state is visible without opening anything.
-    private func remoteLabel(_ title: String, symbol: String, count: Int) -> some View {
+    private func remoteLabel(_ title: String, symbol: String, count: Int, loading: Bool) -> some View {
         HStack(spacing: 4) {
-            Image(systemName: symbol)
+            if loading {
+                Image(nsImage: Self.blankSymbol(symbol))
+            } else {
+                Image(systemName: symbol)
+            }
             if count > 0 {
                 Text("\(count)").appFont(.caption, .semibold).monospacedDigit()
             }
         }
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel(count > 0 ? "\(title), \(count)" : title)
+        .accessibilityLabel(loading ? "\(title), in progress" : (count > 0 ? "\(title), \(count)" : title))
+    }
+
+    @ViewBuilder
+    private func toolbarSpinner(visible: Bool, leading: CGFloat = 0) -> some View {
+        if visible {
+            ProgressView()
+                .controlSize(.small)
+                .padding(.leading, leading)
+                .allowsHitTesting(false)
+        }
+    }
+
+    /// Transparent placeholder matching the SF Symbol's exact bounds so AppKit toolbar controls
+    /// (especially `Menu` / `NSSegmentedControl`, which drop `ProgressView` from their label) keep their
+    /// width and draw nothing behind the overlaid spinner.
+    @MainActor
+    private static var blankSymbolCache: [String: NSImage] = [:]
+
+    @MainActor
+    private static func blankSymbol(_ name: String) -> NSImage {
+        if let cached = blankSymbolCache[name] { return cached }
+        let size = NSImage(systemSymbolName: name, accessibilityDescription: nil)?.size
+            ?? NSSize(width: 16, height: 16)
+        let image = NSImage(size: size)
+        blankSymbolCache[name] = image
+        return image
     }
 
     private var pullHelp: String {
@@ -147,7 +220,7 @@ struct RepositoryToolbar: ToolbarContent {
         guard !name.isEmpty else { return }
         store.showNewBranchPopover = false
         store.newBranchDraft = ""
-        Task { await store.perform("Creating \(name)…", success: "Created and switched to \(name)") { try await $0.createBranch(name) } }
+        Task { await store.perform("Creating \(name)…", success: "Created and switched to \(name)", toolbarAction: .newBranch) { try await $0.createBranch(name) } }
     }
 }
 

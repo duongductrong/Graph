@@ -591,6 +591,51 @@ final class WorkspaceStoreTests: XCTestCase {
         XCTAssertTrue(closedOther === diffWindow)
         XCTAssertEqual(workspace.tabs.map(\.url), [repoA])
     }
+
+    func testToolbarActionTracksOwnLoadingWithoutHijackingCenterPill() async throws {
+        let repoURL = tempRoot.appendingPathComponent("repoA", isDirectory: true)
+        let repo = try await GitRepository.create(at: repoURL)
+        let store = RepositoryStore(repo: repo)
+        let tab = RepositoryTab(content: .repository(url: repo.url, store: store, error: nil))
+
+        let started = AsyncStream<Void>.makeStream()
+        let release = AsyncStream<Void>.makeStream()
+
+        let task = Task {
+            await store.perform("Pushing…", reload: .workingTree, toolbarAction: .push) { _ in
+                started.continuation.yield()
+                for await _ in release.stream { break }
+            }
+        }
+
+        for await _ in started.stream { break }
+        XCTAssertTrue(store.isRunning(.push))
+        XCTAssertFalse(store.isRunning(.fetch))
+        XCTAssertNil(store.busyOperation, "Toolbar actions should show loading on their own item, not the center pill")
+        XCTAssertTrue(tab.isBusy)
+
+        release.continuation.finish()
+        _ = await task.value
+
+        XCTAssertFalse(store.isRunning(.push))
+        XCTAssertFalse(tab.isBusy)
+
+        // Non-toolbar operations still drive the center pill.
+        let nonToolbarStarted = AsyncStream<Void>.makeStream()
+        let nonToolbarRelease = AsyncStream<Void>.makeStream()
+        let nonToolbarTask = Task {
+            await store.perform("Committing…", reload: .workingTree) { _ in
+                nonToolbarStarted.continuation.yield()
+                for await _ in nonToolbarRelease.stream { break }
+            }
+        }
+        for await _ in nonToolbarStarted.stream { break }
+        XCTAssertEqual(store.busyOperation, "Committing…")
+        XCTAssertTrue(tab.isBusy)
+        nonToolbarRelease.continuation.finish()
+        _ = await nonToolbarTask.value
+        XCTAssertNil(store.busyOperation)
+    }
 }
 
 @MainActor

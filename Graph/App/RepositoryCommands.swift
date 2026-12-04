@@ -81,21 +81,21 @@ struct RepositoryCommands: Commands {
             Divider()
             Button("Fetch All") { run { await $0.fetch() } }
                 .keyboardShortcut("f", modifiers: [.command, .shift])
-                .disabled(store == nil)
+                .disabled(store == nil || store?.isRunning(.fetch) == true)
             Button("Pull") { run { await $0.pull() } }
                 .keyboardShortcut("l", modifiers: [.command, .shift])
-                .disabled(store == nil)
+                .disabled(store == nil || store?.isRunning(.pull) == true)
             Menu("Pull Using") {
                 ForEach(GitRepository.PullMode.allCases) { mode in
                     Button(mode.title) { run { await $0.pull(mode) } }
                 }
             }
-            .disabled(store == nil)
+            .disabled(store == nil || store?.isRunning(.pull) == true)
             Button("Push") { run { await $0.push() } }
                 .keyboardShortcut("p", modifiers: [.command, .shift])
-                .disabled(store == nil)
+                .disabled(store == nil || store?.isRunning(.push) == true)
             Button("Force Push (with Lease)…") { store?.confirmForcePush = true }
-                .disabled(store?.status.branch == nil)
+                .disabled(store?.status.branch == nil || store?.isRunning(.push) == true)
             Menu("Remotes") {
                 Button("Add Remote…") { store?.presentAddRemote() }
                 Button("SSH Key…") { store?.presentSSHKey() }
@@ -112,13 +112,13 @@ struct RepositoryCommands: Commands {
             Divider()
             Button("New Branch…") { store?.showNewBranchPopover = true }
                 .keyboardShortcut("n")
-                .disabled(store == nil)
+                .disabled(store == nil || store?.isRunning(.newBranch) == true)
             Button("Stash Changes") { run { await $0.stashChanges() } }
                 .keyboardShortcut("s", modifiers: [.command, .shift])
-                .disabled(store?.status.isClean ?? true)
+                .disabled((store?.status.isClean ?? true) || store?.isRunning(.stash) == true)
             Button("Pop Latest Stash") { run { await $0.popLatestStash() } }
                 .keyboardShortcut("s", modifiers: [.command, .shift, .option])
-                .disabled(store?.stashes.isEmpty ?? true)
+                .disabled((store?.stashes.isEmpty ?? true) || store?.isRunning(.stash) == true)
             Divider()
             Button("Stage All") { run { await $0.stageAllChanges() } }
                 .keyboardShortcut("a", modifiers: [.command, .shift])
@@ -130,9 +130,9 @@ struct RepositoryCommands: Commands {
                 .keyboardShortcut("z", modifiers: [.command, .option])
                 .disabled(store?.headSHA == nil)
             Divider()
-            Button("Refresh") { run { await $0.reload() } }
+            Button("Refresh") { run { await $0.refresh() } }
                 .keyboardShortcut("r")
-                .disabled(store == nil)
+                .disabled(store == nil || store?.isRunning(.refresh) == true)
         }
     }
 
