@@ -1,5 +1,4 @@
 import { useState } from 'react'
-import { Link } from '@tanstack/react-router'
 import { DownloadButton } from '~/components/Chrome'
 import { GraphAppIcon, GraphMark, MonoIcon } from '~/components/Icons'
 import type { ReleaseMeta } from '~/lib/release'
@@ -126,15 +125,9 @@ export function PlatformCraftPair() {
           <div className="run-in">
             <h2>Engineered for speed down to CoreGraphics.</h2>{' '}
             <p>
-              Long lists—commit history, changed files, and wrapped diffs—bypass
-              SwiftUI row overhead with recycled AppKit cells and O(1) height
-              calculations, staying smooth at 120 Hz.{' '}
-              <Link
-                to="/architecture"
-                className="text-[var(--ink)] underline decoration-[var(--rule)] underline-offset-4 hover:decoration-[var(--ink)] transition-colors"
-              >
-                Explore the architecture
-              </Link>
+              Long lists—commit history, changed files, wrapped diffs, and paged
+              reflogs—bypass SwiftUI row overhead with recycled AppKit cells and
+              O(1) height calculations, staying smooth at 120 Hz.
             </p>
           </div>
         </div>
@@ -168,9 +161,9 @@ export function StagingHistoryPair() {
           <div className="run-in">
             <h2>Stage by file, hunk, or line.</h2>{' '}
             <p>
-              Inspect staged and unstaged changes side by side with curved
-              connector ribbons, amend commits in place, and draft summaries
-              with one click.
+              Inspect changes side by side with curved ribbons, revert or delete
+              unstaged files with <code>⌘⌫</code>, build scoped stashes, amend
+              in place, or reshape branches with visual interactive rebase.
             </p>
           </div>
         </div>
@@ -192,9 +185,10 @@ export function StagingHistoryPair() {
           <div className="run-in">
             <h2>Compare any two points in time.</h2>{' '}
             <p>
-              Pick any file revision as A or B, switch between Side by Side,
-              Blocks, or Unified views, and syntax-highlight Swift, TypeScript,
-              JavaScript, and Python with bundled Tree-sitter grammars.
+              Open multi-file two-dot or merge-base Compare windows, pick A/B
+              file revisions, inspect blame gutters with prior-commit jumps,
+              find inside diffs, and view visual image or submodule gitlink
+              changes.
             </p>
           </div>
         </div>
@@ -347,12 +341,12 @@ export function IntegrationsCard() {
               className="w-10 h-10 text-[var(--ink-body)]"
             />
             <h3 className="m-0 text-[14px] font-medium text-[var(--ink)]">
-              Local AI Commit Agents
+              Local AI, Quick Commit &amp; CLI
             </h3>
             <p className="m-0 text-[14px] leading-[1.45] text-[var(--ink-muted)]">
-              Runs OpenCode, Claude Code, Codex, Gemini CLI, or your own custom
-              shell command in non-interactive mode—cleaning fences and ANSI
-              noise automatically.
+              Pipes staged diffs to OpenCode, Claude Code, Codex, Gemini CLI, or
+              custom commands—and summons floating Quick Commit from a global
+              shortcut, menu bar companion, or <code>graph quick</code>.
             </p>
           </div>
         </div>
@@ -362,7 +356,7 @@ export function IntegrationsCard() {
 }
 
 /* ============================================================================
-   SECTION 8 — 4×2 Capabilities Grid (Centered, 1px Monoline Icons)
+   SECTION 8 — 4×3 Capabilities Grid (Centered, 1px Monoline Icons)
    ============================================================================ */
 const CAPABILITIES = [
   {
@@ -404,6 +398,26 @@ const CAPABILITIES = [
     icon: 'updates' as const,
     title: 'Sparkle updates',
     desc: 'Signed DMG builds with quiet, automatic in-app updates.',
+  },
+  {
+    icon: 'terminal' as const,
+    title: 'Quick Commit & CLI',
+    desc: 'Floating panel, menu bar companion, and bundled graph CLI.',
+  },
+  {
+    icon: 'search' as const,
+    title: 'Full-history search',
+    desc: 'Filter by message, author, SHA, path, dates, and pickaxe -S/-G.',
+  },
+  {
+    icon: 'history' as const,
+    title: 'Blame & Reflog',
+    desc: 'Inline blame gutters, paged reflog recovery, and one-click undo.',
+  },
+  {
+    icon: 'layers' as const,
+    title: 'Submodules & Sync',
+    desc: 'Nested submodule sidebar, gitlink diff cards, and auto-fetch.',
   },
 ]
 

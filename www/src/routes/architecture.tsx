@@ -1,9 +1,12 @@
-import { createFileRoute, Link } from '@tanstack/react-router'
+import { createFileRoute, Link, redirect } from '@tanstack/react-router'
 import { Footer, TopNav } from '~/components/Chrome'
 import { BottomCta } from '~/components/ShowcaseBottom'
 import { getReleaseMeta } from '~/lib/release'
 
 export const Route = createFileRoute('/architecture')({
+  beforeLoad: () => {
+    throw redirect({ to: '/' })
+  },
   loader: () => getReleaseMeta(),
   head: () => ({
     meta: [
@@ -22,12 +25,12 @@ const LAYERS = [
   {
     name: 'App/',
     mayUse: 'Everything',
-    rule: 'Declares macOS scenes (Welcome, Repository, Diff, Settings) and menu commands; holds zero feature logic.',
+    rule: 'Declares macOS scenes (Workspace, Diff, Compare, Settings), menu commands, menu bar companion, graph:// deep links, notifications, and background AutoFetchScheduler; holds zero feature logic.',
   },
   {
     name: 'Features/',
     mayUse: 'Components, DesignSystem, Core, RepositoryStore',
-    rule: 'Organized by what the user sees (History, Changes, Diff, Merge, Sidebar, Settings). Isolated per screen.',
+    rule: 'Organized by what the user sees (History, Changes, Diff, Compare, Merge, Rebase, Reflog, QuickCommit, Sidebar, Settings). Isolated per screen.',
   },
   {
     name: 'Components/',
@@ -42,7 +45,12 @@ const LAYERS = [
   {
     name: 'Core/',
     mayUse: 'Foundation only',
-    rule: 'Zero UI imports. Pure value types and parsers (DiffParser, ConflictParser, GraphLayout, HunkPatch, AIProvider).',
+    rule: 'Zero UI imports. Pure value types and parsers (DiffParser, ConflictParser, GraphLayout, HunkPatch, Blame, HistorySearch, Reflog, SubmoduleDiffInfo, InteractiveRebasePlan, AIProvider, RepositoryWatcher).',
+  },
+  {
+    name: 'GraphCLI/ & AskpassHelper/',
+    mayUse: 'Foundation only',
+    rule: 'Bundled helper executables: graph CLI (graph quick, graph commit, graph open) and graph-askpass for inline SSH & HTTPS authentication.',
   },
 ]
 
@@ -61,7 +69,7 @@ const PRINCIPLES = [
   },
   {
     title: 'CoreGraphics where scrolling hurts',
-    body: 'Commit history, changed files, and wrapped diffs run on NSTableView with recycled CoreGraphics cells and O(1) row height math—staying under 8.3 ms at 120 Hz.',
+    body: 'Commit history, changed files, wrapped diffs, and paged reflogs run on NSTableView with recycled CoreGraphics cells and O(1) row height math—staying under 8.3 ms at 120 Hz.',
   },
 ]
 

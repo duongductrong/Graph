@@ -133,6 +133,8 @@ export function MonoIcon({
     | 'layers'
     | 'sparkles'
     | 'launch'
+    | 'search'
+    | 'history'
   className?: string
 }) {
   const stroke = {
@@ -244,6 +246,22 @@ export function MonoIcon({
           />
           <path d="M23 25 36 12" {...stroke} />
           <path d="M28 12h8v8" {...stroke} />
+        </svg>
+      )
+    case 'search':
+      return (
+        <svg viewBox="0 0 48 48" fill="none" className={className} aria-hidden="true">
+          <circle cx="21.5" cy="21.5" r="10.5" {...stroke} />
+          <path d="M29.2 29.2 38 38" {...stroke} />
+          <path d="M18 21.5h7m-3.5-3.5v7" {...stroke} />
+        </svg>
+      )
+    case 'history':
+      return (
+        <svg viewBox="0 0 48 48" fill="none" className={className} aria-hidden="true">
+          <path d="M12.5 24a11.5 11.5 0 1 0 3.4-8.2L12 19.5" {...stroke} />
+          <path d="M12 12.5v7h7" {...stroke} />
+          <path d="M24 18v6.5l4.5 2.5" {...stroke} />
         </svg>
       )
   }

@@ -18,9 +18,10 @@ export function IntroCard() {
             instant diffs, and zero friction.
           </h2>{' '}
           <p>
-            Read multi-lane commit graphs at 120 Hz, stage individual hunks
-            inline, resolve three-way merge conflicts visually, and draft commit
-            messages with your own local AI CLI.
+            Read multi-lane commit graphs at 120 Hz, search full history with
+            pickaxe filters, inspect blame and gitlink diffs, resolve three-way
+            merges visually, recover from reflog, and ship from Quick Commit
+            with your own local AI CLI.
           </p>
         </div>
 
@@ -125,11 +126,12 @@ export function SwitcherStoryRow() {
                 className="w-11 h-11 text-[var(--ink-body)]"
               />
               <h3 className="m-0 text-[14px] font-medium text-[var(--ink)] tracking-[-0.005em]">
-                Worktrees &amp; Tabs
+                Worktrees, Submodules &amp; Tabs
               </h3>
               <p className="m-0 text-[14px] leading-[1.45] text-[var(--ink-muted)]">
-                Keep parallel branches checked out in native Git worktrees and
-                drag to reorder repository tabs in a fluid Liquid Glass strip.
+                Switch native Git worktrees, browse nested submodules with
+                gitlink diff cards, drag Liquid Glass tabs, and see upstream
+                ahead/behind counts from silent auto-fetch.
               </p>
             </div>
           </div>
@@ -137,12 +139,7 @@ export function SwitcherStoryRow() {
 
         <p className="m-0 text-[13.5px] leading-relaxed text-[var(--ink-faint)] max-w-[500px]">
           Every surface follows one strict token catalogue—no opaque editor
-          plates, only semantic Git colors. Read how it is built in our{' '}
-          <Link to="/architecture" className="vision-pill">
-            <span className="vision-dot" />
-            <span>architecture</span>
-          </Link>{' '}
-          notes.
+          plates, only semantic Git colors.
         </p>
       </div>
     </section>
@@ -165,46 +162,46 @@ interface WorkflowStep {
 const WORKFLOW_STEPS: WorkflowStep[] = [
   {
     id: 'graph',
-    title: 'Trace complex branch histories at 120 Hz.',
+    title: 'Trace and search complex histories at 120 Hz.',
     description:
-      'Commit rows render inside an AppKit NSTableView with CoreGraphics cells and O(1) row-height math—staying inside an 8.3 ms frame budget even on huge monorepos.',
-    codeHint: 'CommitGraphTableView · 120 Hz',
+      'Commit rows render inside an AppKit NSTableView with CoreGraphics cells and O(1) row-height math. Search full history by message, author, SHA, path, dates, or pickaxe (-S/-G), and ⌘-click any two commits to compare.',
+    codeHint: 'CommitGraphTableView · Full-History Search',
     image: '/screenshots/history.png',
     alt: 'Real Graph.app screenshot showing multi-lane colored commit graph',
   },
   {
     id: 'diff',
-    title: 'Review side-by-side diffs with word-level LCS.',
+    title: 'Review diffs with blame, binary view, and word-level LCS.',
     description:
-      'Switch between Side by Side, Blocks, and Unified diff modes. Curved connector ribbons, A/B file history, and Tree-sitter syntax highlighting keep every change unmistakable.',
-    codeHint: 'DiffParser + WordDiff + Tree-sitter',
+      'Switch between Side by Side, Blocks, and Unified modes with Tree-sitter syntax, inline blame gutters and prior-commit navigation, find-in-diff, visual image diffs, and dedicated gitlink cards for submodules.',
+    codeHint: 'DiffParser + Blame + Tree-sitter',
     image: '/screenshots/diff-window.png',
     alt: 'Real Graph.app screenshot showing standalone side-by-side diff window with file history',
   },
   {
     id: 'hunk',
-    title: 'Stage individual hunks and lines without leaving the diff.',
+    title: 'Stage by file, hunk, or line—and rebase visually.',
     description:
-      'Hover any hunk or file row for glass square actions that never shift layout height. Build surgical commits with HunkPatch and amend in place.',
-    codeHint: 'HunkPatch · Inline Stage / Unstage',
+      'Hover any hunk or line for glass actions that never shift layout height, discard or delete unstaged files with ⌘⌫, craft scoped stashes, and reorder history with an interactive rebase sheet.',
+    codeHint: 'HunkPatch + InteractiveRebasePlan',
     image: '/screenshots/changes.png',
     alt: 'Real Graph.app screenshot showing Working Copy changes with inline hunk actions',
   },
   {
     id: 'merge',
-    title: 'Resolve three-way merge conflicts visually.',
+    title: 'Resolve three-way merges and recover safely from reflog.',
     description:
-      'Inspect Current HEAD (blue A) and Incoming (purple B) beside the live merged result, compare against Base, and resolve or mark files complete with one click.',
-    codeHint: 'ConflictParser + MergeSession',
+      'Inspect Current HEAD (blue A) and Incoming (purple B) beside the live merged result and Base. Recover lost commits with a virtualized 500-row paged Reflog, dangling detection, and one-click undo.',
+    codeHint: 'ConflictParser + Reflog Recovery',
     image: '/screenshots/merge.png',
     alt: 'Real Graph.app screenshot showing three-way merge conflict resolver',
   },
   {
     id: 'ai',
-    title: 'Draft commit messages with your local AI CLI.',
+    title: 'Draft commits with local AI, Quick Commit, and graph CLI.',
     description:
-      'Pipe staged diffs to OpenCode, Claude Code, Codex, Gemini CLI, or any custom command installed on your Mac—with quick style chips and zero cloud proxy.',
-    codeHint: 'AIProvider + AIOutputCleaner',
+      'Pipe staged diffs to OpenCode, Claude Code, Codex, Gemini CLI, or custom commands. Summon the floating Quick Commit panel via global shortcut, menu bar companion, or the bundled graph CLI with split commit groups.',
+    codeHint: 'AIProvider + QuickCommit + graph CLI',
     image: '/screenshots/settings-ai.png',
     alt: 'Real Graph.app screenshot showing AI Commit Message Writer settings',
     compact: true,
@@ -276,12 +273,6 @@ export function WorkflowCard() {
           </p>
 
           <div className="flex flex-wrap items-center gap-2.5">
-            <Link
-              to="/architecture"
-              className="btn-pill btn-pill-secondary btn-pill-sm"
-            >
-              Architecture →
-            </Link>
             <Link
               to="/changelog"
               className="btn-pill btn-pill-secondary btn-pill-sm"

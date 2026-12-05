@@ -176,13 +176,6 @@ export function TopNav({
             Features
           </Link>
           <Link
-            to="/architecture"
-            className="hidden sm:inline-flex graph-nav-link"
-            activeProps={{ className: 'hidden sm:inline-flex graph-nav-link is-active' }}
-          >
-            Architecture
-          </Link>
-          <Link
             to="/changelog"
             className="inline-flex graph-nav-link"
             activeProps={{ className: 'inline-flex graph-nav-link is-active' }}
@@ -279,12 +272,6 @@ export function Footer({ meta }: { meta: ReleaseMeta }) {
       />
 
       <div className="flex flex-wrap items-center gap-x-5 gap-y-2 font-mono text-[13px] text-[var(--ink-muted)]">
-        <Link
-          to="/architecture"
-          className="hover:text-[var(--ink)] transition-colors no-underline"
-        >
-          Architecture
-        </Link>
         <Link
           to="/changelog"
           className="hover:text-[var(--ink)] transition-colors no-underline"

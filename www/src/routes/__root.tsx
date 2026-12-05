@@ -17,7 +17,7 @@ export const Route = createRootRoute({
       {
         name: 'description',
         content:
-          'Graph is a dense, native Git client for macOS 14+ and Liquid Glass on macOS 26. 120 Hz commit graphs, side-by-side diffs, three-way merge, and local AI commit agents.',
+          'Graph is a dense, native Git client for macOS 14+ and Liquid Glass on macOS 26. 120 Hz commit graphs, full-history search, blame, reflog recovery, submodules, 3-way merge, Quick Commit, and local AI.',
       },
       { name: 'theme-color', content: '#ffffff', media: '(prefers-color-scheme: light)' },
       { name: 'theme-color', content: '#141822', media: '(prefers-color-scheme: dark)' },
@@ -25,7 +25,7 @@ export const Route = createRootRoute({
       {
         property: 'og:description',
         content:
-          '120 Hz commit graphs, side-by-side diffs with Tree-sitter, visual three-way merge conflicts, and local AI commit agents. Built natively in SwiftUI and AppKit.',
+          '120 Hz commit graphs, side-by-side diffs with blame & Tree-sitter, reflog recovery, submodules, 3-way merge, Quick Commit, and local AI. Built natively in SwiftUI and AppKit.',
       },
       { property: 'og:type', content: 'website' },
       { property: 'og:image', content: '/og-image.png' },
@@ -42,7 +42,7 @@ export const Route = createRootRoute({
       {
         name: 'twitter:description',
         content:
-          '120 Hz commit graphs, side-by-side diffs with Tree-sitter, visual three-way merge conflicts, and local AI commit agents.',
+          '120 Hz commit graphs, side-by-side diffs with blame & Tree-sitter, reflog recovery, submodules, 3-way merge, Quick Commit, and local AI.',
       },
       { name: 'twitter:image', content: '/og-image.png' },
     ],
