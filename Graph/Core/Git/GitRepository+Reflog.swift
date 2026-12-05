@@ -11,6 +11,22 @@ extension GitRepository {
         return ReflogParser.parse(out, ref: ref)
     }
 
+    /// The members of `shas` that no ref (branches, tags, remotes, stash, HEAD) can reach any more.
+    /// Asks git rather than the loaded history, which is capped and may be filtered to one branch.
+    func unreachableCommits(among shas: [String]) async throws -> Set<String> {
+        let wanted = Set(shas)
+        guard !wanted.isEmpty else { return [] }
+        // Over stdin: a long reflog would not fit on a command line. `--not` after `--stdin` only negates `--all`.
+        let out = try await raw(["rev-list", "--ignore-missing", "--stdin", "--not", "--all"],
+                                stdin: wanted.joined(separator: "\n") + "\n")
+        var result: Set<String> = []
+        for line in out.split(separator: "\n") {
+            let sha = String(line)
+            if wanted.contains(sha) { result.insert(sha) }
+        }
+        return result
+    }
+
     /// Restores a previously deleted branch pointing at `sha` (without checking it out).
     func restoreBranch(name: String, at sha: String) async throws {
         _ = try await raw(["branch", name, sha])

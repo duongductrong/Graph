@@ -112,4 +112,63 @@ final class ReflogTests: XCTestCase {
         XCTAssertEqual(entries[0].kind, .reset)
         XCTAssertTrue(entries.contains { $0.sha == tipBeforeReset })
     }
+
+    func testEntryIDsSurviveNewerEntriesAndSeparateIdenticalRecords() {
+        func record(_ sha: Character, _ time: Int, _ action: String) -> String {
+            "\(String(repeating: sha, count: 40))\u{1f}HEAD@{\(time)}\u{1f}\(action)\u{1f}Alice\u{1f}Subject\u{1f}\(time)"
+        }
+        let older = [record("1", 200, "reset: moving to HEAD"), record("1", 200, "reset: moving to HEAD"),
+                     record("2", 100, "commit: two")]
+        let before = ReflogParser.parse(older.joined(separator: "\u{1e}"))
+        XCTAssertEqual(Set(before.map(\.id)).count, 3)
+
+        let newer = [record("3", 300, "commit: three"), record("1", 200, "reset: moving to HEAD")] + older
+        let after = ReflogParser.parse(newer.joined(separator: "\u{1e}"))
+        XCTAssertEqual(Set(after.map(\.id)).count, 5)
+        XCTAssertEqual(after.suffix(3).map(\.id), before.map(\.id))
+        XCTAssertEqual(after.last?.selector, "HEAD@{4}")
+    }
+
+    func testUnreachableCommitsAreThoseNoRefCanReach() async throws {
+        let r = try await TempRepo()
+        func head() async throws -> String {
+            try await r.g("rev-parse", "HEAD").trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        let first = try await head()
+        try r.write("a.txt", "two\n")
+        try await r.commitAll("two")
+        let kept = try await head()
+        try r.write("a.txt", "three\n")
+        try await r.commitAll("three")
+        let lost = try await head()
+        try await r.g("reset", "-q", "--hard", "HEAD~1")
+
+        let missing = String(repeating: "d", count: 40)
+        let dangling = try await r.repo.unreachableCommits(among: [first, kept, lost, lost, missing])
+        XCTAssertEqual(dangling, [lost])
+        let none = try await r.repo.unreachableCommits(among: [])
+        XCTAssertTrue(none.isEmpty)
+
+        // A tag is enough to keep it.
+        try await r.g("tag", "keep", lost)
+        let tagged = try await r.repo.unreachableCommits(among: [lost])
+        XCTAssertTrue(tagged.isEmpty)
+    }
+
+    @MainActor
+    func testListCacheOnlyRebuildsWhenItsInputsChange() {
+        let raw = ["commit: alpha", "reset: moving to HEAD~1"].enumerated().map { i, action in
+            "\(String(repeating: "\(i + 1)", count: 40))\u{1f}HEAD@{\(200 - i)}\u{1f}\(action)\u{1f}Alice\u{1f}Subject\u{1f}1"
+        }.joined(separator: "\u{1e}")
+        let entries = ReflogParser.parse(raw)
+        let cache = ReflogListCache()
+        XCTAssertEqual(cache.rows(of: entries, kind: nil, query: "").count, 2)
+        let version = cache.version
+        _ = cache.rows(of: entries, kind: nil, query: "  ")
+        XCTAssertEqual(cache.version, version)
+        XCTAssertEqual(cache.rows(of: entries, kind: nil, query: "ALPHA").map(\.action), ["commit: alpha"])
+        XCTAssertEqual(cache.rows(of: entries, kind: .reset, query: "").map(\.kind), [.reset])
+        XCTAssertTrue(cache.rows(of: entries, kind: .reset, query: "alpha").isEmpty)
+        XCTAssertEqual(cache.rows(of: Array(entries.prefix(1)), kind: nil, query: "").count, 1)
+    }
 }

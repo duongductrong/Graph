@@ -8,16 +8,26 @@ struct ReflogView: View {
 
     @State private var selectedRef = "HEAD"
     @State private var entries: [ReflogEntry] = []
+    @State private var unreachable: Set<String> = []
+    /// What `unreachable` was computed from; `nil` forces the next load to ask git again.
+    @State private var reachabilityInputs: ReachabilityInputs?
     @State private var selectedEntryID: String?
     @State private var kindFilter: ReflogActionKind? = nil
     @State private var searchText = ""
-    @State private var isLoading = false
+    /// Entries asked for, and the number the shown `entries` were asked with.
+    @State private var limit = Self.pageSize
+    @State private var loadedLimit = 0
+    @State private var loadGeneration = 0
+    /// Only for loads someone is waiting on: background refreshes stay quiet.
+    @State private var showsProgress = true
     @State private var loadError: String?
+    @State private var listCache = ReflogListCache()
 
     @State private var branchPromptTarget: ReflogEntry?
     @State private var newBranchName = ""
     @State private var hardResetTarget: ReflogEntry?
 
+    static let pageSize = 500
     private static let quickFilterKinds: [ReflogActionKind] = [.reset, .rebase, .checkout, .commit, .merge]
 
     private var availableRefs: [String] {
@@ -28,23 +38,13 @@ struct ReflogView: View {
         return list
     }
 
-    private var filteredEntries: [ReflogEntry] {
-        let query = searchText.trimmingCharacters(in: .whitespaces).lowercased()
-        return entries.filter { entry in
-            if let kindFilter, entry.kind != kindFilter { return false }
-            guard !query.isEmpty else { return true }
-            return entry.sha.lowercased().contains(query)
-                || entry.selector.lowercased().contains(query)
-                || entry.action.lowercased().contains(query)
-                || entry.commitSubject.lowercased().contains(query)
-                || entry.authorName.lowercased().contains(query)
-        }
-    }
+    private var hasLoaded: Bool { loadedLimit > 0 }
+    /// git returned as many as were asked for, and no bigger request is pending.
+    private var hasOlderEntries: Bool { hasLoaded && limit == loadedLimit && entries.count >= loadedLimit }
 
     private var selectedEntry: ReflogEntry? {
         guard let selectedEntryID else { return nil }
-        return filteredEntries.first { $0.id == selectedEntryID }
-            ?? entries.first { $0.id == selectedEntryID }
+        return entries.first { $0.id == selectedEntryID }
     }
 
     var body: some View {
@@ -57,16 +57,20 @@ struct ReflogView: View {
             }
             contentArea
                 .frame(minWidth: 0, maxWidth: .infinity, maxHeight: .infinity)
+            if loadError == nil, hasLoaded, entries.count >= loadedLimit {
+                Divider()
+                olderEntriesBar
+            }
         }
         .frame(minWidth: 0, maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         .clipped()
         .background(Palette.surface)
-        .task(id: "\(selectedRef)|\(store.reflogRefreshToken)") {
+        .task(id: "\(selectedRef)|\(limit)|\(store.reflogRefreshToken)") {
             await loadReflog()
         }
         .onChange(of: store.localBranches) { _, branches in
             if selectedRef != "HEAD", !branches.contains(where: { $0.name == selectedRef }) {
-                selectedRef = "HEAD"
+                select(ref: "HEAD")
             }
         }
         .alert("Create Branch from Reflog", isPresented: Binding(
@@ -115,7 +119,7 @@ struct ReflogView: View {
             Menu {
                 ForEach(availableRefs, id: \.self) { ref in
                     Button {
-                        selectedRef = ref
+                        select(ref: ref)
                     } label: {
                         HStack {
                             Text(ref)
@@ -148,9 +152,11 @@ struct ReflogView: View {
             searchField
 
             Button {
+                showsProgress = true
+                reachabilityInputs = nil
                 Task { await loadReflog() }
             } label: {
-                if isLoading {
+                if showsProgress {
                     ProgressView().controlSize(.small).scaleEffect(0.75)
                 } else {
                     Image(systemName: "arrow.clockwise")
@@ -255,10 +261,11 @@ struct ReflogView: View {
 
     @ViewBuilder
     private var contentArea: some View {
+        let rows = listCache.rows(of: entries, kind: kindFilter, query: searchText)
         if let loadError {
             ContentUnavailableView("Couldn't Load Reflog", systemImage: "exclamationmark.triangle",
                                    description: Text(loadError))
-        } else if !isLoading && filteredEntries.isEmpty {
+        } else if hasLoaded && rows.isEmpty {
             ContentUnavailableView(
                 entries.isEmpty ? "No Reflog Entries" : "No Matching Entries",
                 systemImage: "clock.arrow.2.circlepath",
@@ -271,7 +278,7 @@ struct ReflogView: View {
                 width: Sizing.commitInspectorWidth,
                 storageKey: "reflog.detailWidth"
             ) {
-                entryList
+                entryList(rows)
             } trailing: {
                 ReflogDetailPane(
                     entry: selectedEntry,
@@ -282,78 +289,69 @@ struct ReflogView: View {
                 )
             }
         } else {
-            entryList
+            entryList(rows)
         }
     }
 
-    private var entryList: some View {
-        ScrollView(.vertical) {
-            LazyVStack(alignment: .leading, spacing: Spacing.xxs) {
-                ForEach(filteredEntries) { entry in
-                    ReflogRowView(
-                        entry: entry,
-                        isSelected: selectedEntryID == entry.id,
-                        isOrphaned: isOrphaned(entry)
-                    )
-                    .onTapGesture {
-                        selectedEntryID = entry.id
-                    }
-                    .contextMenu {
-                        rowContextMenu(for: entry)
-                    }
-                }
-            }
-            .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
-            .padding(.horizontal, Spacing.m)
-            .padding(.vertical, Spacing.m)
-        }
+    private func entryList(_ rows: [ReflogEntry]) -> some View {
+        ReflogEntryList(
+            ref: selectedRef,
+            entries: rows,
+            version: listCache.version,
+            unreachable: unreachable,
+            selection: $selectedEntryID,
+            canReset: store.status.branch != nil,
+            actions: listActions,
+            onNearEnd: loadOlder
+        )
         .frame(minWidth: 0, maxWidth: .infinity, maxHeight: .infinity)
         .clipped()
     }
 
-    @ViewBuilder
-    private func rowContextMenu(for entry: ReflogEntry) -> some View {
-        Button("Create Branch Here…") { beginCreateBranch(from: entry) }
-        Menu("Reset Current Branch Here") {
-            Button("Soft (Keep Staged & Working Tree)") {
-                Task { await store.reset(to: entry.sha, mode: "--soft") }
-            }
-            Button("Mixed (Keep Working Tree)") {
-                Task { await store.reset(to: entry.sha, mode: "--mixed") }
-            }
-            Button("Hard (Discard All Changes)…", role: .destructive) {
-                hardResetTarget = entry
-            }
+    private var olderEntriesBar: some View {
+        HStack(spacing: Spacing.m) {
+            Text("Showing the newest \(entries.count) entries")
+                .appFont(.caption)
+                .foregroundStyle(.secondary)
+            Spacer(minLength: Spacing.s)
+            Button("Load Older", action: loadOlder)
+                .glassButtonStyle()
+                .controlSize(.small)
+                .disabled(!hasOlderEntries)
+                .pointingHandCursor(hasOlderEntries)
         }
-        .disabled(store.status.branch == nil)
-        Button("Check Out Commit (Detached HEAD)") {
-            Task { await store.checkout(.detached(entry.sha)) }
-        }
-        Button("Cherry-Pick Commit") {
-            let sha = entry.sha
-            Task {
-                await store.perform("Cherry-picking…", success: "Cherry-picked \(entry.shortSHA)") {
-                    try await $0.cherryPick(sha)
+        .padding(.horizontal, Spacing.xl)
+        .padding(.vertical, Spacing.s)
+    }
+
+    private var listActions: ReflogListActions {
+        ReflogListActions(
+            createBranch: { beginCreateBranch(from: $0) },
+            reset: { entry, mode in
+                if mode == "--hard" { hardResetTarget = entry }
+                else { Task { await store.reset(to: entry.sha, mode: mode) } }
+            },
+            checkout: { entry in Task { await store.checkout(.detached(entry.sha)) } },
+            cherryPick: { entry in
+                Task {
+                    await store.perform("Cherry-picking…", success: "Cherry-picked \(entry.shortSHA)") {
+                        try await $0.cherryPick(entry.sha)
+                    }
                 }
+            },
+            reveal: { store.revealCommit($0.sha) },
+            copySHA: { entry in
+                NSPasteboard.general.clearContents()
+                NSPasteboard.general.setString(entry.sha, forType: .string)
+                store.info("Copied \(entry.shortSHA)")
             }
-        }
-        Divider()
-        if !isOrphaned(entry) {
-            Button("Reveal in Commit Graph") {
-                store.revealCommit(entry.sha)
-            }
-        }
-        Button("Copy Commit SHA") {
-            NSPasteboard.general.clearContents()
-            NSPasteboard.general.setString(entry.sha, forType: .string)
-            store.info("Copied \(entry.shortSHA)")
-        }
+        )
     }
 
     // MARK: - Helpers
 
     private func isOrphaned(_ entry: ReflogEntry) -> Bool {
-        store.history.indexByID[entry.sha] == nil
+        unreachable.contains(entry.sha)
     }
 
     private func beginCreateBranch(from entry: ReflogEntry) {
@@ -361,133 +359,69 @@ struct ReflogView: View {
         branchPromptTarget = entry
     }
 
+    private func select(ref: String) {
+        guard ref != selectedRef else { return }
+        selectedRef = ref
+        limit = Self.pageSize
+        loadedLimit = 0
+        entries = []
+        unreachable = []
+        reachabilityInputs = nil
+        selectedEntryID = nil
+        showsProgress = true
+    }
+
+    private func loadOlder() {
+        guard hasOlderEntries else { return }
+        showsProgress = true
+        limit += Self.pageSize
+    }
+
     private func loadReflog() async {
-        isLoading = true
-        loadError = nil
-        let ref = selectedRef
+        loadGeneration += 1
+        let generation = loadGeneration
+        let ref = selectedRef, requested = limit
         do {
-            let loaded = try await store.repo.reflog(ref: ref, limit: 250)
-            guard !Task.isCancelled, ref == selectedRef else { return }
-            entries = loaded
+            let loaded = try await store.repo.reflog(ref: ref, limit: requested)
+            guard !Task.isCancelled, generation == loadGeneration, ref == selectedRef else { return }
+            loadError = nil
+            if entries != loaded { entries = loaded }
+            loadedLimit = requested
             if selectedEntryID == nil || !loaded.contains(where: { $0.id == selectedEntryID }) {
                 selectedEntryID = loaded.first?.id
             }
+            showsProgress = false
+            await refreshUnreachable(of: loaded, generation: generation)
         } catch {
-            guard !Task.isCancelled else { return }
+            guard !Task.isCancelled, generation == loadGeneration else { return }
             loadError = error.localizedDescription
             entries = []
+            loadedLimit = 0
+            reachabilityInputs = nil
+            showsProgress = false
         }
-        isLoading = false
+    }
+
+    /// Runs after the list is on screen: on a big repository without a commit-graph this walk takes far longer
+    /// than reading the reflog, so it is also skipped while nothing that decides reachability has moved.
+    private func refreshUnreachable(of loaded: [ReflogEntry], generation: Int) async {
+        let inputs = ReachabilityInputs(shas: Set(loaded.map(\.sha)), refs: store.refs, head: store.headSHA,
+                                        stashes: store.stashes, worktrees: store.worktrees)
+        guard inputs != reachabilityInputs else { return }
+        // On failure the list is still right; only the "Dangling" tags are missing or old.
+        guard let dangling = try? await store.repo.unreachableCommits(among: Array(inputs.shas)),
+              !Task.isCancelled, generation == loadGeneration else { return }
+        reachabilityInputs = inputs
+        if unreachable != dangling { unreachable = dangling }
     }
 }
 
-// MARK: - Row view
-
-private struct ReflogRowView: View {
-    let entry: ReflogEntry
-    let isSelected: Bool
-    let isOrphaned: Bool
-    @State private var hovering = false
-
-    var body: some View {
-        HStack(spacing: Spacing.m) {
-            Text(entry.selector)
-                .appFont(.label, .medium, design: .monospaced)
-                .foregroundStyle(isSelected ? Palette.onFill.opacity(0.9) : .secondary)
-                .lineLimit(1)
-                .truncationMode(.middle)
-                .frame(width: 72, alignment: .leading)
-
-            Text(entry.kind.label)
-                .appFont(.micro, .semibold)
-                .foregroundStyle(isSelected ? Palette.onFill : kindColor)
-                .lineLimit(1)
-                .padding(.horizontal, Spacing.s)
-                .padding(.vertical, Spacing.xxs)
-                .background(
-                    (isSelected ? Palette.onFill.opacity(0.2) : kindColor.opacity(0.14)),
-                    in: Capsule()
-                )
-                .fixedSize()
-                .frame(width: 72, alignment: .leading)
-
-            VStack(alignment: .leading, spacing: Spacing.xxs) {
-                HStack(spacing: Spacing.s) {
-                    Text(entry.action)
-                        .appFont(.row, .medium)
-                        .foregroundStyle(isSelected ? Palette.onFill : .primary)
-                        .lineLimit(1)
-                        .truncationMode(.tail)
-                    if isOrphaned {
-                        Text("Dangling")
-                            .appFont(.mini, .semibold)
-                            .foregroundStyle(isSelected ? Palette.onFill : Palette.warning)
-                            .padding(.horizontal, Spacing.xs)
-                            .padding(.vertical, 1)
-                            .background(
-                                (isSelected ? Palette.onFill.opacity(0.2) : Palette.warning.opacity(0.16)),
-                                in: RoundedRectangle(cornerRadius: Radius.badge, style: .continuous)
-                            )
-                            .fixedSize()
-                            .help("This commit is not reachable from any current branch tip")
-                    }
-                }
-                if !entry.commitSubject.isEmpty {
-                    Text(entry.commitSubject)
-                        .appFont(.detail)
-                        .foregroundStyle(isSelected ? Palette.onFill.opacity(0.8) : .secondary)
-                        .lineLimit(1)
-                        .truncationMode(.tail)
-                }
-            }
-            .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
-
-            Text(entry.shortSHA)
-                .appFont(.label, design: .monospaced)
-                .foregroundStyle(isSelected ? Palette.onFill.opacity(0.9) : .secondary)
-                .padding(.horizontal, Spacing.s)
-                .padding(.vertical, Spacing.xxs)
-                .background(
-                    (isSelected ? Palette.onFill.opacity(0.15) : Color.secondary.opacity(0.10)),
-                    in: RoundedRectangle(cornerRadius: Radius.chip, style: .continuous)
-                )
-                .fixedSize()
-
-            Text(entry.date.compactRelativeDate())
-                .appFont(.label)
-                .monospacedDigit()
-                .foregroundStyle(isSelected ? AnyShapeStyle(Palette.onFill.opacity(0.85)) : AnyShapeStyle(.tertiary))
-                .frame(width: 36, alignment: .trailing)
-                .fixedSize()
-                .help(entry.date.longGraphDate)
-        }
-        .padding(.horizontal, Spacing.l)
-        .padding(.vertical, Spacing.s)
-        .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
-        .background {
-            if isSelected {
-                RoundedRectangle(cornerRadius: Radius.row, style: .continuous)
-                    .fill(Palette.accent)
-            } else if hovering {
-                RoundedRectangle(cornerRadius: Radius.row, style: .continuous)
-                    .fill(Color.primary.opacity(0.06))
-            }
-        }
-        .contentShape(RoundedRectangle(cornerRadius: Radius.row, style: .continuous))
-        .onHover { hovering = $0 }
-    }
-
-    private var kindColor: Color {
-        switch entry.kind {
-        case .reset: Palette.deletion
-        case .rebase: Palette.warning
-        case .commit, .amend: Palette.addition
-        case .merge, .pull: Palette.modification
-        case .checkout, .branch: Palette.info
-        case .cherryPick, .revert: Palette.accent
-        case .other: .secondary
-        }
-    }
+private struct ReachabilityInputs: Equatable {
+    let shas: Set<String>
+    let refs: [GitRef]
+    let head: String?
+    let stashes: [Stash]
+    let worktrees: [GitWorktree]
 }
 
 // MARK: - Detail pane
@@ -501,21 +435,37 @@ private struct ReflogDetailPane: View {
 
     @State private var files: [CommitFile] = []
     @State private var loadingFiles = false
-    @State private var hoveredFile: String?
 
+    /// The summary and actions stay put; the file list takes the rest and scrolls on its own, so it can recycle rows.
     var body: some View {
-        ScrollView(.vertical) {
+        VStack(alignment: .leading, spacing: 0) {
             VStack(alignment: .leading, spacing: Spacing.xl) {
                 summaryCard
                 recoveryActions
-                filesSection
+                filesHeader
             }
-            .padding(Spacing.xl)
+            .padding([.horizontal, .top], Spacing.xl)
+            .padding(.bottom, Spacing.s)
+
+            ReflogFileList(files: files) { path in
+                store.openDiff(.commit(sha: entry.sha, path: path))
+            }
+            .padding(.horizontal, Spacing.s)
+            .padding(.bottom, Spacing.s)
         }
-        .frame(minWidth: 0, maxWidth: .infinity, maxHeight: .infinity)
+        .frame(minWidth: 0, maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         .task(id: entry.sha) {
+            // A cached commit swaps in place: no spinner while arrowing through entries already seen.
+            if let cached = store.cachedCommitFiles(for: entry.sha) {
+                files = cached
+                loadingFiles = false
+                return
+            }
             loadingFiles = true
-            files = (try? await store.loadCommitFiles(for: entry.sha)) ?? []
+            files = []
+            let loaded = (try? await store.loadCommitFiles(for: entry.sha)) ?? []
+            guard !Task.isCancelled else { return }
+            files = loaded
             loadingFiles = false
         }
     }
@@ -535,6 +485,7 @@ private struct ReflogDetailPane: View {
 
             Text(entry.action)
                 .appFont(.body, .semibold)
+                .lineLimit(4)
                 .textSelection(.enabled)
                 .fixedSize(horizontal: false, vertical: true)
 
@@ -542,6 +493,7 @@ private struct ReflogDetailPane: View {
                 Text(entry.commitSubject)
                     .appFont(.detail)
                     .foregroundStyle(.secondary)
+                    .lineLimit(4)
                     .textSelection(.enabled)
                     .fixedSize(horizontal: false, vertical: true)
             }
@@ -630,7 +582,7 @@ private struct ReflogDetailPane: View {
         }
     }
 
-    private var filesSection: some View {
+    private var filesHeader: some View {
         VStack(alignment: .leading, spacing: Spacing.s) {
             Text(loadingFiles ? "Changed Files" : "Changed Files (\(files.count))")
                 .appFont(.caption, .semibold)
@@ -642,41 +594,6 @@ private struct ReflogDetailPane: View {
                 Text("No file changes in this commit.")
                     .appFont(.caption)
                     .foregroundStyle(.tertiary)
-            } else {
-                LazyVStack(spacing: Spacing.xxs) {
-                    ForEach(files) { file in
-                        Button {
-                            store.openDiff(.commit(sha: entry.sha, path: file.path))
-                        } label: {
-                            HStack(spacing: Spacing.m) {
-                                FileStatusBadge(status: file.status)
-                                Text(file.path)
-                                    .appFont(.detail)
-                                    .lineLimit(1)
-                                    .truncationMode(.middle)
-                                Spacer(minLength: Spacing.xs)
-                                if file.additions > 0 {
-                                    Text("+\(file.additions)")
-                                        .appFont(.micro, design: .monospaced)
-                                        .foregroundStyle(Palette.addition)
-                                }
-                                if file.deletions > 0 {
-                                    Text("−\(file.deletions)")
-                                        .appFont(.micro, design: .monospaced)
-                                        .foregroundStyle(Palette.deletion)
-                                }
-                            }
-                            .padding(.horizontal, Spacing.m)
-                            .padding(.vertical, Spacing.xs)
-                            .background(hoveredFile == file.id ? Color.primary.opacity(0.07) : Color.clear,
-                                        in: RoundedRectangle(cornerRadius: Radius.chip, style: .continuous))
-                            .contentShape(Rectangle())
-                        }
-                        .buttonStyle(.plain)
-                        .onHover { hoveredFile = $0 ? file.id : (hoveredFile == file.id ? nil : hoveredFile) }
-                        .pointingHandCursor()
-                    }
-                }
             }
         }
     }

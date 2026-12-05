@@ -69,7 +69,7 @@ promote it to `Components/`; if they need the same logic, promote it to `Core/`.
 
 ## Long lists
 
-Lists that grow with the repository (commit graph, changed files, diff rows) are an `NSTableView`
+Lists that grow with the repository (commit graph, changed files, diff rows, reflog) are an `NSTableView`
 behind `NSViewRepresentable`: recycled cells drawn with CoreGraphics, row heights that cost O(1)
 (a wrapped diff row counts its columns, it lays out no text), and no SwiftUI inside rows. A hosting
 view in scrolling content re-runs its view graph on every scroll frame because its window position
@@ -78,7 +78,7 @@ and `RowControlButton` in `Components/RowControls.swift`.
 
 `ChangesPerfTests` times the changed-file list and the diff, including trackpad-like scrolling
 (`smooth8pt` / `30pt` / `90pt` per frame, against the 8.3 ms budget of a 120 Hz display); run it with
-`TEST_RUNNER_GRAPH_UI_PERF=1`.
+`TEST_RUNNER_GRAPH_UI_PERF=1`. `ReflogPerfTests` does the same for the reflog entries and a 5,000-file commit.
 
 ## Windows
 

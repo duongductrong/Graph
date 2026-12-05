@@ -83,8 +83,8 @@ struct GitRepository: Sendable {
         return GitRepository(url: destination)
     }
 
-    func raw(_ args: [String], allowedExitCodes: Set<Int32> = [0]) async throws -> String {
-        try await git.run(args, allowedExitCodes: allowedExitCodes)
+    func raw(_ args: [String], stdin: String? = nil, allowedExitCodes: Set<Int32> = [0]) async throws -> String {
+        try await git.run(args, stdin: stdin, allowedExitCodes: allowedExitCodes)
     }
 
     func rawCancellable(_ args: [String], environment: [String: String] = [:], timeout: TimeInterval? = nil,
@@ -148,8 +148,9 @@ struct GitRepository: Sendable {
 
     /// Files changed by a commit (relative to its first parent; root commits vs empty tree).
     func commitFiles(_ sha: String) async throws -> [CommitFile] {
-        let nameStatus = try await git.run(["show", "--format=", "--name-status", "-M", "--first-parent", sha])
-        let numstat = try await git.run(["show", "--format=", "--numstat", "-M", "--first-parent", sha])
+        async let ns = git.run(["show", "--format=", "--name-status", "-M", "--first-parent", sha])
+        async let num = git.run(["show", "--format=", "--numstat", "-M", "--first-parent", sha])
+        let (nameStatus, numstat) = try await (ns, num)
         return Self.parseChangedFiles(nameStatus: nameStatus, numstat: numstat)
     }
 

@@ -708,7 +708,9 @@ final class RepositoryStore {
             if self.worktrees != worktrees { self.worktrees = worktrees }
             if self.submodules != submodules { self.submodules = submodules }
             if self.headSHA != head { self.headSHA = head }
-            if refsChanged || self.headSHA == head { reflogRefreshToken &+= 1 }
+            // Every full reload: `git reset --soft HEAD` and friends write reflog entries without moving any ref.
+            // `ReflogView` ignores a reload that finds nothing new.
+            reflogRefreshToken &+= 1
             await reloadCommits()
             markLoaded()
             if !status.conflicted.isEmpty, sidebarSelection == .history || sidebarSelection == nil {

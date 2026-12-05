@@ -50,7 +50,9 @@ enum ReflogActionKind: String, CaseIterable, Identifiable, Sendable {
 
 /// One entry from `git log -g` (the Git reflog).
 struct ReflogEntry: Identifiable, Hashable, Sendable {
-    var id: String { "\(selector):\(sha)" }
+    /// Identifies the reflog record itself: its time, commit and message. `selector` is positional and shifts
+    /// every time git records a newer entry, so it must not be part of this.
+    fileprivate(set) var id: String = ""
     let index: Int
     let selector: String        // e.g. HEAD@{0}, main@{3}
     let sha: String             // full 40-char commit SHA
@@ -95,6 +97,16 @@ enum ReflogParser {
                 commitSubject: commitSubject
             ))
             index += 1
+        }
+        // Identical records (same second, commit and message) are numbered from the oldest, which stays put
+        // when newer entries arrive.
+        var seen: [String: Int] = [:]
+        for i in entries.indices.reversed() {
+            let entry = entries[i]
+            let key = "\(Int(entry.date.timeIntervalSince1970))\u{1f}\(entry.sha)\u{1f}\(entry.action)"
+            let occurrence = seen[key, default: 0]
+            seen[key] = occurrence + 1
+            entries[i].id = "\(key)\u{1f}\(occurrence)"
         }
         return entries
     }

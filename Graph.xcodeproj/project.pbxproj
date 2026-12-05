@@ -86,6 +86,7 @@
 		615AB89302CB679ADC953D1E /* RepositoryTabBar.swift in Sources */ = {isa = PBXBuildFile; fileRef = CCBF9673E5F1420DB8A8D78E /* RepositoryTabBar.swift */; };
 		6172D84BAAE531CA061AC7F0 /* RepositoryStore+Access.swift in Sources */ = {isa = PBXBuildFile; fileRef = 51E24ED7C9157BF7B625ED3F /* RepositoryStore+Access.swift */; };
 		6245AC4B6C932CF76DF6B65A /* SyntaxToken.swift in Sources */ = {isa = PBXBuildFile; fileRef = F63FF1F02017FC0A3104A146 /* SyntaxToken.swift */; };
+		6297B9B45842F76EC2CC6BC0 /* ReflogPerfTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2405CB249890A56749173CCF /* ReflogPerfTests.swift */; };
 		629EE6DCD56D31383D34EB63 /* GitSettingsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2E243A102BBA7B2CAD0BA1E3 /* GitSettingsView.swift */; };
 		6560EBE4D961A132D8C40CED /* BlameTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5ADC5FA35A88AE974024B448 /* BlameTests.swift */; };
 		65832D93748213440D02EE4F /* OpenRepositoryDialog.swift in Sources */ = {isa = PBXBuildFile; fileRef = E19D4D00D93752EC576219D8 /* OpenRepositoryDialog.swift */; };
@@ -145,6 +146,7 @@
 		AB9D3D9816B7F030BD0123CA /* HistorySearchTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5EF6BCF4FE5C3376A140235A /* HistorySearchTests.swift */; };
 		AC4036C0D655D44472B51A6F /* DirtyRepoScanner.swift in Sources */ = {isa = PBXBuildFile; fileRef = D994D21E0397F595478A7DEF /* DirtyRepoScanner.swift */; };
 		AFEBE2A04909A553D5288A54 /* SyntaxLanguage.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1B27CDF8619672457D2982CF /* SyntaxLanguage.swift */; };
+		AFFBD49F1687C9222DA1EFCF /* ReflogListModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5FDEEA9DE9BEA6146007F19B /* ReflogListModel.swift */; };
 		B07E7001CA2626317BEAAA8D /* RepositoryStore+Submodules.swift in Sources */ = {isa = PBXBuildFile; fileRef = E13B6A4BFE01E31457BBD6FF /* RepositoryStore+Submodules.swift */; };
 		B099A403ED9278DE7267543A /* MergePanes.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9B6361A3ED1E6A59243D455E /* MergePanes.swift */; };
 		B1B0E3FEBEF39D00D832E0E1 /* AISettingsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 49C08E2808F377E3B487EF3F /* AISettingsView.swift */; };
@@ -179,12 +181,14 @@
 		D23DE6F8C05CCC3EAEA92CDF /* SubmoduleEditorSheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = 996A804296D6C04B7FB11158 /* SubmoduleEditorSheet.swift */; };
 		D2BE3969DD2BC5447AE02D83 /* ToastView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8C7D43C34333E383C56E0A80 /* ToastView.swift */; };
 		D46C42CC702A0A9BAD85B935 /* AIProvider.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1C800BBC393789273265D7DF /* AIProvider.swift */; };
+		D59BB555189D4A5B804B12EB /* ReflogTableView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4D32306745922D967908B8A5 /* ReflogTableView.swift */; };
 		D6F2F042F75FF255834E2F55 /* RepositorySwitcher.swift in Sources */ = {isa = PBXBuildFile; fileRef = E669982015CDAA4861FBCAE7 /* RepositorySwitcher.swift */; };
 		D7EF97861C73D206325406BC /* StashTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = BEFB78524A380AFBABAEAD7B /* StashTests.swift */; };
 		D8302E099189BE9EE982491C /* DiffFindBar.swift in Sources */ = {isa = PBXBuildFile; fileRef = C3DEA99A4D9290B81459EF71 /* DiffFindBar.swift */; };
 		D8A025B966EA2BA6DC71EBE6 /* GitRepository+Worktrees.swift in Sources */ = {isa = PBXBuildFile; fileRef = 39E0B6E0F0F242DAD9E60D34 /* GitRepository+Worktrees.swift */; };
 		D9DB83704C52520942C14F09 /* FileHistoryPanel.swift in Sources */ = {isa = PBXBuildFile; fileRef = 686EE588CC33C933F5433E65 /* FileHistoryPanel.swift */; };
 		D9EFB90760E9CA87B47172F9 /* RemoteAccessViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = 191FBF33F4CD3459CCE42803 /* RemoteAccessViews.swift */; };
+		DAD1BCC04D440EE0362DC53D /* ReflogViewTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9B461C12A4DB84F9464CC76F /* ReflogViewTests.swift */; };
 		DB7766BE3FA574B23F08575C /* ChangesVirtualizationTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 00649C50B6F34BFE70A4625A /* ChangesVirtualizationTests.swift */; };
 		DC504163703A698F9E1736BF /* SidebarVirtualizationTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 58C46D3BD721DEF86C0EB350 /* SidebarVirtualizationTests.swift */; };
 		DD6B449CE735904AB82D392E /* TreeSitterHighlighter.swift in Sources */ = {isa = PBXBuildFile; fileRef = 38288A7AB83825927A910B27 /* TreeSitterHighlighter.swift */; };
@@ -296,6 +300,7 @@
 		1C800BBC393789273265D7DF /* AIProvider.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AIProvider.swift; sourceTree = "<group>"; };
 		205A2CDED17F1F4F8E2E9556 /* RepositoryActionSheets.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RepositoryActionSheets.swift; sourceTree = "<group>"; };
 		21D9028692CDFBBF900D67CA /* GraphCLIParser.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GraphCLIParser.swift; sourceTree = "<group>"; };
+		2405CB249890A56749173CCF /* ReflogPerfTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ReflogPerfTests.swift; sourceTree = "<group>"; };
 		24961202833E2B5BCCE4356F /* BinaryDiffInfo.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BinaryDiffInfo.swift; sourceTree = "<group>"; };
 		252B8F51A0249F9C96D2799D /* WordDiff.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WordDiff.swift; sourceTree = "<group>"; };
 		256787982F42884A12E16812 /* WorktreeEditorSheet.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WorktreeEditorSheet.swift; sourceTree = "<group>"; };
@@ -334,6 +339,7 @@
 		4A35C147030FC4559BDC35EB /* MergeConflictView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MergeConflictView.swift; sourceTree = "<group>"; };
 		4BBF33FD3AB53D4FB20756F2 /* main.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = main.swift; sourceTree = "<group>"; };
 		4CE283CE40F5A37AC7C19FF8 /* ConflictParser.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ConflictParser.swift; sourceTree = "<group>"; };
+		4D32306745922D967908B8A5 /* ReflogTableView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ReflogTableView.swift; sourceTree = "<group>"; };
 		4D3C0B2E6070906B12C81170 /* MenuBarCompanion.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MenuBarCompanion.swift; sourceTree = "<group>"; };
 		4DDBF39656A4B82FEB5B76B3 /* CredentialSetup.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CredentialSetup.swift; sourceTree = "<group>"; };
 		4FD0E6E770943AF7F46C9E84 /* Graph.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = Graph.app; sourceTree = BUILT_PRODUCTS_DIR; };
@@ -353,6 +359,7 @@
 		5B8C6BD74F67A323A723D4D3 /* SidebarView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SidebarView.swift; sourceTree = "<group>"; };
 		5E4BBA679F7D077209D1DE24 /* RepositoryCommands.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RepositoryCommands.swift; sourceTree = "<group>"; };
 		5EF6BCF4FE5C3376A140235A /* HistorySearchTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HistorySearchTests.swift; sourceTree = "<group>"; };
+		5FDEEA9DE9BEA6146007F19B /* ReflogListModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ReflogListModel.swift; sourceTree = "<group>"; };
 		63C42C2F36AE2BB75F62E883 /* DateFormats.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DateFormats.swift; sourceTree = "<group>"; };
 		686EE588CC33C933F5433E65 /* FileHistoryPanel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FileHistoryPanel.swift; sourceTree = "<group>"; };
 		6AF758C30A918572278ABC79 /* QuickCommitPanel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = QuickCommitPanel.swift; sourceTree = "<group>"; };
@@ -388,6 +395,7 @@
 		96300E87E9231E314B4D058B /* GitRepository.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GitRepository.swift; sourceTree = "<group>"; };
 		98FB0E5A3AAC6FA25FFDC6D1 /* ReflogView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ReflogView.swift; sourceTree = "<group>"; };
 		996A804296D6C04B7FB11158 /* SubmoduleEditorSheet.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SubmoduleEditorSheet.swift; sourceTree = "<group>"; };
+		9B461C12A4DB84F9464CC76F /* ReflogViewTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ReflogViewTests.swift; sourceTree = "<group>"; };
 		9B6361A3ED1E6A59243D455E /* MergePanes.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MergePanes.swift; sourceTree = "<group>"; };
 		9CD0816B11ED8F67AA403B8B /* ProcessSupport.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ProcessSupport.swift; sourceTree = "<group>"; };
 		9D0779DE4478676511CF71A6 /* RepositoryWatcher.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RepositoryWatcher.swift; sourceTree = "<group>"; };
@@ -799,6 +807,8 @@
 		A53D6C8F08DA2724588095EE /* Reflog */ = {
 			isa = PBXGroup;
 			children = (
+				5FDEEA9DE9BEA6146007F19B /* ReflogListModel.swift */,
+				4D32306745922D967908B8A5 /* ReflogTableView.swift */,
 				98FB0E5A3AAC6FA25FFDC6D1 /* ReflogView.swift */,
 			);
 			path = Reflog;
@@ -875,7 +885,9 @@
 				D4FDAE1BD1981321ABAD8994 /* PreferencesTests.swift */,
 				78C9114F9B04CCDBFC45B484 /* QuickCommitTests.swift */,
 				556111321BE4BE984C7DE2DD /* QuickLaunchTests.swift */,
+				2405CB249890A56749173CCF /* ReflogPerfTests.swift */,
 				46BB52C1DF87A5EE761CD8C2 /* ReflogTests.swift */,
+				9B461C12A4DB84F9464CC76F /* ReflogViewTests.swift */,
 				309EA1ED6CCF9DCEF3175284 /* RemoteAccessTests.swift */,
 				405D2DE0FA24D84A54CBDCBC /* RepositoryWatcherTests.swift */,
 				58C46D3BD721DEF86C0EB350 /* SidebarVirtualizationTests.swift */,
@@ -1229,7 +1241,9 @@
 				7499A1264A1A2A458250EBEB /* PreferencesTests.swift in Sources */,
 				E0B221A31F14FF724C910976 /* QuickCommitTests.swift in Sources */,
 				988D1461B4102D2B1B67E32B /* QuickLaunchTests.swift in Sources */,
+				6297B9B45842F76EC2CC6BC0 /* ReflogPerfTests.swift in Sources */,
 				C96E5852818C2BA4FCAD4317 /* ReflogTests.swift in Sources */,
+				DAD1BCC04D440EE0362DC53D /* ReflogViewTests.swift in Sources */,
 				F3BB6CB91DEE73E95C7454E4 /* RemoteAccessTests.swift in Sources */,
 				96A699271100CC775207879F /* RepositoryWatcherTests.swift in Sources */,
 				DC504163703A698F9E1736BF /* SidebarVirtualizationTests.swift in Sources */,
@@ -1360,6 +1374,8 @@
 				2231C01503C2A8E099092448 /* QuickLaunchMenu.swift in Sources */,
 				5C55BB090AA4CB17160937C3 /* RefBadges.swift in Sources */,
 				BA23D040D9734D54F0646FE4 /* Reflog.swift in Sources */,
+				AFFBD49F1687C9222DA1EFCF /* ReflogListModel.swift in Sources */,
+				D59BB555189D4A5B804B12EB /* ReflogTableView.swift in Sources */,
 				9F9D858C817E77EE71D1EE73 /* ReflogView.swift in Sources */,
 				D9EFB90760E9CA87B47172F9 /* RemoteAccessViews.swift in Sources */,
 				609CF50CD17431D43966B533 /* RemoteEditorSheet.swift in Sources */,
