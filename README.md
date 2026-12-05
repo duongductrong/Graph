@@ -1,0 +1,123 @@
+<div align="center">
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/icon-dark.png">
+  <img src="docs/assets/icon.png" alt="Graph" width="144" height="144">
+</picture>
+
+# Graph
+
+**The native, fast Git client for macOS.**
+
+A dense, native Git client built for multi-lane commit graphs at 120 Hz, instant side-by-side diffs, visual three-way merges, and zero friction.
+
+<p>
+  <img src="https://img.shields.io/badge/macOS-14%2B-0B0B0C?style=flat-square&logo=apple&logoColor=white" alt="macOS 14+">
+  <img src="https://img.shields.io/badge/SwiftUI%20%26%20AppKit-0B0B0C?style=flat-square&logo=swift&logoColor=F05138" alt="SwiftUI & AppKit">
+  <img src="https://img.shields.io/badge/Liquid%20Glass-0B0B0C?style=flat-square&logo=apple&logoColor=A1A1AA" alt="Liquid Glass">
+  <img src="https://img.shields.io/badge/120%20Hz-CoreGraphics-0B0B0C?style=flat-square" alt="120 Hz CoreGraphics">
+  <img src="https://img.shields.io/badge/Git-System%20CLI-0B0B0C?style=flat-square&logo=git&logoColor=F05032" alt="System Git">
+  <img src="https://img.shields.io/badge/Local%20AI-No%20cloud%20proxy-0B0B0C?style=flat-square" alt="Local AI">
+  <img src="https://img.shields.io/badge/license-proprietary-0B0B0C?style=flat-square" alt="Proprietary license">
+</p>
+
+<img src="docs/assets/social-preview.webp" alt="Graph: the Commit Graph window over an electric cobalt Liquid Glass backdrop" width="100%">
+
+</div>
+
+---
+
+## What is Graph?
+
+Graph is a native macOS Git client designed to feel like part of macOS—never Electron, never a wrapped webview. It opens dense repositories immediately, draws multi-lane commit histories smoothly at 120 Hz, and keeps staging, diffing, merging, and rebasing right under your fingers.
+
+There is no sandbox, no bundled Git clone, and no duplicate config. Graph invokes your system `git` directly so your SSH agent, commit signing keys, Git hooks, and credential helpers work out of the box.
+
+## Features
+
+| | Module | What it does |
+|---|---|---|
+| 🌿 | **Commit Graph** | Multi-lane colored branch history rendered in a virtualized AppKit `NSTableView` with CoreGraphics cells and O(1) row heights—staying inside an 8.3 ms frame budget at 120 Hz. |
+| 🔀 | **Diff & Compare** | Side-by-Side, Blocks, and Unified diffs with word-level LCS highlights, curved connector ribbons, Tree-sitter syntax highlighting (Swift, TypeScript, JS, Python), visual binary diff, and A/B file history. |
+| ✏️ | **Working Copy & Staging** | Stage, unstage, or discard by file, hunk, or individual line with glass hover controls that never shift layout height. Amend commits in place. |
+| 🧩 | **3-Way Merge & Rebase** | Resolve conflicts visually across Current HEAD (A), Live Result, and Incoming (B) with Base comparison, plus interactive rebase tools. |
+| ✨ | **Local AI Commit Agents** | Pipe staged diffs to Claude Code, Codex, Gemini CLI, OpenCode, or any custom local shell command—with quick style chips and automatic fence/ANSI cleanup. |
+| ⚡ | **Quick Commit & CLI** | Summon a floating Quick Commit panel via global shortcut, menu bar companion, or the bundled `graph` CLI (`graph quick`, `graph commit`, `graph open`). |
+| 🗂️ | **Worktrees & Tabs** | Create and switch native Git worktrees, drag to reorder repositories in a Liquid Glass tab strip, and jump between repos with `⇧⌘O`. |
+| 🚀 | **Quick Launch & Askpass** | Auto-detects 30+ installed editors and terminals (Cursor, Zed, VS Code, Xcode, Ghostty, iTerm2…) and answers SSH/HTTPS prompts inline with bundled `graph-askpass`. |
+
+A lightweight menu bar companion keeps Quick Commit and your active repositories one click or keystroke away.
+
+## Designed for the Mac
+
+- **One continuous sheet.** SwiftUI and AppKit from macOS 14, with Liquid Glass on macOS 26 for everything that floats or acts, and transparent panes that carry the window's wallpaper-tinted surface without heavy plates.
+- **Engineered down to CoreGraphics.** Commit history, changed files, and wrapped diff views use recycled AppKit cells and O(1) height calculations so trackpad scrolling stays locked at 120 Hz.
+- **Colour means Git.** Lanes identify branches; green, red, blue and yellow mark additions, deletions, modifications and conflicts. Nothing else is coloured.
+- **Keyboard first.** Switch panes, filter refs, step through hunks, and jump across repositories without leaving the keyboard.
+
+See [`docs/DESIGN_SYSTEM.md`](docs/DESIGN_SYSTEM.md) and [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) for the full design language and architecture.
+
+## Built for local workflows
+
+1. **Zero sandbox, real system `git`.** Runs your installed `git` directly so SSH config, hooks, GPG/SSH signing, and credential helpers work without extra setup.
+2. **Inline authentication.** The bundled `graph-askpass` helper answers SSH passphrases and HTTPS tokens natively, with SSH agent and GitHub CLI discovery built in.
+3. **Pure Foundation `Core/`.** Git execution, diff parsing, word-level LCS, conflict parsing, and graph layout have zero UI imports and are unit-tested alongside 120 Hz scroll performance benchmarks.
+4. **No cloud proxy for AI.** Local AI commit generation pipes staged diffs straight to CLI agents already installed on your Mac—no extra subscriptions and no middleman servers.
+5. **Quiet in-app updates.** Developer ID signed and notarized DMG releases ship with automatic Sparkle updates.
+
+## Privacy
+
+- No account, no analytics, no telemetry.
+- All Git commands, diffing, and Tree-sitter highlighting run 100% locally on your Mac.
+- Network requests occur only when you run remote Git operations (`fetch`, `pull`, `push`), check for app updates via Sparkle, or invoke your configured local AI CLI.
+
+## Requirements
+
+- macOS 14 Sonoma or later (Liquid Glass on macOS 26)
+- System `git` (Xcode Command Line Tools or Homebrew)
+
+## Download
+
+Signed and notarized DMG builds are published on the [Releases](https://github.com/duongductrong/Graph/releases) page with automatic in-app updates via Sparkle.
+
+## Project layout
+
+The source code follows a strict feature-first layout with a Foundation-only core:
+
+```
+Graph/
+  App/            Entry point, window scenes, menu commands, menu bar companion, Sparkle updater.
+  DesignSystem/   Tokens and surfaces: Palette, Typography, Metrics, Radius, Surface.
+  Components/     Shared SwiftUI & AppKit views (RowControls, GlassBackgroundView, AvatarView).
+  Features/       Changes, Compare, Diff, History, Merge, QuickCommit, Rebase, Repository, Settings, Sidebar, Terminal.
+  Core/           Pure Foundation: Git, Diff, Merge, Graph layout, AI, Askpass, Updates.
+GraphCLI/         Bundled `graph` CLI helper (`graph quick`, `graph commit`, `graph open`).
+AskpassHelper/    Bundled `graph-askpass` helper for inline SSH & HTTPS prompts.
+GraphTests/       Unit, workflow, and 120 Hz scroll performance tests.
+www/              Marketing website (TanStack Start + Tailwind CSS).
+docs/             Design system, architecture, release guide, and visual assets.
+```
+
+## Roadmap
+
+- [x] 120 Hz virtualized Commit Graph, multi-repo Liquid Glass tabs, and Repository Switcher
+- [x] Side-by-side, Blocks, and Unified diffs with Tree-sitter syntax & visual binary diff
+- [x] Inline hunk & line staging, 3-way merge conflict resolver, and interactive rebase tools
+- [x] Local AI commit agents, Quick Commit panel, menu bar companion, and `graph` CLI
+- [x] Git worktrees, Quick Launch (30+ apps), `graph-askpass`, and Sparkle updates
+- [ ] Pull request & code review drawer
+- [ ] Submodule management & blame annotations
+
+## License
+
+Copyright © 2026 Trong Duong. **All rights reserved.**
+
+Graph is proprietary software. This repository does not grant any right to copy, modify, or redistribute the software or its branding. The Graph name and icon mark are trademarks of their author.
+
+## Contact
+
+Questions, bugs, or ideas? Open an [issue](https://github.com/duongductrong/Graph/issues).
+
+<div align="center">
+<sub>Made with care for the Mac.</sub>
+</div>

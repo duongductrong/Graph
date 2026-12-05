@@ -28,6 +28,23 @@ export const Route = createRootRoute({
           '120 Hz commit graphs, side-by-side diffs with Tree-sitter, visual three-way merge conflicts, and local AI commit agents. Built natively in SwiftUI and AppKit.',
       },
       { property: 'og:type', content: 'website' },
+      { property: 'og:image', content: '/og-image.png' },
+      { property: 'og:image:type', content: 'image/png' },
+      { property: 'og:image:width', content: '1200' },
+      { property: 'og:image:height', content: '630' },
+      {
+        property: 'og:image:alt',
+        content:
+          'Graph — The native, fast Git client for macOS showing a multi-lane commit graph over an electric cobalt Liquid Glass backdrop',
+      },
+      { name: 'twitter:card', content: 'summary_large_image' },
+      { name: 'twitter:title', content: 'Graph — The native macOS Git client' },
+      {
+        name: 'twitter:description',
+        content:
+          '120 Hz commit graphs, side-by-side diffs with Tree-sitter, visual three-way merge conflicts, and local AI commit agents.',
+      },
+      { name: 'twitter:image', content: '/og-image.png' },
     ],
     links: [
       { rel: 'icon', type: 'image/svg+xml', href: '/favicon.svg' },
