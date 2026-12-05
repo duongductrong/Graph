@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
 import { Link } from '@tanstack/react-router'
-import { ArrowDownIcon, ArrowUpRightIcon, GraphMark } from '~/components/Icons'
+import { ArrowDownIcon, GraphMark } from '~/components/Icons'
 import type { ReleaseMeta } from '~/lib/release'
 
 export type ThemePreference = 'system' | 'light' | 'dark'
@@ -101,11 +101,12 @@ export function DownloadButton({
   label?: string
   className?: string
 }) {
+  const external = href.startsWith('http')
   return (
     <a
       href={href}
-      target="_blank"
-      rel="noreferrer"
+      target={external ? '_blank' : undefined}
+      rel={external ? 'noreferrer' : undefined}
       className={`btn-download ${className}`}
     >
       <span className="dl-icon-wrap">
@@ -188,15 +189,6 @@ export function TopNav({
           >
             Changelog
           </Link>
-          <a
-            href={meta.repoUrl}
-            target="_blank"
-            rel="noreferrer"
-            className="hidden md:inline-flex graph-nav-link"
-          >
-            <span>GitHub</span>
-            <ArrowUpRightIcon className="w-3 h-3 opacity-60" />
-          </a>
         </nav>
 
         <span
@@ -254,8 +246,8 @@ export function TopNav({
           </button>
           <a
             href={meta.downloadUrl}
-            target="_blank"
-            rel="noreferrer"
+            target={meta.downloadUrl.startsWith('http') ? '_blank' : undefined}
+            rel={meta.downloadUrl.startsWith('http') ? 'noreferrer' : undefined}
             className="btn-pill-nav"
           >
             <ArrowDownIcon className="w-3.5 h-3.5" />
@@ -299,22 +291,6 @@ export function Footer({ meta }: { meta: ReleaseMeta }) {
         >
           Changelog
         </Link>
-        <a
-          href={meta.releasesUrl}
-          target="_blank"
-          rel="noreferrer"
-          className="hover:text-[var(--ink)] transition-colors no-underline"
-        >
-          Releases
-        </a>
-        <a
-          href={meta.repoUrl}
-          target="_blank"
-          rel="noreferrer"
-          className="hover:text-[var(--ink)] transition-colors no-underline"
-        >
-          GitHub
-        </a>
         <span className="text-[var(--ink-faint)]">{meta.copyright}</span>
       </div>
     </footer>

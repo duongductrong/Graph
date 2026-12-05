@@ -279,22 +279,27 @@ struct DiffBottomBar: View {
     var body: some View {
         HStack(spacing: 8) {
             Button { model.openFind() } label: { Image(systemName: "magnifyingglass") }
+                .pointingHandCursor()
                 .help("Find in Diff (⌘F)")
             Toggle(isOn: $model.ignoreWhitespace) {
                 Image(systemName: "text.word.spacing")
             }
             .toggleStyle(.button)
             .keyboardShortcut("i", modifiers: [.command, .option])
+            .pointingHandCursor()
             .help("Ignore Whitespace (⌥⌘I)")
             Toggle(isOn: $model.wrapLines) {
                 Image(systemName: "text.alignleft")
             }
             .toggleStyle(.button)
             .keyboardShortcut("w", modifiers: [.command, .option])
+            .pointingHandCursor()
             .help("Wrap Lines (⌥⌘W)")
             Button { model.expandAll() } label: { Image(systemName: "rectangle.expand.vertical") }
+                .pointingHandCursor()
                 .help("Show All Unchanged Lines")
             Button { model.collapseAll() } label: { Image(systemName: "rectangle.compress.vertical") }
+                .pointingHandCursor()
                 .help("Collapse Unchanged Lines")
             if showsModePicker {
                 Picker("Layout", selection: $model.mode) {
@@ -305,6 +310,7 @@ struct DiffBottomBar: View {
                 .pickerStyle(.segmented)
                 .labelsHidden()
                 .fixedSize()
+                .pointingHandCursor()
             }
             if model.binaryPayload?.kind == .svg {
                 Picker("SVG View", selection: $model.svgDisplayMode) {
@@ -314,6 +320,7 @@ struct DiffBottomBar: View {
                 .pickerStyle(.segmented)
                 .labelsHidden()
                 .fixedSize()
+                .pointingHandCursor()
                 .help("Switch back to visual SVG preview")
             }
             Spacer()
@@ -332,10 +339,12 @@ struct DiffBottomBar: View {
                     .keyboardShortcut(.upArrow, modifiers: .option)
                     .help(showsModePicker ? "Previous Change (⌥↑)" : "Previous Change (⌥↑ / ⌘↑)")
                     .disabled(model.currentChange <= 0)
+                    .pointingHandCursor(model.currentChange > 0)
                 Button { model.nextChange() } label: { Image(systemName: "chevron.down") }
                     .keyboardShortcut(.downArrow, modifiers: .option)
                     .help(showsModePicker ? "Next Change (⌥↓)" : "Next Change (⌥↓ / ⌘↓)")
                     .disabled(model.currentChange >= model.changeCount - 1)
+                    .pointingHandCursor(model.currentChange < model.changeCount - 1)
             }
             .fixedSize()
         }

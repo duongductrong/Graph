@@ -6,8 +6,6 @@ export interface ReleaseMeta {
   version: string
   build: string
   minMacOS: string
-  repoUrl: string
-  releasesUrl: string
   downloadUrl: string
   copyright: string
   changelogEntries: Array<{
@@ -22,9 +20,7 @@ const FALLBACK_META: ReleaseMeta = {
   version: '1.0.0',
   build: '1',
   minMacOS: 'macOS 14+',
-  repoUrl: 'https://github.com/duongductrong/Graph',
-  releasesUrl: 'https://github.com/duongductrong/Graph/releases',
-  downloadUrl: 'https://github.com/duongductrong/Graph/releases/latest',
+  downloadUrl: '/changelog',
   copyright: '© 2026 Trong Duong',
   changelogEntries: [
     {

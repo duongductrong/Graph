@@ -70,6 +70,7 @@ struct CompareWindow: View {
                 .pickerStyle(.segmented)
                 .labelsHidden()
                 .fixedSize()
+                .pointingHandCursor()
                 .help("Direct compares snapshots A and B (A..B). Merge Base shows changes on B since its common ancestor with A (A...B).")
             }
 
@@ -155,6 +156,7 @@ struct CompareWindow: View {
                             Image(systemName: "xmark.circle.fill").foregroundStyle(.secondary)
                         }
                         .buttonStyle(.plain)
+                        .pointingHandCursor()
                     }
                 }
                 .padding(.horizontal, Spacing.m)

@@ -64,6 +64,7 @@ struct ImageDiffView: View {
     @State private var isFitToView = true
     @State private var panOffset: CGSize = .zero
     @State private var dragStartOffset: CGSize = .zero
+    @State private var isPanning = false
     @State private var swipeFraction: CGFloat = 0.5
     @State private var onionOpacity: Double = 0.5
     @State private var blinkShowA = false
@@ -121,6 +122,7 @@ struct ImageDiffView: View {
                 if showsSVGToggle {
                     Button("View SVG Source Code") { model.svgDisplayMode = .code }
                         .glassButtonStyle(prominent: true)
+                        .pointingHandCursor()
                         .padding(.bottom, Spacing.xl)
                 }
             }
@@ -255,7 +257,7 @@ struct ImageDiffView: View {
                             swipeFraction = min(0.98, max(0.02, f))
                         }
                 )
-                .pointingHandCursor()
+                .columnResizeCursor()
 
                 // Corner side labels
                 VStack {
@@ -270,6 +272,7 @@ struct ImageDiffView: View {
                 .allowsHitTesting(false)
             }
             .contentShape(Rectangle())
+            .grabCursor(enabled: !isFitToView, active: isPanning)
             .gesture(
                 DragGesture(minimumDistance: 2)
                     .onChanged { value in
@@ -277,13 +280,17 @@ struct ImageDiffView: View {
                             let f = value.location.x / max(1, geo.size.width)
                             swipeFraction = min(0.98, max(0.02, f))
                         } else {
+                            isPanning = true
                             panOffset = CGSize(
                                 width: dragStartOffset.width + value.translation.width,
                                 height: dragStartOffset.height + value.translation.height
                             )
                         }
                     }
-                    .onEnded { _ in dragStartOffset = panOffset }
+                    .onEnded { _ in
+                        isPanning = false
+                        dragStartOffset = panOffset
+                    }
             )
             .simultaneousGesture(magnificationGesture)
             .onTapGesture(count: 2) { resetZoom() }
@@ -305,6 +312,7 @@ struct ImageDiffView: View {
                     }
                 }
                 .contentShape(Rectangle())
+                .grabCursor(enabled: !isFitToView, active: isPanning)
                 .gesture(panGesture)
                 .simultaneousGesture(magnificationGesture)
                 .onTapGesture(count: 2) { resetZoom() }
@@ -317,12 +325,14 @@ struct ImageDiffView: View {
                     .buttonStyle(.borderless)
                     .appFont(.caption, .semibold)
                     .foregroundStyle(onionOpacity < 0.05 ? Palette.accent : .secondary)
+                    .pointingHandCursor()
                 Slider(value: $onionOpacity, in: 0...1)
                     .frame(maxWidth: 260)
                 Button("B") { onionOpacity = 1 }
                     .buttonStyle(.borderless)
                     .appFont(.caption, .semibold)
                     .foregroundStyle(onionOpacity > 0.95 ? Palette.accent : .secondary)
+                    .pointingHandCursor()
                 Text("\(Int((onionOpacity * 100).rounded()))%")
                     .appFont(.micro, design: .monospaced)
                     .foregroundStyle(.secondary)
@@ -335,6 +345,7 @@ struct ImageDiffView: View {
                         .appFont(.caption)
                 }
                 .buttonStyle(.borderless)
+                .pointingHandCursor()
                 .help("Quickly flip between A and B")
             }
             .padding(.horizontal, Spacing.l)
@@ -387,6 +398,7 @@ struct ImageDiffView: View {
             }
             .frame(width: geo.size.width, height: geo.size.height)
             .contentShape(Rectangle())
+            .grabCursor(enabled: !isFitToView, active: isPanning)
             .gesture(panGesture)
             .simultaneousGesture(magnificationGesture)
             .onTapGesture(count: 2) { resetZoom() }
@@ -413,12 +425,16 @@ struct ImageDiffView: View {
         DragGesture(minimumDistance: 2)
             .onChanged { value in
                 guard !isFitToView else { return }
+                isPanning = true
                 panOffset = CGSize(
                     width: dragStartOffset.width + value.translation.width,
                     height: dragStartOffset.height + value.translation.height
                 )
             }
-            .onEnded { _ in dragStartOffset = panOffset }
+            .onEnded { _ in
+                isPanning = false
+                dragStartOffset = panOffset
+            }
     }
 
     private var magnificationGesture: some Gesture {
@@ -463,6 +479,7 @@ struct ImageDiffView: View {
                 .pickerStyle(.segmented)
                 .labelsHidden()
                 .fixedSize()
+                .pointingHandCursor()
                 .help("Visual comparison mode")
             }
 
@@ -474,6 +491,7 @@ struct ImageDiffView: View {
                 .pickerStyle(.segmented)
                 .labelsHidden()
                 .fixedSize()
+                .pointingHandCursor()
                 .help("Switch between rendered SVG preview and XML source diff")
             }
 
@@ -485,6 +503,7 @@ struct ImageDiffView: View {
             .pickerStyle(.segmented)
             .labelsHidden()
             .fixedSize()
+            .pointingHandCursor()
             .help("Canvas background (Checkerboard / Light / Dark)")
 
             if payload.kind == .pdf && maxPages > 1 {
@@ -492,6 +511,7 @@ struct ImageDiffView: View {
                 HStack(spacing: 4) {
                     Button { pageIndex = max(0, pageIndex - 1) } label: { Image(systemName: "chevron.left") }
                         .disabled(pageIndex <= 0)
+                        .pointingHandCursor(pageIndex > 0)
                         .help("Previous page")
                     Text("Page \(pageIndex + 1) of \(maxPages)")
                         .appFont(.caption)
@@ -499,6 +519,7 @@ struct ImageDiffView: View {
                         .foregroundStyle(.secondary)
                     Button { pageIndex = min(maxPages - 1, pageIndex + 1) } label: { Image(systemName: "chevron.right") }
                         .disabled(pageIndex >= maxPages - 1)
+                        .pointingHandCursor(pageIndex < maxPages - 1)
                         .help("Next page")
                 }
             }
@@ -520,12 +541,14 @@ struct ImageDiffView: View {
 
             HStack(spacing: 4) {
                 Button { adjustZoom(by: 0.8) } label: { Image(systemName: "minus.magnifyingglass") }
+                    .pointingHandCursor()
                     .help("Zoom out")
                 Button { resetZoom() } label: {
                     Text(isFitToView ? "Fit" : "\(Int((zoomScale * 100).rounded()))%")
                         .appFont(.micro, .medium, design: .monospaced)
                         .frame(minWidth: 34)
                 }
+                .pointingHandCursor()
                 .help("Fit to view (double-click canvas)")
                 Button {
                     isFitToView = false
@@ -535,8 +558,10 @@ struct ImageDiffView: View {
                 } label: {
                     Text("1:1").appFont(.micro, .medium, design: .monospaced)
                 }
+                .pointingHandCursor()
                 .help("Actual size (100%)")
                 Button { adjustZoom(by: 1.25) } label: { Image(systemName: "plus.magnifyingglass") }
+                    .pointingHandCursor()
                     .help("Zoom in")
             }
 

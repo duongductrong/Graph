@@ -87,6 +87,7 @@ struct DiffTableView: NSViewRepresentable {
         private weak var table: DiffNSTableView?
         private weak var scrollView: NSScrollView?
         private var observer: NSObjectProtocol?
+        private var boundsObserver: NSObjectProtocol?
         /// Columns the wrapped row heights were computed for.
         private var wrapColumns = 0
         /// A jump to the current change waiting for the view to get a size.
@@ -124,10 +125,16 @@ struct DiffTableView: NSViewRepresentable {
             // The initial position is the current change, once there is a viewport to place it in.
             pendingScroll = false
             scrollView.contentView.postsFrameChangedNotifications = true
+            scrollView.contentView.postsBoundsChangedNotifications = true
             observer = NotificationCenter.default.addObserver(
                 forName: NSView.frameDidChangeNotification, object: scrollView.contentView, queue: .main
             ) { [weak self] _ in
                 MainActor.assumeIsolated { self?.scheduleSizeUpdate() }
+            }
+            boundsObserver = NotificationCenter.default.addObserver(
+                forName: NSView.boundsDidChangeNotification, object: scrollView.contentView, queue: .main
+            ) { [weak table] _ in
+                MainActor.assumeIsolated { table?.refreshCursor() }
             }
             scheduleSizeUpdate()
         }
@@ -136,6 +143,8 @@ struct DiffTableView: NSViewRepresentable {
             reheightTask?.cancel()
             if let observer { NotificationCenter.default.removeObserver(observer) }
             observer = nil
+            if let boundsObserver { NotificationCenter.default.removeObserver(boundsObserver) }
+            boundsObserver = nil
         }
 
         func apply(_ new: DiffTableSnapshot, model: DiffViewModel) {
@@ -179,6 +188,7 @@ struct DiffTableView: NSViewRepresentable {
             if old.rowScrollTarget != new.rowScrollTarget, let target = new.rowScrollTarget {
                 scrollToRow(target.rowIndex, column: target.column, animated: true)
             }
+            table?.refreshCursor()
         }
 
         private func rebuildItems() {
@@ -413,10 +423,12 @@ struct DiffTableView: NSViewRepresentable {
                 let side: DiffSearchSide
                 if case .sideBySide(let forced) = forcedScope {
                     side = forced
-                } else if localPoint.x < geom.sideBySideRightPane.minX {
+                } else if localPoint.x < geom.sideBySideLeftPane.maxX {
                     side = .left
-                } else {
+                } else if localPoint.x >= geom.sideBySideRightPane.minX {
                     side = .right
+                } else {
+                    return nil
                 }
                 let paneSide: DiffPaneSide = side == .left ? .a : .b
                 let codeMinX = geom.sideBySideCodeMinX(for: paneSide)
@@ -465,10 +477,10 @@ struct DiffTableView: NSViewRepresentable {
             return layout.column(at: localPoint, origin: CGPoint(x: codeMinX - hOffset, y: 0), lineHeight: style.metrics.rowHeight)
         }
 
-        private func hitTestGutterLine(at tablePoint: NSPoint) -> HunkLineTarget? {
+        private func hitTestGutterLine(at tablePoint: NSPoint, clampY: Bool = true) -> HunkLineTarget? {
             guard model.canSelectLines, let table, items.count > 0 else { return nil }
-            let clampedY = max(0, min(tablePoint.y, max(0, table.bounds.height - 1)))
-            let tableRow = table.row(at: NSPoint(x: max(1, tablePoint.x), y: clampedY))
+            let queryY = clampY ? max(0, min(tablePoint.y, max(0, table.bounds.height - 1))) : tablePoint.y
+            let tableRow = table.row(at: NSPoint(x: max(1, tablePoint.x), y: queryY))
             guard tableRow >= 0, tableRow < items.count, case .row(let rowIndex) = items[tableRow] else { return nil }
             let row = snapshot.layout.rows[rowIndex]
             guard row.kind != .unchanged else { return nil }
@@ -494,6 +506,72 @@ struct DiffTableView: NSViewRepresentable {
                 }
                 return nil
             }
+        }
+
+        /// Fast O(1) hit-test for the selectable code area (used on 120 Hz mouse movement for cursor updates).
+        private func hitTestCodeArea(at tablePoint: NSPoint) -> Bool {
+            guard let table, items.count > 0 else { return false }
+            let tableRow = table.row(at: tablePoint)
+            guard tableRow >= 0, tableRow < items.count, case .row(let rowIndex) = items[tableRow] else { return false }
+            let row = snapshot.layout.rows[rowIndex]
+            let rowRect = table.rect(ofRow: tableRow)
+            let localX = tablePoint.x - rowRect.minX
+            let geom = DiffRowGeometry(style: style, width: rowRect.width)
+
+            if style.mode == .sideBySide {
+                if localX >= geom.sideBySideCodeMinX(for: .a), localX < geom.sideBySideLeftPane.maxX {
+                    return row.left != nil
+                }
+                if localX >= geom.sideBySideCodeMinX(for: .b), localX <= rowRect.width {
+                    return row.right != nil
+                }
+                return false
+            } else {
+                guard localX >= geom.unifiedGutterEndX else { return false }
+                return (row.right ?? row.left) != nil
+            }
+        }
+
+        var isDragging: Bool { isDraggingSelection || isDraggingGutter }
+
+        func cursor(atWindowPoint windowPoint: NSPoint) -> NSCursor {
+            if isDraggingSelection { return .iBeam }
+            if isDraggingGutter { return .pointingHand }
+            guard let table else { return .arrow }
+
+            // Never override the overlay scroller with an I-beam.
+            if let scrollView, let svSuper = scrollView.superview,
+               scrollView.hitTest(svSuper.convert(windowPoint, from: nil)) is NSScroller {
+                return .arrow
+            }
+
+            let point = table.convert(windowPoint, from: nil)
+            guard table.visibleRect.contains(point) else { return .arrow }
+
+            // Subview controls (hunk action bar, fold pill) own their own cursor/hit areas.
+            if let superview = table.superview {
+                let superPoint = superview.convert(windowPoint, from: nil)
+                if let hit = table.hitTest(superPoint) {
+                    var current: NSView? = hit
+                    while let view = current {
+                        if view is RowControlButton { return .pointingHand }
+                        if view is HunkActionBarView { return .arrow }
+                        if let foldCell = view as? DiffFoldCellView {
+                            let foldPoint = foldCell.convert(windowPoint, from: nil)
+                            return foldCell.pillFrame.contains(foldPoint) ? .pointingHand : .arrow
+                        }
+                        current = view.superview
+                    }
+                }
+            }
+
+            if hitTestGutterLine(at: point, clampY: false) != nil {
+                return .pointingHand
+            }
+            if hitTestCodeArea(at: point) {
+                return .iBeam
+            }
+            return .arrow
         }
 
         func handleMouseDown(_ event: NSEvent) -> Bool {
@@ -798,9 +876,58 @@ struct DiffTableView: NSViewRepresentable {
 
 final class DiffNSTableView: NSTableView {
     weak var coordinator: DiffTableView.Coordinator?
+    private var cursorTrackingArea: NSTrackingArea?
 
     override var isOpaque: Bool { false }
     override var acceptsFirstResponder: Bool { true }
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        if let cursorTrackingArea { removeTrackingArea(cursorTrackingArea) }
+        let area = NSTrackingArea(
+            rect: .zero,
+            options: [.mouseMoved, .mouseEnteredAndExited, .cursorUpdate, .activeInKeyWindow, .inVisibleRect],
+            owner: self,
+            userInfo: nil
+        )
+        addTrackingArea(area)
+        cursorTrackingArea = area
+    }
+
+    override func mouseMoved(with event: NSEvent) {
+        super.mouseMoved(with: event)
+        applyCursor(atWindowPoint: event.locationInWindow)
+    }
+
+    override func mouseEntered(with event: NSEvent) {
+        super.mouseEntered(with: event)
+        applyCursor(atWindowPoint: event.locationInWindow)
+    }
+
+    override func mouseExited(with event: NSEvent) {
+        super.mouseExited(with: event)
+        if coordinator?.isDragging != true {
+            NSCursor.arrow.set()
+        }
+    }
+
+    override func cursorUpdate(with event: NSEvent) {
+        applyCursor(atWindowPoint: event.locationInWindow)
+    }
+
+    /// Re-evaluates the cursor after content scrolls or updates under a still pointer.
+    func refreshCursor() {
+        guard let window, window.isKeyWindow else { return }
+        let windowPoint = window.mouseLocationOutsideOfEventStream
+        let point = convert(windowPoint, from: nil)
+        guard visibleRect.contains(point) else { return }
+        applyCursor(atWindowPoint: windowPoint)
+    }
+
+    private func applyCursor(atWindowPoint windowPoint: NSPoint) {
+        let cursor = coordinator?.cursor(atWindowPoint: windowPoint) ?? .arrow
+        cursor.set()
+    }
 
     /// Lets the AppKit buttons inside rows (hunk actions, folds) take clicks directly.
     override func validateProposedFirstResponder(_ responder: NSResponder, for event: NSEvent?) -> Bool { true }
@@ -818,17 +945,24 @@ final class DiffNSTableView: NSTableView {
     }
 
     override func mouseDown(with event: NSEvent) {
-        if coordinator?.handleMouseDown(event) == true { return }
+        if coordinator?.handleMouseDown(event) == true {
+            applyCursor(atWindowPoint: event.locationInWindow)
+            return
+        }
         super.mouseDown(with: event)
     }
 
     override func mouseDragged(with event: NSEvent) {
-        if coordinator?.handleMouseDragged(event) == true { return }
+        if coordinator?.handleMouseDragged(event) == true {
+            applyCursor(atWindowPoint: event.locationInWindow)
+            return
+        }
         super.mouseDragged(with: event)
     }
 
     override func mouseUp(with event: NSEvent) {
         coordinator?.handleMouseUp()
+        applyCursor(atWindowPoint: event.locationInWindow)
         super.mouseUp(with: event)
     }
 

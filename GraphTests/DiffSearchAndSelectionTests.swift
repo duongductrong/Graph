@@ -1,4 +1,6 @@
 import XCTest
+import AppKit
+import SwiftUI
 @testable import Graph
 
 final class DiffSearchAndSelectionTests: XCTestCase {
@@ -85,5 +87,80 @@ final class DiffSearchAndSelectionTests: XCTestCase {
         let targetRow = res.matches[0].rowIndex
         let foldIdx = doc.sideBySide.collapsible.firstIndex(where: { $0.contains(targetRow) })
         XCTAssertNotNil(foldIdx)
+    }
+
+    @MainActor
+    func testDiffTableCursorStatesAcrossRegions() throws {
+        let doc = sampleDocument()
+        let repo = GitRepository(url: URL(fileURLWithPath: "/tmp"))
+        let model = DiffViewModel(repo: repo, source: .workingTree(path: "Sample.swift"), hunkEditing: false)
+        let snapshot = DiffTableSnapshot(
+            document: doc,
+            version: 1,
+            mode: .sideBySide,
+            expanded: [],
+            wrap: false,
+            horizontalOffset: 0,
+            currentChange: 0,
+            scrollRequest: 0,
+            hunkEntries: [:]
+        )
+
+        let view = DiffTableView(snapshot: snapshot, model: model)
+        let hv = NSHostingView(rootView: view)
+        let window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 900, height: 400),
+            styleMask: [.titled, .resizable],
+            backing: .buffered,
+            defer: false
+        )
+        window.isReleasedWhenClosed = false
+        window.animationBehavior = .none
+        window.contentView = hv
+        window.orderBack(nil)
+        defer { window.close() }
+
+        hv.layoutSubtreeIfNeeded()
+        hv.displayIfNeeded()
+
+        func findTable(in root: NSView) -> DiffNSTableView? {
+            if let t = root as? DiffNSTableView { return t }
+            for sub in root.subviews {
+                if let t = findTable(in: sub) { return t }
+            }
+            return nil
+        }
+
+        let table = try XCTUnwrap(findTable(in: hv))
+        let coordinator = try XCTUnwrap(table.coordinator)
+        XCTAssertGreaterThanOrEqual(table.numberOfRows, 5)
+
+        let row0Rect = table.rect(ofRow: 0)
+        let geom = DiffRowGeometry(style: snapshot.style, width: row0Rect.width)
+
+        func cursorAt(tableX: CGFloat, tableY: CGFloat) -> NSCursor {
+            let windowPoint = table.convert(NSPoint(x: tableX, y: tableY), to: nil)
+            return coordinator.cursor(atWindowPoint: windowPoint)
+        }
+
+        // Code area on left & right panes shows I-beam cursor.
+        XCTAssertTrue(cursorAt(tableX: geom.sideBySideCodeMinX(for: .a) + 20, tableY: row0Rect.midY) === NSCursor.iBeam)
+        XCTAssertTrue(cursorAt(tableX: geom.sideBySideCodeMinX(for: .b) + 20, tableY: row0Rect.midY) === NSCursor.iBeam)
+
+        // Center connector ribbon shows default arrow cursor.
+        let connectorMidX = (geom.sideBySideLeftPane.maxX + geom.sideBySideRightPane.minX) / 2
+        XCTAssertTrue(cursorAt(tableX: connectorMidX, tableY: row0Rect.midY) === NSCursor.arrow)
+
+        // Read-only gutter shows default arrow cursor.
+        XCTAssertTrue(cursorAt(tableX: 8, tableY: row0Rect.midY) === NSCursor.arrow)
+
+        // Row 3 is an added line on right (`greetingCount`) with an empty placeholder on the left.
+        let row3Rect = table.rect(ofRow: 3)
+        XCTAssertTrue(cursorAt(tableX: geom.sideBySideCodeMinX(for: .a) + 20, tableY: row3Rect.midY) === NSCursor.arrow)
+        XCTAssertTrue(cursorAt(tableX: geom.sideBySideCodeMinX(for: .b) + 20, tableY: row3Rect.midY) === NSCursor.iBeam)
+
+        // Empty area below the last row shows default arrow cursor.
+        let lastRowRect = table.rect(ofRow: table.numberOfRows - 1)
+        XCTAssertTrue(cursorAt(tableX: geom.sideBySideCodeMinX(for: .a) + 20, tableY: lastRowRect.maxY + 12) === NSCursor.arrow)
     }
 }

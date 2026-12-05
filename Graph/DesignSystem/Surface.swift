@@ -97,15 +97,36 @@ extension View {
         if #available(macOS 15.0, *) {
             self.pointerStyle(enabled ? .link : .default)
         } else {
-            self.modifier(PointingHandCursorModifier(enabled: enabled))
+            self.modifier(NSCursorHoverModifier(cursor: .pointingHand, enabled: enabled))
+        }
+    }
+
+    /// Shows a horizontal column-resize cursor on hover when `enabled` is true.
+    @ViewBuilder
+    func columnResizeCursor(_ enabled: Bool = true) -> some View {
+        if #available(macOS 15.0, *) {
+            self.pointerStyle(enabled ? .columnResize : .default)
+        } else {
+            self.modifier(NSCursorHoverModifier(cursor: .resizeLeftRight, enabled: enabled))
+        }
+    }
+
+    /// Shows an open-hand (or closed-hand while `active`) cursor on hover when `enabled` is true.
+    @ViewBuilder
+    func grabCursor(enabled: Bool = true, active: Bool = false) -> some View {
+        if #available(macOS 15.0, *) {
+            self.pointerStyle(enabled ? (active ? .grabActive : .grabIdle) : .default)
+        } else {
+            self.modifier(NSCursorHoverModifier(cursor: active ? .closedHand : .openHand, enabled: enabled))
         }
     }
 }
 
-private struct PointingHandCursorModifier: ViewModifier {
+private struct NSCursorHoverModifier: ViewModifier {
+    let cursor: NSCursor
     let enabled: Bool
     @State private var hovering = false
-    @State private var isPushed = false
+    @State private var pushedCursor: NSCursor?
 
     func body(content: Content) -> some View {
         content
@@ -116,22 +137,27 @@ private struct PointingHandCursorModifier: ViewModifier {
             .onChange(of: enabled) { _, _ in
                 syncCursor()
             }
+            .onChange(of: cursor) { _, _ in
+                syncCursor()
+            }
             .onDisappear {
-                if isPushed {
+                if pushedCursor != nil {
                     NSCursor.pop()
-                    isPushed = false
+                    pushedCursor = nil
                 }
             }
     }
 
     private func syncCursor() {
-        let shouldPush = enabled && hovering
-        if shouldPush && !isPushed {
-            NSCursor.pointingHand.push()
-            isPushed = true
-        } else if !shouldPush && isPushed {
+        let wanted: NSCursor? = (enabled && hovering) ? cursor : nil
+        guard wanted !== pushedCursor else { return }
+        if pushedCursor != nil {
             NSCursor.pop()
-            isPushed = false
+            pushedCursor = nil
+        }
+        if let wanted {
+            wanted.push()
+            pushedCursor = wanted
         }
     }
 }

@@ -32,6 +32,7 @@ struct DiffFindBar: View {
                             .foregroundStyle(.secondary)
                     }
                     .buttonStyle(.plain)
+                    .pointingHandCursor()
                     .help("Clear search")
                 }
             }
@@ -45,6 +46,7 @@ struct DiffFindBar: View {
             }
             .toggleStyle(.button)
             .controlSize(.small)
+            .pointingHandCursor()
             .help("Match Case")
 
             Toggle(isOn: $model.findWholeWord) {
@@ -52,6 +54,7 @@ struct DiffFindBar: View {
             }
             .toggleStyle(.button)
             .controlSize(.small)
+            .pointingHandCursor()
             .help("Whole Word")
 
             matchCountLabel
@@ -62,6 +65,7 @@ struct DiffFindBar: View {
                 }
                 .keyboardShortcut("g", modifiers: [.command, .shift])
                 .disabled(model.findResult.isEmpty)
+                .pointingHandCursor(!model.findResult.isEmpty)
                 .help("Previous Match (⇧⌘G)")
 
                 Button { model.nextMatch() } label: {
@@ -69,6 +73,7 @@ struct DiffFindBar: View {
                 }
                 .keyboardShortcut("g", modifiers: .command)
                 .disabled(model.findResult.isEmpty)
+                .pointingHandCursor(!model.findResult.isEmpty)
                 .help("Next Match (⌘G)")
             }
             .controlSize(.small)

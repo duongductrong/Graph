@@ -184,6 +184,7 @@ struct ChangesView: View {
                         store.diffRequest = source(for: c)
                     } label: { Image(systemName: "arrow.up.forward.app") }
                     .buttonStyle(.borderless)
+                    .pointingHandCursor()
                     .help("Open in Separate Window")
                 }
                 .padding(.horizontal, 12).padding(.vertical, 8)
@@ -442,6 +443,7 @@ private struct CommitComposer: View {
         .buttonStyle(.borderless)
         .keyboardShortcut("g", modifiers: [.command, .shift])
         .disabled(!isGenerating && !hasChanges)
+        .pointingHandCursor(isGenerating || hasChanges)
         .help(generateHelp)
     }
 
@@ -463,6 +465,7 @@ private struct CommitComposer: View {
                 Button("Restore previous", action: restorePreviousMessage)
                     .buttonStyle(.borderless).appFont(.micro)
                     .foregroundStyle(Palette.accent)
+                    .pointingHandCursor()
                     .help("Put back the message you had before generating")
             }
         }
@@ -770,7 +773,7 @@ private struct FixedLeadingSplit<Leading: View, Trailing: View>: View {
                 Color.clear
                     .frame(width: 9)
                     .contentShape(Rectangle())
-                    .pointerStyleColumnResize()
+                    .columnResizeCursor()
                     .gesture(
                         DragGesture(minimumDistance: 1, coordinateSpace: .global)
                             .onChanged { drag in
@@ -782,18 +785,5 @@ private struct FixedLeadingSplit<Leading: View, Trailing: View>: View {
                             .onEnded { _ in dragStart = nil }
                     )
             }
-    }
-}
-
-private extension View {
-    @ViewBuilder
-    func pointerStyleColumnResize() -> some View {
-        if #available(macOS 15.0, *) {
-            self.pointerStyle(.columnResize)
-        } else {
-            self.onHover { inside in
-                if inside { NSCursor.resizeLeftRight.push() } else { NSCursor.pop() }
-            }
-        }
     }
 }

@@ -71,7 +71,9 @@ struct FileHistoryPanel: View {
                     }
                 if !filter.isEmpty {
                     Button { filter = "" } label: { Image(systemName: "xmark.circle.fill") }
-                        .buttonStyle(.plain).foregroundStyle(.secondary)
+                        .buttonStyle(.plain)
+                        .foregroundStyle(.secondary)
+                        .pointingHandCursor()
                 }
             }
             .padding(.horizontal, 10).padding(.vertical, 6)
@@ -141,9 +143,13 @@ private struct SideChips: View {
     var body: some View {
         HStack(spacing: 2) {
             Button(action: setA) { SideMarker(label: "A", active: isA) }
-                .buttonStyle(.plain).help("Show in A")
+                .buttonStyle(.plain)
+                .pointingHandCursor()
+                .help("Show in A")
             Button(action: setB) { SideMarker(label: "B", active: isB) }
-                .buttonStyle(.plain).help("Show in B")
+                .buttonStyle(.plain)
+                .pointingHandCursor()
+                .help("Show in B")
         }
     }
 }
@@ -235,6 +241,7 @@ struct FileHistoryRow: View {
                 .buttonStyle(.plain)
                 .foregroundStyle(.secondary)
                 .opacity(hover || showInfo || isB ? 1 : 0)
+                .pointingHandCursor()
                 .help("Commit Info")
                 .popover(isPresented: $showInfo, arrowEdge: .leading) {
                     CommitInfoPopover(commit: commit, model: model, isA: isA, isB: isB)

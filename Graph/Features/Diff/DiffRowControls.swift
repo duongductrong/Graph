@@ -119,9 +119,9 @@ final class HunkActionBarView: NSView {
         var x = Self.buttonPadding
         for (button, _) in buttons {
             let size = button.fittingSize
-            button.frame = CGRect(x: x + Self.buttonPadding, y: floor((bounds.height - size.height) / 2),
-                                  width: ceil(size.width), height: size.height)
-            x += ceil(size.width) + 2 * Self.buttonPadding + Self.spacing
+            let width = ceil(size.width) + 2 * Self.buttonPadding
+            button.frame = CGRect(x: x, y: 0, width: width, height: bounds.height)
+            x += width + Self.spacing
         }
     }
 
@@ -141,6 +141,7 @@ final class DiffFoldCellView: NSView {
     private(set) var fold = -1
     private(set) var count = -1
     private var expand: (() -> Void)?
+    var pillFrame: CGRect { pill.frame }
 
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
@@ -183,7 +184,7 @@ final class DiffFoldCellView: NSView {
             pill.frame = frame
             needsDisplay = true       // the hairlines end at the pill
         }
-        button.frame = CGRect(x: 10, y: 3, width: ceil(size.width), height: ceil(size.height))
+        button.frame = pill.bounds
     }
 
     override func viewDidChangeEffectiveAppearance() {

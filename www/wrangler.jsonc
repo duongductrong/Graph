@@ -1,0 +1,17 @@
+{
+  "$schema": "https://developers.cloudflare.com/workers/wrangler/config-schema.json",
+  "name": "graph-www",
+  "account_id": "0ef687a251b4a6a94708e37ad8c7e2ca",
+  "compatibility_date": "2026-01-01",
+  "compatibility_flags": ["nodejs_compat"],
+  "main": "dist/server/server.js",
+  "assets": {
+    "directory": "dist/client"
+  },
+  "routes": [
+    {
+      "pattern": "graph.atcharm.com",
+      "custom_domain": true
+    }
+  ]
+}

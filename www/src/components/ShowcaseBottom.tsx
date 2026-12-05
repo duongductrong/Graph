@@ -455,14 +455,6 @@ export function BottomCta({ meta }: { meta: ReleaseMeta }) {
       </div>
 
       <div className="flex flex-wrap items-center gap-2.5 shrink-0">
-        <a
-          href={meta.repoUrl}
-          target="_blank"
-          rel="noreferrer"
-          className="btn-pill btn-pill-secondary"
-        >
-          GitHub
-        </a>
         <DownloadButton href={meta.downloadUrl} label="Download" />
       </div>
     </section>

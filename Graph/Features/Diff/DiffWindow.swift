@@ -30,6 +30,7 @@ struct DiffWindow: View {
                         }
                         .pickerStyle(.segmented)
                         .labelStyle(.iconOnly)
+                        .pointingHandCursor()
                         .help("Layout: Side by Side (⌘1), Blocks (⌘2), Unified (⌘3)")
                     }
                 }
@@ -37,6 +38,7 @@ struct DiffWindow: View {
                     Button { showInfo.toggle() } label: {
                         Label("Info", systemImage: "info.circle")
                     }
+                    .pointingHandCursor()
                     .help("Comparison Info (⌘I)")
                     .popover(isPresented: $showInfo, arrowEdge: .bottom) {
                         DiffInfoPopover(model: model)
@@ -44,6 +46,7 @@ struct DiffWindow: View {
                     Toggle(isOn: $showHistory) {
                         Label("History", systemImage: "sidebar.right")
                     }
+                    .pointingHandCursor()
                     .help("Show File History (⇧⌘B)")
                 }
             }
