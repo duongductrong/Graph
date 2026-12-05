@@ -32,7 +32,8 @@ struct DiffSideInfo: Sendable, Equatable {
 
 enum DiffLoadResult: Sendable {
     case document(DiffDocument, a: DiffSideInfo, b: DiffSideInfo)
-    case binary
+    case binary(BinaryDiffPayload)
+    case svg(DiffDocument, a: DiffSideInfo, b: DiffSideInfo, binary: BinaryDiffPayload)
     case notFound
     case failed(String)
 }
@@ -76,23 +77,18 @@ enum DiffLoader {
         }
     }
 
-    /// Returns `nil` contents when the file does not exist at that revision.
-    static func contents(_ side: DiffSide, repo: GitRepository) async throws -> String? {
+    /// Returns raw bytes + metadata for one side, or `.missing` when absent.
+    static func blob(_ side: DiffSide, repo: GitRepository,
+                     maxBytes: Int64 = BinaryDiffPayload.defaultMaxPreviewBytes) async throws -> BinarySideData {
         switch side.revision {
         case .empty:
-            return nil
+            return .missing
         case .workingTree:
-            let url = repo.url.appendingPathComponent(side.path)
-            var isDir: ObjCBool = false
-            guard FileManager.default.fileExists(atPath: url.path, isDirectory: &isDir), !isDir.boolValue else { return nil }
-            return try await repo.fileContents(path: side.path, revision: nil)
-        case .index, .commit:
-            let rev = side.revision == .index ? ":" : side.revision.commitID!
-            let spec = rev == ":" ? ":\(side.path)" : "\(rev):\(side.path)"
-            let type = try await repo.raw(["cat-file", "-t", spec], allowedExitCodes: [0, 1, 128])
-                .trimmingCharacters(in: .whitespacesAndNewlines)
-            guard type == "blob" else { return nil }
-            return try await repo.fileContents(path: side.path, revision: rev)
+            return try await repo.fileBlob(path: side.path, revision: nil, maxBytes: maxBytes)
+        case .index:
+            return try await repo.fileBlob(path: side.path, revision: ":", maxBytes: maxBytes)
+        case .commit(let sha):
+            return try await repo.fileBlob(path: side.path, revision: sha, maxBytes: maxBytes)
         }
     }
 
@@ -114,11 +110,31 @@ enum DiffLoader {
     static func load(repo: GitRepository, a: DiffSide, b: DiffSide, ignoreWhitespace: Bool, highlight: Bool = false,
                      preview: (@MainActor (DiffLoadResult) async -> Void)? = nil) async -> DiffLoadResult {
         do {
-            async let ca = contents(a, repo: repo)
-            async let cb = contents(b, repo: repo)
-            let (oldText, newText) = try await (ca, cb)
-            if oldText == nil && newText == nil { return .notFound }
-            if isBinary(oldText ?? "") || isBinary(newText ?? "") { return .binary }
+            async let ba = blob(a, repo: repo)
+            async let bb = blob(b, repo: repo)
+            let (blobA, blobB) = try await (ba, bb)
+            if !blobA.exists && !blobB.exists { return .notFound }
+
+            let ext = ((b.path as NSString).pathExtension.isEmpty ? (a.path as NSString).pathExtension : (b.path as NSString).pathExtension).lowercased()
+            let detectedKind = BinaryAssetKind.detect(
+                path: b.path,
+                fallbackPath: a.path,
+                dataA: blobA.data,
+                dataB: blobB.data,
+                tooLargeA: blobA.isTooLargeForPreview,
+                tooLargeB: blobB.isTooLargeForPreview
+            )
+
+            if let kind = detectedKind, kind != .svg {
+                return .binary(BinaryDiffPayload(kind: kind, fileExtension: ext, a: blobA, b: blobB))
+            }
+
+            let svgPayload: BinaryDiffPayload? = detectedKind == .svg
+                ? BinaryDiffPayload(kind: .svg, fileExtension: ext.isEmpty ? "svg" : ext, a: blobA, b: blobB)
+                : nil
+
+            let oldText: String? = blobA.exists ? blobA.data.map { String(decoding: $0, as: UTF8.self) } : nil
+            let newText: String? = blobB.exists ? blobB.data.map { String(decoding: $0, as: UTF8.self) } : nil
             let old = DiffDocument.splitLines(oldText ?? "")
             let new = DiffDocument.splitLines(newText ?? "")
             try Task.checkCancellation()
@@ -140,8 +156,12 @@ enum DiffLoader {
             func result(_ oldSyntax: [[SyntaxSpan]]?, _ newSyntax: [[SyntaxSpan]]?) -> DiffLoadResult {
                 let doc = DiffDocument.build(old: oldLines, new: newLines, ops: ops, wordDiff: wordDiff,
                                              oldSyntax: oldSyntax, newSyntax: newSyntax)
-                return .document(doc, a: DiffSideInfo(exists: oldText != nil, lineCount: oldLines.count),
-                                 b: DiffSideInfo(exists: newText != nil, lineCount: newLines.count))
+                let infoA = DiffSideInfo(exists: oldText != nil, lineCount: oldLines.count)
+                let infoB = DiffSideInfo(exists: newText != nil, lineCount: newLines.count)
+                if let svgPayload {
+                    return .svg(doc, a: infoA, b: infoB, binary: svgPayload)
+                }
+                return .document(doc, a: infoA, b: infoB)
             }
 
             guard highlight, let language = SyntaxLanguage.detect(path: b.path) ?? SyntaxLanguage.detect(path: a.path) else {

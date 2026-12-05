@@ -81,14 +81,16 @@ struct DiffBody: View {
         VStack(spacing: 0) {
             DiffBreadcrumbBar(model: model)
             Divider()
-            if model.isFindPresented {
+            if model.isFindPresented && !model.isShowingVisualOrBinary {
                 DiffFindBar(model: model)
                 Divider()
             }
             content
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
-            Divider()
-            DiffBottomBar(model: model, showsModePicker: embedded)
+            if !model.isShowingVisualOrBinary {
+                Divider()
+                DiffBottomBar(model: model, showsModePicker: embedded)
+            }
         }
         .background(Palette.surface)
         .task { model.start() }
@@ -100,33 +102,47 @@ struct DiffBody: View {
         switch model.result {
         case nil:
             ProgressView().controlSize(.small)
-        case .binary:
-            ContentUnavailableView("Binary File", systemImage: "doc.zipper",
-                                   description: Text("\(model.sideB.fileName) is a binary file and can't be compared as text."))
+        case .binary(let payload):
+            if payload.kind.supportsVisualDiff {
+                ImageDiffView(model: model, payload: payload, showsSVGToggle: false)
+            } else {
+                BinaryPreviewView(model: model, payload: payload)
+            }
+        case .svg(let doc, let a, let b, let payload):
+            if model.svgDisplayMode == .visual {
+                ImageDiffView(model: model, payload: payload, showsSVGToggle: true)
+            } else {
+                textDocumentView(doc: doc, a: a, b: b)
+            }
         case .notFound:
             ContentUnavailableView("File Not Found", systemImage: "questionmark.folder",
                                    description: Text("\(model.sideB.path) doesn't exist in either revision."))
         case .failed(let msg):
             ContentUnavailableView("Couldn't Load Diff", systemImage: "exclamationmark.triangle", description: Text(msg))
         case .document(let doc, let a, let b):
-            if doc.sideBySide.rows.isEmpty {
-                ContentUnavailableView(a.exists || b.exists ? "Empty File" : "No Content", systemImage: "doc",
-                                       description: Text(emptyDescription(a: a, b: b)))
-            } else {
-                DiffRowsView(model: model, document: doc)
-                    .overlay(alignment: .top) {
-                        if doc.isIdentical {
-                            Label("No differences between A and B", systemImage: "equal.circle")
-                                .appFont(.control)
-                                .padding(.horizontal, 12).padding(.vertical, 6)
-                                .glassCapsule()
-                                .padding(.top, 10)
-                        }
+            textDocumentView(doc: doc, a: a, b: b)
+        }
+    }
+
+    @ViewBuilder
+    private func textDocumentView(doc: DiffDocument, a: DiffSideInfo, b: DiffSideInfo) -> some View {
+        if doc.sideBySide.rows.isEmpty {
+            ContentUnavailableView(a.exists || b.exists ? "Empty File" : "No Content", systemImage: "doc",
+                                   description: Text(emptyDescription(a: a, b: b)))
+        } else {
+            DiffRowsView(model: model, document: doc)
+                .overlay(alignment: .top) {
+                    if doc.isIdentical {
+                        Label("No differences between A and B", systemImage: "equal.circle")
+                            .appFont(.control)
+                            .padding(.horizontal, 12).padding(.vertical, 6)
+                            .glassCapsule()
+                            .padding(.top, 10)
                     }
-                    .overlay(alignment: .topTrailing) {
-                        if model.isLoading { ProgressView().controlSize(.small).padding(10) }
-                    }
-            }
+                }
+                .overlay(alignment: .topTrailing) {
+                    if model.isLoading { ProgressView().controlSize(.small).padding(10) }
+                }
         }
     }
 
@@ -289,6 +305,16 @@ struct DiffBottomBar: View {
                 .pickerStyle(.segmented)
                 .labelsHidden()
                 .fixedSize()
+            }
+            if model.binaryPayload?.kind == .svg {
+                Picker("SVG View", selection: $model.svgDisplayMode) {
+                    Text("Visual").tag(SVGDisplayMode.visual)
+                    Text("Code").tag(SVGDisplayMode.code)
+                }
+                .pickerStyle(.segmented)
+                .labelsHidden()
+                .fixedSize()
+                .help("Switch back to visual SVG preview")
             }
             Spacer()
             if showsModePicker, model.document != nil {

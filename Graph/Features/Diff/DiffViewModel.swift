@@ -15,6 +15,12 @@ enum DiffViewMode: String, CaseIterable, Identifiable, Sendable {
     }
 }
 
+/// How `.svg` files are shown (Visual preview by default, with 1-click switch to XML Code diff).
+enum SVGDisplayMode: String, CaseIterable, Identifiable, Sendable {
+    case visual, code
+    var id: String { rawValue }
+}
+
 /// What a per-hunk / per-line button does.
 enum HunkAction: Sendable { case stage, unstage, discard, clearSelection }
 
@@ -59,6 +65,7 @@ final class DiffViewModel {
     private var sidesResolved = false
 
     var mode = DiffPreferences.defaultMode { didSet { if oldValue != mode { recomputeFind(jumpToFirst: false) } } }
+    var svgDisplayMode: SVGDisplayMode = .visual
     var ignoreWhitespace = DiffPreferences.defaultIgnoreWhitespace { didSet { if oldValue != ignoreWhitespace { reload() } } }
     var wrapLines = DiffPreferences.defaultWrapLines
     var currentChange = 0
@@ -125,11 +132,39 @@ final class DiffViewModel {
     }
 
     var document: DiffDocument? {
-        if case .document(let d, _, _) = result { return d }
-        return nil
+        switch result {
+        case .document(let d, _, _), .svg(let d, _, _, _): return d
+        default: return nil
+        }
     }
-    var infoA: DiffSideInfo? { if case .document(_, let a, _) = result { return a } else { return nil } }
-    var infoB: DiffSideInfo? { if case .document(_, _, let b) = result { return b } else { return nil } }
+    var infoA: DiffSideInfo? {
+        switch result {
+        case .document(_, let a, _), .svg(_, let a, _, _): return a
+        case .binary(let p): return DiffSideInfo(exists: p.a.exists, lineCount: 0)
+        default: return nil
+        }
+    }
+    var infoB: DiffSideInfo? {
+        switch result {
+        case .document(_, _, let b), .svg(_, _, let b, _): return b
+        case .binary(let p): return DiffSideInfo(exists: p.b.exists, lineCount: 0)
+        default: return nil
+        }
+    }
+    var binaryPayload: BinaryDiffPayload? {
+        switch result {
+        case .binary(let p), .svg(_, _, _, let p): return p
+        default: return nil
+        }
+    }
+    /// True when the active view is showing `ImageDiffView` or `BinaryPreviewView` rather than text diff rows.
+    var isShowingVisualOrBinary: Bool {
+        switch result {
+        case .binary: true
+        case .svg: svgDisplayMode == .visual
+        default: false
+        }
+    }
 
     var layout: DiffLayout? {
         guard let d = document else { return nil }
@@ -148,7 +183,15 @@ final class DiffViewModel {
         case .document(let d, _, _):
             if d.isIdentical { return "No Changes" }
             return "\(d.additions) Additions, \(d.deletions) Deletions, \(d.changes) Changes"
-        case .binary: return "Binary File"
+        case .svg(let d, _, _, let p):
+            if svgDisplayMode == .visual {
+                return p.formattedDelta.map { "SVG · \($0)" } ?? "SVG · \(p.statusLabel)"
+            }
+            if d.isIdentical { return "No Changes" }
+            return "\(d.additions) Additions, \(d.deletions) Deletions, \(d.changes) Changes"
+        case .binary(let p):
+            if let delta = p.formattedDelta { return "\(p.formatLabel) · \(delta)" }
+            return "\(p.formatLabel) · \(p.statusLabel)"
         case .notFound: return "File Not Found"
         case .failed: return "Error"
         case nil: return "Loading…"
@@ -353,8 +396,13 @@ final class DiffViewModel {
     /// hunks, so no buttons are offered then.
     private static func hunkEntries(for r: DiffLoadResult, source: DiffSource, repo: GitRepository,
                                     editing: Bool, ignoreWhitespace: Bool) async -> [Int: HunkEntry] {
-        guard editing, !ignoreWhitespace, case .document(let d, _, _) = r else { return [:] }
-        return await DiffLoader.hunkEntries(source: source, repo: repo, document: d)
+        guard editing, !ignoreWhitespace else { return [:] }
+        switch r {
+        case .document(let d, _, _), .svg(let d, _, _, _):
+            return await DiffLoader.hunkEntries(source: source, repo: repo, document: d)
+        default:
+            return [:]
+        }
     }
 
     // MARK: Navigation

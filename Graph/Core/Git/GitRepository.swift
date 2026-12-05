@@ -429,6 +429,54 @@ struct GitRepository: Sendable {
         return try await git.run(["show", spec], allowedExitCodes: [0, 128])
     }
 
+    /// Raw file bytes + metadata at a revision (`nil` = working tree, `":"` = index, `<sha>` = commit).
+    /// Blobs larger than `maxBytes` skip loading bytes into RAM and return metadata with `isTooLargeForPreview = true`.
+    func fileBlob(path: String, revision: String?, maxBytes: Int64 = BinaryDiffPayload.defaultMaxPreviewBytes) async throws -> BinarySideData {
+        guard let revision else {
+            let fileURL = url.appendingPathComponent(path)
+            var isDir: ObjCBool = false
+            guard FileManager.default.fileExists(atPath: fileURL.path, isDirectory: &isDir), !isDir.boolValue else {
+                return .missing
+            }
+            let attrs = try? FileManager.default.attributesOfItem(atPath: fileURL.path)
+            let size = (attrs?[.size] as? NSNumber)?.int64Value ?? 0
+            if size > maxBytes {
+                return BinarySideData(exists: true, byteSize: size, sha256: nil, isTooLargeForPreview: true, data: nil)
+            }
+            let data = try Data(contentsOf: fileURL)
+            return BinarySideData(
+                exists: true,
+                byteSize: Int64(data.count),
+                sha256: BinarySideData.sha256Hex(of: data),
+                isTooLargeForPreview: false,
+                data: data
+            )
+        }
+
+        let spec = revision.hasPrefix(":") ? "\(revision)\(path)" : "\(revision):\(path)"
+        let meta = try await git.run(
+            ["cat-file", "--batch-check=%(objecttype) %(objectsize)"],
+            stdin: spec + "\n",
+            allowedExitCodes: [0, 1, 128]
+        ).trimmingCharacters(in: .whitespacesAndNewlines)
+
+        let parts = meta.split(separator: " ")
+        guard parts.count == 2, parts[0] == "blob", let size = Int64(parts[1]) else {
+            return .missing
+        }
+        if size > maxBytes {
+            return BinarySideData(exists: true, byteSize: size, sha256: nil, isTooLargeForPreview: true, data: nil)
+        }
+        let data = try await git.runData(["show", spec], allowedExitCodes: [0, 128])
+        return BinarySideData(
+            exists: true,
+            byteSize: Int64(data.count),
+            sha256: BinarySideData.sha256Hex(of: data),
+            isTooLargeForPreview: false,
+            data: data
+        )
+    }
+
     /// Commits that touched a path (follows renames).
     func fileHistory(path: String, limit: Int = 300) async throws -> [Commit] {
         try await log(limit: limit, all: false, ref: "HEAD", path: path, follow: true)

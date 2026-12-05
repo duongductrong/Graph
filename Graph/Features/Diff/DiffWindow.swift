@@ -22,14 +22,16 @@ struct DiffWindow: View {
             .navigationSubtitle(model.subtitle)
             .toolbar {
                 ToolbarItem(placement: .principal) {
-                    Picker("Layout", selection: $model.mode) {
-                        ForEach(DiffViewMode.allCases) { m in
-                            Label(m.title, systemImage: m.symbol).tag(m)
+                    if !model.isShowingVisualOrBinary {
+                        Picker("Layout", selection: $model.mode) {
+                            ForEach(DiffViewMode.allCases) { m in
+                                Label(m.title, systemImage: m.symbol).tag(m)
+                            }
                         }
+                        .pickerStyle(.segmented)
+                        .labelStyle(.iconOnly)
+                        .help("Layout: Side by Side (⌘1), Blocks (⌘2), Unified (⌘3)")
                     }
-                    .pickerStyle(.segmented)
-                    .labelStyle(.iconOnly)
-                    .help("Layout: Side by Side (⌘1), Blocks (⌘2), Unified (⌘3)")
                 }
                 ToolbarItemGroup(placement: .primaryAction) {
                     Button { showInfo.toggle() } label: {
@@ -106,7 +108,16 @@ struct DiffInfoPopover: View {
                     Text(commit.subject).appFont(.micro).lineLimit(2)
                     Text("\(commit.authorName) · \(commit.date.graphDateTime)").appFont(.micro).foregroundStyle(.secondary)
                 }
-                if let info {
+                if let binary = model.binaryPayload {
+                    let sideData = label == "A" ? binary.a : binary.b
+                    if sideData.exists {
+                        Text("\(sideData.formattedSize)\(sideData.shortSHA256.map { " · \($0)" } ?? "")")
+                            .appFont(.micro, design: .monospaced).foregroundStyle(.tertiary)
+                    } else {
+                        Text("Not present at this revision")
+                            .appFont(.micro).foregroundStyle(.tertiary)
+                    }
+                } else if let info {
                     Text(info.exists ? "\(info.lineCount) lines" : "Not present at this revision")
                         .appFont(.micro).foregroundStyle(.tertiary)
                 }
