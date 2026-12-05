@@ -117,6 +117,8 @@ struct DiffBody: View {
             } else {
                 textDocumentView(doc: doc, a: a, b: b)
             }
+        case .submodule(let payload):
+            SubmoduleDiffView(model: model, payload: payload)
         case .notFound:
             ContentUnavailableView("File Not Found", systemImage: "questionmark.folder",
                                    description: Text("\(model.sideB.path) doesn't exist in either revision."))

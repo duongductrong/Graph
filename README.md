@@ -105,8 +105,8 @@ docs/             Design system, architecture, release guide, and visual assets.
 - [x] Inline hunk & line staging, 3-way merge conflict resolver, and interactive rebase tools
 - [x] Local AI commit agents, Quick Commit panel, menu bar companion, and `graph` CLI
 - [x] Git worktrees, Quick Launch (30+ apps), `graph-askpass`, and Sparkle updates
+- [x] Submodule management & blame annotations
 - [ ] Pull request & code review drawer
-- [ ] Submodule management & blame annotations
 
 ## License
 

@@ -230,6 +230,7 @@ final class RepositoryWatcher: @unchecked Sendable {
         // Regular working tree file change.
         if let rel = relativePath(of: path, inside: workingTree), !rel.isEmpty {
             if rel == ".git" || rel.hasPrefix(".git/") { return nil }
+            if rel == ".gitmodules" { return .full }
             return .workingTree
         }
         return nil
@@ -260,6 +261,8 @@ final class RepositoryWatcher: @unchecked Sendable {
             || rel.hasPrefix("rebase-merge")
             || rel.hasPrefix("rebase-apply")
             || rel.hasPrefix("worktrees")
+            || rel.hasPrefix("modules/")
+            || rel == "modules"
             || rel == "logs/refs/stash" {
             return .full
         }

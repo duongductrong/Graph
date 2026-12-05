@@ -111,6 +111,17 @@ struct RepositoryCommands: Commands {
                 }
             }
             .disabled(store == nil)
+            Menu("Submodules") {
+                Button("Add Submodule…") { store?.presentAddSubmodule() }
+                Divider()
+                Button("Init & Update All") { run { await $0.updateAllSubmodules(remote: false) } }
+                    .disabled(store?.submodules.isEmpty ?? true)
+                Button("Update All to Remote") { run { await $0.updateAllSubmodules(remote: true) } }
+                    .disabled(store?.submodules.isEmpty ?? true)
+                Button("Sync All") { run { await $0.syncSubmodules() } }
+                    .disabled(store?.submodules.isEmpty ?? true)
+            }
+            .disabled(store == nil)
             Divider()
             Button("New Branch…") { store?.showNewBranchPopover = true }
                 .keyboardShortcut("n")

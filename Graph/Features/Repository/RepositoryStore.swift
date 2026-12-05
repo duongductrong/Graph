@@ -126,6 +126,11 @@ final class RepositoryStore {
     /// Uncommitted-changes flag per linked worktree path, filled lazily by `checkWorktreeChanges`.
     var worktreeDirty: [String: Bool] = [:]
     @ObservationIgnored var worktreeCheck: Task<Void, Never>?
+    var submodules: [GitSubmodule] = [] {
+        didSet { submodulesVersion &+= 1 }
+    }
+    /// Bumped whenever `submodules` changes.
+    private(set) var submodulesVersion = 0
     var status = WorkingTreeStatus()
     var headSHA: String?
     /// The window's tabs, for opening worktrees and keeping tabs of the same repository in step.
@@ -146,6 +151,7 @@ final class RepositoryStore {
     var activeRepoSheet: RepoActionSheet? = nil
     var remoteEditor: RemoteEditorMode? = nil
     var worktreeEditor: WorktreeEditorMode? = nil
+    var submoduleEditor: SubmoduleEditorMode? = nil
     var stashSheetRequest: StashSheetRequest? = nil
     var interactiveRebaseRequest: InteractiveRebaseRequest? = nil
     var sshKeyRequest: SSHKeyRequest? = nil
@@ -618,11 +624,11 @@ final class RepositoryStore {
         pendingWatchScope = nil
     }
 
-    private func beginWatcherSuppression() {
+    func beginWatcherSuppression() {
         watcherSuppressionCount += 1
     }
 
-    private func endWatcherSuppression(cooldown: Duration = .milliseconds(450)) {
+    func endWatcherSuppression(cooldown: Duration = .milliseconds(450)) {
         watcherSuppressionCount = max(0, watcherSuppressionCount - 1)
         if watcherSuppressionCount == 0 {
             watcherSuppressedUntil = ContinuousClock.now.advanced(by: cooldown)
@@ -656,7 +662,7 @@ final class RepositoryStore {
         drainPendingWatchScope()
     }
 
-    private func drainPendingWatchScope() {
+    func drainPendingWatchScope() {
         guard isWatchingRequested, !isBusy, !isLoading, !isRefreshingStatus,
               let next = pendingWatchScope else { return }
         pendingWatchScope = nil
@@ -677,9 +683,12 @@ final class RepositoryStore {
             async let st = repo.stashes()
             async let h = repo.headSHA()
             async let w = repo.worktrees()
+            async let sub = repo.submodules()
             let (refs, remotes, status, stashes, head) = try await (r, rem, s, st, h)
-            // Never fail the whole reload over the worktree list: keep what was shown.
+            // Never fail the whole reload over worktrees or submodules: keep what was shown.
             let worktrees = (try? await w) ?? self.worktrees
+            var submodules = (try? await sub) ?? self.submodules
+            Self.applySubmoduleDirtyFlags(&submodules, from: status)
             // `@Observable` notifies on every assignment, equal or not: skip no-ops so views that read these
             // don't re-render (and the commit graph isn't rebuilt) when nothing changed.
             let refsChanged = self.refs != refs
@@ -697,6 +706,7 @@ final class RepositoryStore {
             if self.status != status { self.status = status }
             if self.stashes != stashes { self.stashes = stashes }
             if self.worktrees != worktrees { self.worktrees = worktrees }
+            if self.submodules != submodules { self.submodules = submodules }
             if self.headSHA != head { self.headSHA = head }
             if refsChanged || self.headSHA == head { reflogRefreshToken &+= 1 }
             await reloadCommits()
@@ -765,6 +775,11 @@ final class RepositoryStore {
         do {
             let s = try await repo.status()
             if s != status { status = s }
+            if !submodules.isEmpty {
+                var updated = submodules
+                Self.applySubmoduleDirtyFlags(&updated, from: s)
+                if updated != submodules { submodules = updated }
+            }
         } catch { show(error) }
     }
 
@@ -828,6 +843,9 @@ final class RepositoryStore {
         switch scope {
         case .full: await reload()
         case .workingTree: await refreshStatus()
+        }
+        if succeeded {
+            workspace?.repositoryDidMutate(self)
         }
         // A merge/rebase/cherry-pick that stops on conflicts is not a failure: point at the next step.
         if failed, let op = status.operation, !status.conflicted.isEmpty {

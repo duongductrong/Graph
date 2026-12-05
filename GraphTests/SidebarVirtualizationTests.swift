@@ -60,8 +60,8 @@ final class SidebarVirtualizationTests: XCTestCase {
         expansion.stashes = false
 
         let collapsed = SidebarRowsBuilder.build(index: index, stashes: stashes, filter: "", expansion: expansion)
-        XCTAssertEqual(collapsed.count, 5)
-        XCTAssertEqual(collapsed.map(\.id), ["section:branches", "section:worktrees", "section:remotes", "section:tags", "section:stashes"])
+        XCTAssertEqual(collapsed.count, 6)
+        XCTAssertEqual(collapsed.map(\.id), ["section:branches", "section:worktrees", "section:submodules", "section:remotes", "section:tags", "section:stashes"])
 
         // Expand remotes section, but keep `origin` collapsed: only remote header row should appear.
         expansion.remotes = true
@@ -69,6 +69,7 @@ final class SidebarVirtualizationTests: XCTestCase {
         XCTAssertEqual(remoteCollapsed.map(\.id), [
             "section:branches",
             "section:worktrees",
+            "section:submodules",
             "section:remotes",
             "remote-group:origin",
             "section:tags",
@@ -81,6 +82,7 @@ final class SidebarVirtualizationTests: XCTestCase {
         XCTAssertEqual(remoteExpanded.map(\.id), [
             "section:branches",
             "section:worktrees",
+            "section:submodules",
             "section:remotes",
             "remote-group:origin",
             "remote:refs/remotes/origin/dev",
@@ -111,6 +113,7 @@ final class SidebarVirtualizationTests: XCTestCase {
             "local:refs/heads/feat/sidebar",
             "section:worktrees",
             "empty:worktrees",
+            "section:submodules",
             "section:remotes",
             "remote-group:origin",
             "remote:refs/remotes/origin/feat/sidebar",
@@ -126,6 +129,7 @@ final class SidebarVirtualizationTests: XCTestCase {
             "empty:branches",
             "section:worktrees",
             "empty:worktrees",
+            "section:submodules",
             "section:remotes",
             "empty:remotes",
             "section:tags",
@@ -161,8 +165,8 @@ final class SidebarVirtualizationTests: XCTestCase {
         expansion.expandedRemotes = ["fork", "origin", "pr"]
 
         let rows = SidebarRowsBuilder.build(index: store.sidebarRefs, stashes: store.stashes, filter: "", expansion: expansion)
-        // 5 section headers + 1 worktree hint + 300 locals + 3 remote groups + 1500 remote branches + 600 tags + 50 stashes = 2459
-        XCTAssertEqual(rows.count, 2459)
+        // 6 section headers + 1 worktree hint + 300 locals + 3 remote groups + 1500 remote branches + 600 tags + 50 stashes = 2460
+        XCTAssertEqual(rows.count, 2460)
         XCTAssertEqual(Set(rows.map(\.id)).count, rows.count)
     }
 
@@ -210,5 +214,26 @@ final class SidebarVirtualizationTests: XCTestCase {
         XCTAssertEqual(ids([main]), ["empty:worktrees"])
         XCTAssertEqual(ids([main, review]), ["worktree:/code/app", "worktree:/code/app-review"])
         XCTAssertEqual(ids([main, review], filter: "login"), ["worktree:/code/app-review"])
+    }
+
+    func testSubmoduleRowsRenderAndFilterWhenExpanded() {
+        let alpha = GitSubmodule(name: "vendor/alpha", path: "vendor/alpha", absolutePath: "/repo/vendor/alpha", headSHA: "11111111", describe: "v1.0", state: .clean)
+        let beta = GitSubmodule(name: "vendor/beta", path: "vendor/beta", absolutePath: "/repo/vendor/beta", headSHA: "22222222", state: .uninitialized)
+        var expansion = SidebarExpansionState()
+        expansion.branches = false
+        expansion.worktrees = false
+        expansion.submodules = true
+        expansion.remotes = false
+        expansion.stashes = false
+
+        func ids(_ submodules: [GitSubmodule], filter: String = "") -> [String] {
+            SidebarRowsBuilder.build(index: .empty, stashes: [], submodules: submodules, filter: filter, expansion: expansion)
+                .map(\.id).filter { $0.hasPrefix("submodule:") || $0 == "empty:submodules" }
+        }
+
+        XCTAssertEqual(ids([]), ["empty:submodules"])
+        XCTAssertEqual(ids([alpha, beta]), ["submodule:vendor/alpha", "submodule:vendor/beta"])
+        XCTAssertEqual(ids([alpha, beta], filter: "v1.0"), ["submodule:vendor/alpha"])
+        XCTAssertEqual(ids([alpha, beta], filter: "uninit"), ["submodule:vendor/beta"])
     }
 }

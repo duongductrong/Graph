@@ -307,6 +307,43 @@ final class WorkspaceStore {
         }
     }
 
+    /// Opens an initialized submodule folder in a tab, reusing an existing tab for the same canonical path.
+    func openSubmodule(_ url: URL) {
+        openWorktree(url)
+    }
+
+    /// Closes tabs for submodules that were deinitialized or removed (including any nested submodules inside them).
+    func submodulesDidChange(from source: RepositoryStore, removed: [String] = []) {
+        let gone = removed.map(GitRepository.canonicalPath)
+        guard !gone.isEmpty else { return }
+        func isRemoved(_ candidate: String) -> Bool {
+            gone.contains { candidate == $0 || candidate.hasPrefix($0 + "/") }
+        }
+        for tab in tabs where tab.store !== source {
+            guard let url = tab.url else { continue }
+            let path = GitRepository.canonicalPath(url.path)
+            if isRemoved(path) { closeTab(tab.id) }
+        }
+        closedTabs.removeAll { isRemoved(GitRepository.canonicalPath($0.url.path)) }
+        if recordsRecents {
+            for url in AppState.shared.recentRepositories where isRemoved(GitRepository.canonicalPath(url.path)) {
+                AppState.shared.removeRecent(url)
+            }
+        }
+    }
+
+    /// When a submodule tab mutates (commit, checkout, etc.), marks any open enclosing parent repository tab stale.
+    func repositoryDidMutate(_ source: RepositoryStore) {
+        let sourcePath = GitRepository.canonicalPath(source.repo.url.path)
+        for tab in tabs where tab.store !== source {
+            guard let url = tab.url else { continue }
+            let parentPath = GitRepository.canonicalPath(url.path)
+            if sourcePath.hasPrefix(parentPath + "/") {
+                tab.store?.needsRefresh = true
+            }
+        }
+    }
+
     /// Called after `source` added, removed, locked or pruned worktrees: closes the tabs of removed ones and
     /// marks the other tabs of the same repository stale, since they share its refs.
     func worktreesDidChange(from source: RepositoryStore, removed: [String] = []) {

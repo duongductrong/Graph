@@ -13,6 +13,7 @@ struct CloneRepositorySheet: View {
     @State private var parentDirectory: URL
     @State private var folderName = ""
     @State private var folderNameEditedManually = false
+    @State private var recurseSubmodules = false
     @State private var isCloning = false
     @State private var errorMessage: String?
     @State private var progress: CloneProgress?
@@ -215,6 +216,10 @@ struct CloneRepositorySheet: View {
                 SheetPathPreview(url: destinationURL)
             }
 
+            Toggle("Initialize submodules (--recurse-submodules)", isOn: $recurseSubmodules)
+                .appFont(.control)
+                .disabled(isCloning)
+
             // The access check already shows the same failure, with its fix.
             if let errorMessage, !isShownByAccessCheck(errorMessage) {
                 SheetNotice(kind: .error, message: errorMessage)
@@ -259,6 +264,7 @@ struct CloneRepositorySheet: View {
         let url = trimmedURL
         let command = sshKey.map(SSHKey.command(for:))
         let user = cloneUsername, account = cloneAccount
+        let recurse = recurseSubmodules
         let scope = askScope
         access = .checking
         askedCheck = Task {
@@ -301,6 +307,7 @@ struct CloneRepositorySheet: View {
         let urlString = trimmedURL
         let key = sshKey
         let user = cloneUsername, account = cloneAccount
+        let recurse = recurseSubmodules
         let scope = askScope
         askedCheck?.cancel()
         let (updates, continuation) = AsyncStream.makeStream(of: CloneProgress.self, bufferingPolicy: .bufferingNewest(1))
@@ -318,7 +325,7 @@ struct CloneRepositorySheet: View {
                     var pin: GitHubCLIPin?
                     if let account { pin = try await GitHubCLI.pin(host: account.host, login: account.login) }
                     return try await GitRepository.clone(remoteURL: urlString, to: target, sshKey: key, username: user,
-                                                         account: pin) {
+                                                         account: pin, recurseSubmodules: recurse) {
                         continuation.yield($0)
                     }
                 }

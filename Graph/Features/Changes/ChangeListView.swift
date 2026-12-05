@@ -13,6 +13,8 @@ struct ChangeListActions {
     var reveal: ([FileChange]) -> Void
     var open: (FileChange) -> Void
     var copyPaths: ([FileChange]) -> Void
+    var openSubmodule: ((FileChange) -> Void)? = nil
+    var updateSubmodule: ((FileChange) -> Void)? = nil
 }
 
 enum ChangeListMetrics {
@@ -302,6 +304,15 @@ struct ChangeListView: NSViewRepresentable {
             add(items.count == 1 ? "Stash File…" : "Stash Selected Files…") { actions.stash(items) }
             menu.addItem(.separator())
             guard let first = items.first else { return }
+            if items.count == 1, first.isSubmodule {
+                if let openSub = actions.openSubmodule {
+                    add("Open Submodule in Tab", enabled: first.status != .deleted) { openSub(first) }
+                }
+                if let updateSub = actions.updateSubmodule {
+                    add("Update Submodule", enabled: !first.staged) { updateSub(first) }
+                }
+                menu.addItem(.separator())
+            }
             add("Reveal in Finder") { actions.reveal(items) }
             add("Open with Default App", enabled: first.status != .deleted) { actions.open(first) }
             add("Copy Path") { actions.copyPaths(items) }
@@ -454,7 +465,13 @@ final class ChangeCellView: NSTableCellView, NSViewToolTipOwner {
     }
 
     func view(_ view: NSView, stringForToolTip tag: NSView.ToolTipTag, point: NSPoint, userData data: UnsafeMutableRawPointer?) -> String {
-        change?.status.label ?? ""
+        guard let change else { return "" }
+        guard let sub = change.submoduleState else { return change.status.label }
+        var details: [String] = []
+        if sub.commitChanged { details.append("new commit") }
+        if sub.hasModifiedContent { details.append("modified content") }
+        if sub.hasUntrackedContent { details.append("untracked content") }
+        return details.isEmpty ? "Submodule · \(change.status.label)" : "Submodule (\(details.joined(separator: ", ")))"
     }
 
     private struct Counts {
@@ -465,8 +482,14 @@ final class ChangeCellView: NSTableCellView, NSViewToolTipOwner {
     private func counts() -> Counts {
         guard let change else { return Counts(lines: [], width: 0) }
         var lines: [CTLine] = []
-        if change.additions > 0 { lines.append(CanvasText.line("+\(change.additions)", font: Self.countFont, color: Palette.additionNS)) }
-        if change.deletions > 0 { lines.append(CanvasText.line("−\(change.deletions)", font: Self.countFont, color: Palette.deletionNS)) }
+        if let sub = change.submoduleState {
+            let tag = sub.isDirty ? "sub · dirty" : "sub"
+            let color: NSColor = sub.isDirty ? Palette.conflictNS : Palette.modificationNS
+            lines.append(CanvasText.line(tag, font: Self.countFont, color: color))
+        } else {
+            if change.additions > 0 { lines.append(CanvasText.line("+\(change.additions)", font: Self.countFont, color: Palette.additionNS)) }
+            if change.deletions > 0 { lines.append(CanvasText.line("−\(change.deletions)", font: Self.countFont, color: Palette.deletionNS)) }
+        }
         let width = lines.reduce(0) { $0 + CanvasText.width($1) } + CGFloat(max(0, lines.count - 1)) * Spacing.xs
         return Counts(lines: lines, width: ceil(width))
     }

@@ -162,6 +162,12 @@ struct ChangesView: View {
             copyPaths: { items in
                 NSPasteboard.general.clearContents()
                 NSPasteboard.general.setString(items.map(\.path).joined(separator: "\n"), forType: .string)
+            },
+            openSubmodule: { item in
+                store.openSubmodule(at: store.repo.url.appendingPathComponent(item.path).path)
+            },
+            updateSubmodule: { item in
+                Task { await store.updateSubmodule(at: item.path) }
             }
         )
     }
@@ -217,9 +223,13 @@ struct ChangesView: View {
 
     private func handleHunk(_ action: HunkAction, _ entry: HunkEntry, _ path: String) {
         guard let hunk = entry.hunk else {
-            // Untracked file: nothing to split, stage it whole.
+            // Untracked file or gitlink pointer: nothing to split, stage or unstage it whole.
             Task {
-                await store.perform("Staging…", success: "File staged", reload: .workingTree) { try await $0.stage([path]) }
+                if action == .unstage {
+                    await store.perform("Unstaging…", success: "Unstaged", reload: .workingTree) { try await $0.unstage([path]) }
+                } else {
+                    await store.perform("Staging…", success: "Staged", reload: .workingTree) { try await $0.stage([path]) }
+                }
                 diffRefresh += 1
             }
             return

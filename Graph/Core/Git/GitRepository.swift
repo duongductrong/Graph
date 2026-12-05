@@ -33,7 +33,8 @@ struct GitRepository: Sendable {
     /// Clones `remoteURL` into `destination` and returns the opened repository. Cancelling the calling task
     /// stops the clone and removes what it had written. `sshKey` is saved as the new repository's key.
     static func clone(remoteURL: String, to destination: URL, sshKey: String? = nil, username: String? = nil,
-                      account: GitHubCLIPin? = nil, environment: [String: String] = [:],
+                      account: GitHubCLIPin? = nil, recurseSubmodules: Bool = false,
+                      environment: [String: String] = [:],
                       progress: (@Sendable (CloneProgress) -> Void)? = nil) async throws -> GitRepository {
         let trimmedURL = remoteURL.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmedURL.isEmpty else {
@@ -45,6 +46,7 @@ struct GitRepository: Sendable {
         let parent = destination.deletingLastPathComponent()
         try FileManager.default.createDirectory(at: parent, withIntermediateDirectories: true)
         var args = ["clone", "--progress"]
+        if recurseSubmodules { args.append("--recurse-submodules") }
         if let sshKey { args += ["-c", "core.sshCommand=\(SSHKey.command(for: sshKey))"] }
         // `clone -c` signs in with the setting and writes it into the new repository.
         for setting in usernameConfig(username, for: trimmedURL) + pinConfig(account, for: trimmedURL) { args += ["-c", setting] }
@@ -85,8 +87,9 @@ struct GitRepository: Sendable {
         try await git.run(args, allowedExitCodes: allowedExitCodes)
     }
 
-    func rawCancellable(_ args: [String], timeout: TimeInterval? = nil) async throws -> String {
-        try await git.runCancellable(args, timeout: timeout)
+    func rawCancellable(_ args: [String], environment: [String: String] = [:], timeout: TimeInterval? = nil,
+                        onErrorOutput: (@Sendable (String) -> Void)? = nil) async throws -> String {
+        try await git.runCancellable(args, environment: environment, timeout: timeout, onErrorOutput: onErrorOutput)
     }
 
     /// Resolves the canonical `.git` directory and shared common directory (differs for linked worktrees).
@@ -382,14 +385,22 @@ struct GitRepository: Sendable {
                 let parts = entry.split(separator: " ", maxSplits: isRename ? 9 : 8, omittingEmptySubsequences: false).map(String.init)
                 guard parts.count >= (isRename ? 10 : 9) else { continue }
                 let xy = Array(parts[1])
+                let subState = SubmoduleChangeState(porcelainField: parts[2])
                 let path = parts.last!
                 var oldPath: String? = nil
                 if isRename { oldPath = entries.popFirst() }
-                if xy[0] != "." { st.staged.append(FileChange(path: path, oldPath: oldPath, status: FileStatusCode(rawValue: xy[0]) ?? .modified, staged: true)) }
-                if xy[1] != "." { st.unstaged.append(FileChange(path: path, oldPath: oldPath, status: FileStatusCode(rawValue: xy[1]) ?? .modified, staged: false)) }
+                if xy[0] != "." {
+                    st.staged.append(FileChange(path: path, oldPath: oldPath, status: FileStatusCode(rawValue: xy[0]) ?? .modified, staged: true, submoduleState: subState))
+                }
+                if xy[1] != "." {
+                    st.unstaged.append(FileChange(path: path, oldPath: oldPath, status: FileStatusCode(rawValue: xy[1]) ?? .modified, staged: false, submoduleState: subState))
+                }
             } else if entry.hasPrefix("u ") {
                 let parts = entry.split(separator: " ", maxSplits: 10, omittingEmptySubsequences: false).map(String.init)
-                if let path = parts.last { st.conflicted.append(FileChange(path: path, oldPath: nil, status: .unmerged, staged: false)) }
+                let subState = parts.count > 2 ? SubmoduleChangeState(porcelainField: parts[2]) : nil
+                if let path = parts.last {
+                    st.conflicted.append(FileChange(path: path, oldPath: nil, status: .unmerged, staged: false, submoduleState: subState))
+                }
             } else if entry.hasPrefix("? ") {
                 st.unstaged.append(FileChange(path: String(entry.dropFirst(2)), oldPath: nil, status: .untracked, staged: false))
             }
@@ -497,9 +508,11 @@ struct GitRepository: Sendable {
     func unstageAll() async throws { try await git.run(["reset", "-q"], allowedExitCodes: [0, 128]) }
 
     func discard(_ changes: [FileChange]) async throws {
-        let untracked = changes.filter { $0.status == .untracked }.map(\.path)
-        let tracked = changes.filter { $0.status != .untracked }.map(\.path)
+        let submodules = changes.filter(\.isSubmodule).map(\.path)
+        let untracked = changes.filter { !$0.isSubmodule && $0.status == .untracked }.map(\.path)
+        let tracked = changes.filter { !$0.isSubmodule && $0.status != .untracked }.map(\.path)
         if !tracked.isEmpty { try await git.run(["checkout", "--"] + tracked) }
+        if !submodules.isEmpty { try await git.run(["submodule", "update", "--"] + submodules) }
         for p in untracked { try? FileManager.default.removeItem(at: url.appendingPathComponent(p)) }
     }
 

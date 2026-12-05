@@ -4,7 +4,7 @@ import AppKit
 // MARK: - Virtualized sidebar model
 
 enum SidebarSection: String, Hashable, Sendable {
-    case branches, worktrees, remotes, tags, stashes
+    case branches, worktrees, submodules, remotes, tags, stashes
 }
 
 /// Pre-sorted & grouped snapshot of `RepositoryStore.refs`, built once per ref reload (off the main thread in
@@ -83,6 +83,7 @@ struct SidebarRefIndex: Equatable, Sendable {
 struct SidebarExpansionState: Equatable, Sendable {
     var branches = true
     var worktrees = true
+    var submodules = false
     var remotes = true
     var tags = false
     var stashes = true
@@ -92,6 +93,7 @@ struct SidebarExpansionState: Equatable, Sendable {
         switch section {
         case .branches: branches
         case .worktrees: worktrees
+        case .submodules: submodules
         case .remotes: remotes
         case .tags: tags
         case .stashes: stashes
@@ -102,6 +104,7 @@ struct SidebarExpansionState: Equatable, Sendable {
         switch section {
         case .branches: branches.toggle()
         case .worktrees: worktrees.toggle()
+        case .submodules: submodules.toggle()
         case .remotes: remotes.toggle()
         case .tags: tags.toggle()
         case .stashes: stashes.toggle()
@@ -119,6 +122,7 @@ enum SidebarRow: Identifiable, Equatable, Sendable {
     case sectionHeader(SidebarSection, title: String, isExpanded: Bool)
     case localBranch(GitRef)
     case worktree(GitWorktree)
+    case submodule(GitSubmodule)
     case remoteGroup(remote: GitRemote, isExpanded: Bool)
     case remoteBranch(ref: GitRef, shortName: String)
     case remoteEmptyHint(remoteName: String)
@@ -131,6 +135,7 @@ enum SidebarRow: Identifiable, Equatable, Sendable {
         case .sectionHeader(let section, _, _): "section:\(section.rawValue)"
         case .localBranch(let ref): "local:\(ref.id)"
         case .worktree(let worktree): "worktree:\(worktree.path)"
+        case .submodule(let submodule): "submodule:\(submodule.path)"
         case .remoteGroup(let remote, _): "remote-group:\(remote.name)"
         case .remoteBranch(let ref, _): "remote:\(ref.id)"
         case .remoteEmptyHint(let remoteName): "empty-remote:\(remoteName)"
@@ -145,7 +150,7 @@ enum SidebarRow: Identifiable, Equatable, Sendable {
         case .localBranch(let ref), .remoteBranch(let ref, _): .branch(ref)
         case .tag(let ref): .tag(ref)
         case .stash(let stash): .stash(stash)
-        case .sectionHeader, .worktree, .remoteGroup, .remoteEmptyHint, .emptyHint: nil
+        case .sectionHeader, .worktree, .submodule, .remoteGroup, .remoteEmptyHint, .emptyHint: nil
         }
     }
 }
@@ -155,6 +160,7 @@ enum SidebarRowsBuilder {
         index: SidebarRefIndex,
         stashes: [Stash],
         worktrees: [GitWorktree] = [],
+        submodules: [GitSubmodule] = [],
         filter: String,
         expansion: SidebarExpansionState
     ) -> [SidebarRow] {
@@ -163,9 +169,10 @@ enum SidebarRowsBuilder {
 
         var rows: [SidebarRow] = []
         rows.reserveCapacity(
-            5
+            6
             + (expansion.branches ? index.locals.count : 0)
             + (expansion.worktrees ? worktrees.count : 0)
+            + (expansion.submodules ? submodules.count : 0)
             + (expansion.remotes ? index.remoteGroups.count : 0)
             + (expansion.stashes ? stashes.count : 0)
         )
@@ -190,6 +197,19 @@ enum SidebarRowsBuilder {
             }
             rows.append(contentsOf: matches.map(SidebarRow.worktree))
             if matches.isEmpty { rows.append(.emptyHint(.worktrees, "No linked worktrees")) }
+        }
+
+        // Submodules
+        rows.append(.sectionHeader(.submodules, title: "Submodules", isExpanded: expansion.submodules))
+        if expansion.submodules {
+            let matches = submodules.filter {
+                !isFiltering
+                    || $0.path.lowercased().contains(query)
+                    || $0.name.lowercased().contains(query)
+                    || $0.refLabel.lowercased().contains(query)
+            }
+            rows.append(contentsOf: matches.map(SidebarRow.submodule))
+            if matches.isEmpty { rows.append(.emptyHint(.submodules, "No submodules")) }
         }
 
         // Remotes
@@ -289,6 +309,9 @@ struct SidebarView: View {
     @State private var tagToDelete: GitRef?
     @State private var worktreeToRemove: GitWorktree?
     @State private var confirmPrune = false
+    @State private var submoduleToDeinit: GitSubmodule?
+    @State private var submoduleToRemove: GitSubmodule?
+    @State private var userToggledSubmodules = false
     @FocusState private var filterFocused: Bool
     @FocusState private var listFocused: Bool
 
@@ -303,6 +326,7 @@ struct SidebarView: View {
         let refsVersion: Int
         let stashesVersion: Int
         let worktreesVersion: Int
+        let submodulesVersion: Int
         let filter: String
         let expansion: SidebarExpansionState
     }
@@ -312,6 +336,7 @@ struct SidebarView: View {
             refsVersion: store.sidebarRefsVersion,
             stashesVersion: store.stashesVersion,
             worktreesVersion: store.worktreesVersion,
+            submodulesVersion: store.submodulesVersion,
             filter: filter,
             expansion: expansion
         )
@@ -320,7 +345,10 @@ struct SidebarView: View {
     private var actions: SidebarRowActions {
         SidebarRowActions(
             focusList: { listFocused = true },
-            toggleSection: { expansion.toggle($0) },
+            toggleSection: { section in
+                if section == .submodules { userToggledSubmodules = true }
+                expansion.toggle(section)
+            },
             toggleRemote: { expansion.toggleRemote($0) },
             createBranchFrom: { newBranchName = ""; createFrom = $0 },
             renameBranch: { renameInput = $0.name; renaming = $0 },
@@ -330,6 +358,8 @@ struct SidebarView: View {
             deleteTag: { tagToDelete = $0 },
             removeWorktree: { worktreeToRemove = $0 },
             pruneWorktrees: { confirmPrune = true },
+            deinitSubmodule: { submoduleToDeinit = $0 },
+            removeSubmodule: { submoduleToRemove = $0 },
             dropStash: { stashAction = StashAction(kind: .drop, stash: $0) },
             run: { label, success, op in run(label, success: success, op) },
             copy: { copy($0) }
@@ -337,6 +367,10 @@ struct SidebarView: View {
     }
 
     var body: some View {
+        applyBranchAndSubmoduleDialogs(to: sidebarListWithWorktreeDialogs)
+    }
+
+    private var sidebarList: some View {
         ScrollViewReader { proxy in
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: SidebarMetrics.rowSpacing) {
@@ -358,17 +392,31 @@ struct SidebarView: View {
             .onKeyPress(.upArrow) { moveSelection(-1, proxy: proxy); return .handled }
         }
         .safeAreaInset(edge: .bottom, spacing: 0) { filterField }
+        .onChange(of: store.repo.url) { _, _ in
+            userToggledSubmodules = false
+            expansion.submodules = !store.submodules.isEmpty
+        }
+        .onChange(of: store.submodulesVersion, initial: true) { _, _ in
+            if !userToggledSubmodules {
+                expansion.submodules = !store.submodules.isEmpty
+            }
+        }
         .onChange(of: rebuildKey, initial: true) { _, _ in
             rows = SidebarRowsBuilder.build(
                 index: store.sidebarRefs,
                 stashes: store.stashes,
                 worktrees: store.worktrees,
+                submodules: store.submodules,
                 filter: filter,
                 expansion: expansion
             )
         }
         .onChange(of: store.focusSidebarFilterToken) { _, _ in filterFocused = true }
-        .confirmationDialog("Delete branch “\(branchToDelete?.name ?? "")”?",
+    }
+
+    private var sidebarListWithWorktreeDialogs: some View {
+        sidebarList
+            .confirmationDialog("Delete branch “\(branchToDelete?.name ?? "")”?",
                             isPresented: Binding(get: { branchToDelete != nil }, set: { if !$0 { branchToDelete = nil } }),
                             titleVisibility: .visible) {
             Button("Delete", role: .destructive) {
@@ -470,6 +518,40 @@ struct SidebarView: View {
         } message: {
             Text("Git forgets: \(store.worktrees.filter(\.isPrunable).map(\.path).joined(separator: ", ")). Branches are kept. If a folder is only on a disconnected drive, reconnect it instead.")
         }
+    }
+
+    private func applyBranchAndSubmoduleDialogs<V: View>(to view: V) -> some View {
+        view
+            .confirmationDialog("Deinitialize submodule “\(submoduleToDeinit?.path ?? "")”?",
+                            isPresented: Binding(get: { submoduleToDeinit != nil }, set: { if !$0 { submoduleToDeinit = nil } }),
+                            titleVisibility: .visible) {
+            Button("Deinitialize", role: .destructive) {
+                if let sub = submoduleToDeinit { Task { await store.deinitSubmodule(sub, force: false) } }
+                submoduleToDeinit = nil
+            }
+            Button("Force Deinitialize", role: .destructive) {
+                if let sub = submoduleToDeinit { Task { await store.deinitSubmodule(sub, force: true) } }
+                submoduleToDeinit = nil
+            }
+            Button("Cancel", role: .cancel) { submoduleToDeinit = nil }
+        } message: {
+            Text(deinitSubmoduleMessage)
+        }
+        .confirmationDialog("Remove submodule “\(submoduleToRemove?.path ?? "")”?",
+                            isPresented: Binding(get: { submoduleToRemove != nil }, set: { if !$0 { submoduleToRemove = nil } }),
+                            titleVisibility: .visible) {
+            Button("Remove Submodule", role: .destructive) {
+                if let sub = submoduleToRemove { Task { await store.removeSubmodule(sub, force: false) } }
+                submoduleToRemove = nil
+            }
+            Button("Force Remove", role: .destructive) {
+                if let sub = submoduleToRemove { Task { await store.removeSubmodule(sub, force: true) } }
+                submoduleToRemove = nil
+            }
+            Button("Cancel", role: .cancel) { submoduleToRemove = nil }
+        } message: {
+            Text(removeSubmoduleMessage)
+        }
         .alert("Rename Branch", isPresented: Binding(get: { renaming != nil }, set: { if !$0 { renaming = nil } })) {
             TextField("New name", text: $renameInput)
             Button("Rename") {
@@ -506,6 +588,18 @@ struct SidebarView: View {
         guard let worktree = worktreeToRemove else { return "" }
         let changes = store.worktreeDirty[worktree.path] == true ? "It has uncommitted changes. " : ""
         return "\(changes)Deletes the folder \(worktree.path). Its branch is kept. Force Remove also discards uncommitted and untracked files, which cannot be undone."
+    }
+
+    private var deinitSubmoduleMessage: String {
+        guard let sub = submoduleToDeinit else { return "" }
+        let dirty = sub.isDirty ? "It has uncommitted changes. " : ""
+        return "\(dirty)Clears the working directory of “\(sub.path)” and unregisters it from .git/config, while keeping the entry in .gitmodules. Force Deinitialize discards local changes inside the submodule."
+    }
+
+    private var removeSubmoduleMessage: String {
+        guard let sub = submoduleToRemove else { return "" }
+        let dirty = sub.isDirty ? "It has uncommitted changes. " : ""
+        return "\(dirty)Removes “\(sub.path)” from .gitmodules, the index, the working tree, and .git/modules. Unpushed commits or local edits inside it cannot be recovered after Force Remove."
     }
 
     private var filterField: some View {
@@ -779,6 +873,8 @@ private struct SidebarRowActions {
     let deleteTag: (GitRef) -> Void
     let removeWorktree: (GitWorktree) -> Void
     let pruneWorktrees: () -> Void
+    let deinitSubmodule: (GitSubmodule) -> Void
+    let removeSubmodule: (GitSubmodule) -> Void
     let dropStash: (Stash) -> Void
     let run: (String, String, @escaping @Sendable (GitRepository) async throws -> Void) -> Void
     let copy: (String) -> Void
@@ -799,13 +895,17 @@ private struct SidebarRowHost: View {
         case .sectionHeader(let section, let title, let isExpanded):
             let isRemotes = section == .remotes
             let isWorktrees = section == .worktrees
+            let isSubmodules = section == .submodules
             SidebarSectionHeaderRow(
                 title: title,
                 isExpanded: isExpanded,
-                addHelp: isRemotes ? "Add Remote…" : isWorktrees ? "New Worktree…" : nil,
+                addHelp: isRemotes ? "Add Remote…" : isWorktrees ? "New Worktree…" : isSubmodules ? "Add Submodule…" : nil,
                 alwaysShowAdd: isRemotes && store.remotes.isEmpty,
                 onToggle: { actions.toggleSection(section) },
-                onAdd: isRemotes ? { store.presentAddRemote() } : isWorktrees ? { store.presentNewWorktree() } : nil
+                onAdd: isRemotes ? { store.presentAddRemote() }
+                    : isWorktrees ? { store.presentNewWorktree() }
+                    : isSubmodules ? { store.presentAddSubmodule() }
+                    : nil
             )
             .equatable()
             .contextMenu {
@@ -816,6 +916,16 @@ private struct SidebarRowHost: View {
                     Button("New Worktree…") { store.presentNewWorktree() }
                     Button("Prune Missing Worktrees…") { actions.pruneWorktrees() }
                         .disabled(!store.worktrees.contains(where: \.isPrunable))
+                }
+                if isSubmodules {
+                    Button("Add Submodule…") { store.presentAddSubmodule() }
+                    Divider()
+                    Button("Init & Update All") { Task { await store.updateAllSubmodules(remote: false) } }
+                        .disabled(store.submodules.isEmpty)
+                    Button("Update All to Remote") { Task { await store.updateAllSubmodules(remote: true) } }
+                        .disabled(store.submodules.isEmpty)
+                    Button("Sync All") { Task { await store.syncSubmodules() } }
+                        .disabled(store.submodules.isEmpty)
                 }
             }
 
@@ -842,6 +952,19 @@ private struct SidebarRowHost: View {
                 .contextMenu { worktreeMenu(worktree) }
                 // Re-checked after every reload of this repository.
                 .task(id: store.lastLoadedAt) { await store.checkWorktreeChanges(worktree) }
+
+        case .submodule(let submodule):
+            SubmoduleRow(submodule: submodule)
+                .equatable()
+                .help(submoduleHelp(submodule))
+                .onTapGesture(count: 2) {
+                    if submodule.canOpen {
+                        store.openSubmodule(at: submodule.absolutePath)
+                    } else if submodule.state == .uninitialized {
+                        Task { await store.updateSubmodule(submodule, remote: false) }
+                    }
+                }
+                .contextMenu { submoduleMenu(submodule) }
 
         case .remoteGroup(let remote, let isExpanded):
             RemoteGroupRow(remote: remote, isExpanded: isExpanded)
@@ -907,6 +1030,8 @@ private struct SidebarRowHost: View {
                 addHint("Add Remote…") { store.presentAddRemote() }
             } else if section == .worktrees && !store.worktrees.contains(where: { !$0.isMain }) {
                 addHint("New Worktree…") { store.presentNewWorktree() }
+            } else if section == .submodules && store.submodules.isEmpty {
+                addHint("Add Submodule…") { store.presentAddSubmodule() }
             } else {
                 SidebarEmptyHintRow(text: text)
             }
@@ -936,6 +1061,66 @@ private struct SidebarRowHost: View {
         if let reason = worktree.lockReason { lines.append(reason.isEmpty ? "Locked" : "Locked: \(reason)") }
         if let reason = worktree.prunableReason { lines.append("Missing: \(reason)") }
         return lines.joined(separator: "\n")
+    }
+
+    private func submoduleHelp(_ submodule: GitSubmodule) -> String {
+        var lines = [submodule.path]
+        if !submodule.url.isEmpty { lines.append(submodule.url) }
+        if let branch = submodule.branch, !branch.isEmpty { lines.append("Tracking branch: \(branch)") }
+        if !submodule.shortSHA.isEmpty { lines.append("Commit: \(submodule.shortSHA)") }
+        switch submodule.state {
+        case .uninitialized: lines.append("Status: Not initialized (double-click to init & update)")
+        case .commitChanged: lines.append("Status: Checked-out commit differs from parent")
+        case .conflicted: lines.append("Status: Merge conflict")
+        case .clean: break
+        }
+        if submodule.isDirty { lines.append("Working tree has uncommitted changes") }
+        return lines.joined(separator: "\n")
+    }
+
+    @ViewBuilder
+    private func submoduleMenu(_ submodule: GitSubmodule) -> some View {
+        let url = URL(fileURLWithPath: submodule.absolutePath)
+        let launcher = QuickLaunchStore.shared
+        Button("Open in Tab") { store.openSubmodule(at: submodule.absolutePath) }
+            .disabled(!submodule.canOpen)
+        if submodule.isInitialized {
+            Menu("Open With") {
+                ForEach(launcher.terminals + launcher.editorAndCustomApps) { app in
+                    Button(app.name) {
+                        Task {
+                            do { try await launcher.open(url, with: app) } catch { store.show(error) }
+                        }
+                    }
+                }
+            }
+            Button("Reveal in Finder") { NSWorkspace.shared.activateFileViewerSelecting([url]) }
+        }
+        Button("Copy Path") { actions.copy(submodule.path) }
+        if !submodule.url.isEmpty {
+            Button("Copy URL") {
+                actions.copy(submodule.url)
+                store.info("Copied URL")
+            }
+        }
+        Divider()
+        Button(submodule.isInitialized ? "Update" : "Init & Update") {
+            Task { await store.updateSubmodule(submodule, remote: false) }
+        }
+        Button("Update to Remote") {
+            Task { await store.updateSubmodule(submodule, remote: true) }
+        }
+        Button("Sync URL") {
+            Task { await store.syncSubmodules(paths: [submodule.path]) }
+        }
+        if submodule.isDirect {
+            Divider()
+            Button("Edit Submodule…") { store.presentEditSubmodule(submodule) }
+            if submodule.isInitialized {
+                Button("Deinitialize…", role: .destructive) { actions.deinitSubmodule(submodule) }
+            }
+            Button("Remove Submodule…", role: .destructive) { actions.removeSubmodule(submodule) }
+        }
     }
 
     @ViewBuilder
@@ -1286,6 +1471,71 @@ private struct WorktreeRow: View, Equatable {
             }
         }
         .padding(.horizontal, Spacing.m)
+        .frame(height: SidebarMetrics.itemRowHeight)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(SidebarRowBackground(isSelected: false, isWindowActive: true, hovering: hovering))
+        .contentShape(RoundedRectangle(cornerRadius: Radius.row, style: .continuous))
+        .onHover { hovering = $0 }
+    }
+}
+
+private struct SubmoduleRow: View, Equatable {
+    let submodule: GitSubmodule
+    @State private var hovering = false
+
+    static func == (a: SubmoduleRow, b: SubmoduleRow) -> Bool {
+        a.submodule == b.submodule
+    }
+
+    private var iconName: String {
+        switch submodule.state {
+        case .conflicted: "exclamationmark.triangle"
+        case .commitChanged: "shippingbox.fill"
+        case .clean, .uninitialized: "shippingbox"
+        }
+    }
+
+    private var iconColor: Color {
+        switch submodule.state {
+        case .conflicted: Palette.conflict
+        case .uninitialized: .secondary
+        case .commitChanged: Palette.accent
+        case .clean: .primary
+        }
+    }
+
+    var body: some View {
+        HStack(spacing: Spacing.s) {
+            Image(systemName: iconName)
+                .appFont(.row)
+                .foregroundStyle(iconColor)
+                .frame(width: SidebarMetrics.iconSlot, alignment: .center)
+            Text(submodule.depth == 0 ? submodule.path : submodule.displayName)
+                .appFont(.row)
+                .foregroundStyle(submodule.isInitialized ? .primary : .secondary)
+                .lineLimit(1)
+                .truncationMode(.middle)
+                .layoutPriority(1)
+            Spacer(minLength: Spacing.xs)
+            Text(submodule.refLabel)
+                .appFont(.micro)
+                .foregroundStyle(submodule.state == .conflicted ? Palette.conflict : .secondary)
+                .lineLimit(1)
+                .truncationMode(.middle)
+            if submodule.isDirty {
+                Circle()
+                    .fill(Palette.warning)
+                    .frame(width: 6, height: 6)
+                    .accessibilityLabel("Uncommitted changes")
+            } else if submodule.state == .commitChanged {
+                Circle()
+                    .fill(Palette.accent)
+                    .frame(width: 6, height: 6)
+                    .accessibilityLabel("Commit differs from parent")
+            }
+        }
+        .padding(.leading, Spacing.m + CGFloat(submodule.depth) * 14)
+        .padding(.trailing, Spacing.m)
         .frame(height: SidebarMetrics.itemRowHeight)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(SidebarRowBackground(isSelected: false, isWindowActive: true, hovering: hovering))

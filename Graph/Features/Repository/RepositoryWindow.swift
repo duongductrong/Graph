@@ -358,6 +358,9 @@ private struct RepositoryPrompts: View {
             .sheet(item: $store.worktreeEditor) { mode in
                 WorktreeEditorSheet(store: store, mode: mode)
             }
+            .sheet(item: $store.submoduleEditor) { mode in
+                SubmoduleEditorSheet(store: store, mode: mode)
+            }
             .sheet(item: $store.stashSheetRequest) { request in
                 StashSheet(store: store, request: request)
             }

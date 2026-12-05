@@ -166,6 +166,7 @@ final class DiffViewModel {
         switch result {
         case .document(_, let a, _), .svg(_, let a, _, _): return a
         case .binary(let p): return DiffSideInfo(exists: p.a.exists, lineCount: 0)
+        case .submodule(let p): return DiffSideInfo(exists: p.oldSHA != nil, lineCount: 0)
         default: return nil
         }
     }
@@ -173,6 +174,7 @@ final class DiffViewModel {
         switch result {
         case .document(_, _, let b), .svg(_, _, let b, _): return b
         case .binary(let p): return DiffSideInfo(exists: p.b.exists, lineCount: 0)
+        case .submodule(let p): return DiffSideInfo(exists: p.newSHA != nil, lineCount: 0)
         default: return nil
         }
     }
@@ -182,10 +184,10 @@ final class DiffViewModel {
         default: return nil
         }
     }
-    /// True when the active view is showing `ImageDiffView` or `BinaryPreviewView` rather than text diff rows.
+    /// True when the active view is showing `ImageDiffView`, `BinaryPreviewView`, or `SubmoduleDiffView` rather than text diff rows.
     var isShowingVisualOrBinary: Bool {
         switch result {
-        case .binary: true
+        case .binary, .submodule: true
         case .svg: svgDisplayMode == .visual
         default: false
         }
@@ -217,6 +219,9 @@ final class DiffViewModel {
         case .binary(let p):
             if let delta = p.formattedDelta { return "\(p.formatLabel) · \(delta)" }
             return "\(p.formatLabel) · \(p.statusLabel)"
+        case .submodule(let p):
+            if let delta = p.deltaLabel { return "Submodule · \(delta)" }
+            return "Submodule · \(p.statusLabel)"
         case .notFound: return "File Not Found"
         case .failed: return "Error"
         case nil: return "Loading…"

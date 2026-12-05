@@ -34,6 +34,7 @@ enum DiffLoadResult: Sendable {
     case document(DiffDocument, a: DiffSideInfo, b: DiffSideInfo)
     case binary(BinaryDiffPayload)
     case svg(DiffDocument, a: DiffSideInfo, b: DiffSideInfo, binary: BinaryDiffPayload)
+    case submodule(SubmoduleDiffPayload)
     case notFound
     case failed(String)
 }
@@ -113,7 +114,12 @@ enum DiffLoader {
             async let ba = blob(a, repo: repo)
             async let bb = blob(b, repo: repo)
             let (blobA, blobB) = try await (ba, bb)
-            if !blobA.exists && !blobB.exists { return .notFound }
+            if !blobA.exists && !blobB.exists {
+                if let subPayload = await loadSubmoduleDiff(repo: repo, a: a, b: b) {
+                    return .submodule(subPayload)
+                }
+                return .notFound
+            }
 
             let ext = ((b.path as NSString).pathExtension.isEmpty ? (a.path as NSString).pathExtension : (b.path as NSString).pathExtension).lowercased()
             let detectedKind = BinaryAssetKind.detect(
@@ -231,6 +237,139 @@ enum DiffLoader {
         case (.commit(let x), .commit(let y)): return .compare(a: x, b: y, path: b.path)
         case (.empty, .commit(let y)): return .commit(sha: y, path: b.path)
         default: return nil
+        }
+    }
+
+    // MARK: - Submodule (gitlink) diff
+
+    private static func gitlinkSHA(_ side: DiffSide, repo: GitRepository) async -> String? {
+        switch side.revision {
+        case .empty: return nil
+        case .workingTree: return try? await repo.gitlinkSHA(path: side.path, revision: nil)
+        case .index: return try? await repo.gitlinkSHA(path: side.path, revision: ":")
+        case .commit(let sha): return try? await repo.gitlinkSHA(path: side.path, revision: sha)
+        }
+    }
+
+    static func loadSubmoduleDiff(repo: GitRepository, a: DiffSide, b: DiffSide) async -> SubmoduleDiffPayload? {
+        async let shaA = gitlinkSHA(a, repo: repo)
+        async let shaB = gitlinkSHA(b, repo: repo)
+        let (oldSHA, newSHA) = await (shaA, shaB)
+        guard oldSHA != nil || newSHA != nil else { return nil }
+
+        let path = b.path.isEmpty ? a.path : b.path
+        let subURL = repo.url.appendingPathComponent(path)
+        let dotGitExists = FileManager.default.fileExists(atPath: subURL.appendingPathComponent(".git").path)
+        let dirExists = FileManager.default.fileExists(atPath: subURL.path)
+        let isUninitialized = b.revision == .workingTree && oldSHA != nil && newSHA == nil && !dotGitExists
+
+        // Look up configured URL from `.gitmodules` if present.
+        var configuredURL: String? = nil
+        let gitmodulesPath = repo.url.appendingPathComponent(".gitmodules").path
+        if FileManager.default.fileExists(atPath: gitmodulesPath),
+           let cfg = try? await repo.raw(["config", "--file", ".gitmodules", "--null", "--list"], allowedExitCodes: [0, 1]) {
+            let entries = GitRepository.parseGitmodulesConfig(cfg)
+            if let match = entries.first(where: { $0.path == path }), !match.url.isEmpty {
+                configuredURL = match.url
+            }
+        }
+
+        var oldCommit: SubmoduleCommitSummary? = nil
+        var newCommit: SubmoduleCommitSummary? = nil
+        var commits: [SubmoduleCommitSummary] = []
+        var isDirty = false
+        var hasUntracked = false
+        var direction: SubmoduleDiffDirection = .unchanged
+
+        if dotGitExists && dirExists {
+            let subRepo = GitRepository(url: subURL)
+            if b.revision == .workingTree,
+               let porcelain = try? await subRepo.raw(["status", "--porcelain"], allowedExitCodes: [0, 128]),
+               !porcelain.isEmpty {
+                for line in porcelain.split(whereSeparator: \.isNewline) {
+                    if line.hasPrefix("??") { hasUntracked = true }
+                    else { isDirty = true }
+                }
+            }
+
+            if let oldSHA { oldCommit = await submoduleCommitSummary(sha: oldSHA, in: subRepo) }
+            if let newSHA { newCommit = await submoduleCommitSummary(sha: newSHA, in: subRepo) }
+
+            if let oldSHA, let newSHA {
+                if oldSHA == newSHA {
+                    direction = (isDirty || hasUntracked) ? .dirtyOnly : .unchanged
+                } else {
+                    let forward = await submoduleCommitRange(from: oldSHA, to: newSHA, in: subRepo)
+                    let backward = await submoduleCommitRange(from: newSHA, to: oldSHA, in: subRepo)
+                    if !forward.isEmpty && backward.isEmpty {
+                        direction = .fastForward
+                        commits = forward
+                    } else if forward.isEmpty && !backward.isEmpty {
+                        direction = .rewound
+                        commits = backward
+                    } else if !forward.isEmpty {
+                        direction = .diverged
+                        commits = forward
+                    } else {
+                        direction = .diverged
+                    }
+                }
+            } else if oldSHA == nil && newSHA != nil {
+                direction = .added
+            } else if oldSHA != nil && newSHA == nil {
+                direction = isUninitialized ? .unchanged : .removed
+            }
+        } else {
+            if isUninitialized {
+                direction = .unchanged
+            } else if oldSHA == nil && newSHA != nil {
+                direction = .added
+            } else if oldSHA != nil && newSHA == nil {
+                direction = .removed
+            } else if oldSHA != newSHA {
+                direction = .fastForward
+            } else {
+                direction = .unchanged
+            }
+        }
+
+        return SubmoduleDiffPayload(
+            path: path,
+            url: configuredURL,
+            oldSHA: oldSHA,
+            newSHA: newSHA,
+            oldCommit: oldCommit,
+            newCommit: newCommit,
+            commits: commits,
+            direction: direction,
+            isDirty: isDirty,
+            hasUntracked: hasUntracked,
+            isUninitialized: isUninitialized
+        )
+    }
+
+    private static func submoduleCommitSummary(sha: String, in subRepo: GitRepository) async -> SubmoduleCommitSummary? {
+        guard let out = try? await subRepo.raw(
+            ["show", "-s", "--format=%H\u{1f}%an\u{1f}%at\u{1f}%s", sha],
+            allowedExitCodes: [0, 128]
+        ) else { return nil }
+        let line = out.trimmingCharacters(in: .whitespacesAndNewlines)
+        let parts = line.components(separatedBy: "\u{1f}")
+        guard parts.count >= 4, !parts[0].isEmpty else { return nil }
+        let ts = TimeInterval(parts[2]) ?? 0
+        return SubmoduleCommitSummary(sha: parts[0], subject: parts[3], authorName: parts[1], date: Date(timeIntervalSince1970: ts))
+    }
+
+    private static func submoduleCommitRange(from base: String, to tip: String, in subRepo: GitRepository, limit: Int = 50) async -> [SubmoduleCommitSummary] {
+        guard let out = try? await subRepo.raw(
+            ["log", "--no-merges", "-n", String(limit), "--format=%H\u{1f}%an\u{1f}%at\u{1f}%s", "\(base)..\(tip)"],
+            allowedExitCodes: [0, 128]
+        ) else { return [] }
+        return out.split(whereSeparator: \.isNewline).compactMap { rawLine in
+            let parts = String(rawLine).components(separatedBy: "\u{1f}")
+            guard parts.count >= 4, !parts[0].isEmpty else { return nil }
+            let ts = TimeInterval(parts[2]) ?? 0
+            return SubmoduleCommitSummary(sha: parts[0], subject: parts[3], authorName: parts[1], date: Date(timeIntervalSince1970: ts))
         }
     }
 }

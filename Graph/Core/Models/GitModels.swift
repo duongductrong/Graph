@@ -83,6 +83,90 @@ struct GitWorktree: Identifiable, Hashable, Sendable {
     var canRemove: Bool { !isMain && !isCurrent && !isPrunable && !isLocked }
 }
 
+/// Sync state of a Git submodule from `git submodule status`.
+enum SubmoduleState: String, Hashable, Sendable {
+    /// Checked-out commit matches the gitlink recorded in the parent repository.
+    case clean
+    /// Not initialized or not cloned yet (`-` prefix).
+    case uninitialized
+    /// Checked-out commit differs from the gitlink recorded in the parent (`+` prefix).
+    case commitChanged
+    /// Submodule gitlink has an unresolved merge conflict (`U` prefix).
+    case conflicted
+}
+
+/// One Git submodule configured in the repository (direct or nested).
+struct GitSubmodule: Identifiable, Hashable, Sendable {
+    var id: String { path }
+    /// Logical key in `.gitmodules` (`submodule.<name>.*`). Often equals `path`, but may differ.
+    let name: String
+    /// Relative path inside the enclosing repository (POSIX `/` separators).
+    let path: String
+    /// Resolved absolute path on disk.
+    let absolutePath: String
+    /// Configured remote URL from `.gitmodules` (or `.git/config`).
+    var url: String = ""
+    /// Optional tracking branch from `.gitmodules` (`submodule.<name>.branch`).
+    var branch: String? = nil
+    /// Commit SHA reported by `git submodule status`.
+    var headSHA: String = ""
+    /// Optional human-readable ref description from `git submodule status`.
+    var describe: String? = nil
+    var state: SubmoduleState = .clean
+    /// Whether the submodule working tree has uncommitted or untracked changes.
+    var isDirty: Bool = false
+    /// Nesting depth: 0 for direct submodules, 1+ for nested submodules.
+    var depth: Int = 0
+    /// Relative path of the enclosing submodule when nested (`nil` for direct submodules).
+    var parentPath: String? = nil
+
+    var displayName: String { (path as NSString).lastPathComponent }
+    var shortSHA: String { String(headSHA.prefix(8)) }
+    var isDirect: Bool { depth == 0 }
+    var isInitialized: Bool { state != .uninitialized }
+    var canOpen: Bool { isInitialized }
+
+    /// Compact label displayed on the trailing edge of a sidebar row.
+    var refLabel: String {
+        switch state {
+        case .uninitialized: return "uninit"
+        case .conflicted: return "conflict"
+        case .clean, .commitChanged:
+            if let describe, !describe.isEmpty {
+                if describe.hasPrefix("heads/") { return String(describe.dropFirst("heads/".count)) }
+                if describe.hasPrefix("tags/") { return String(describe.dropFirst("tags/".count)) }
+                return describe
+            }
+            if let branch, !branch.isEmpty { return branch }
+            return shortSHA
+        }
+    }
+}
+
+/// Submodule change flags parsed from the 4-character `sub` token (`S<c><m><u>`) of `git status --porcelain=v2`.
+struct SubmoduleChangeState: Hashable, Sendable {
+    let commitChanged: Bool
+    let hasModifiedContent: Bool
+    let hasUntrackedContent: Bool
+
+    var isDirty: Bool { hasModifiedContent || hasUntrackedContent }
+
+    /// Parses the `sub` token from `git status --porcelain=v2`. Returns `nil` for non-submodules (`N...`).
+    init?(porcelainField field: String) {
+        let chars = Array(field)
+        guard chars.count == 4, chars[0] == "S" else { return nil }
+        commitChanged = chars[1] == "C"
+        hasModifiedContent = chars[2] == "M"
+        hasUntrackedContent = chars[3] == "U"
+    }
+
+    init(commitChanged: Bool = false, hasModifiedContent: Bool = false, hasUntrackedContent: Bool = false) {
+        self.commitChanged = commitChanged
+        self.hasModifiedContent = hasModifiedContent
+        self.hasUntrackedContent = hasUntrackedContent
+    }
+}
+
 enum FileStatusCode: Character, Sendable {
     case modified = "M", added = "A", deleted = "D", renamed = "R", copied = "C"
     case untracked = "?", unmerged = "U", typeChanged = "T", ignored = "!", unmodified = "."
@@ -112,7 +196,9 @@ struct FileChange: Identifiable, Hashable, Sendable {
     let staged: Bool
     var additions: Int = 0
     var deletions: Int = 0
+    var submoduleState: SubmoduleChangeState? = nil
 
+    var isSubmodule: Bool { submoduleState != nil }
     var fileName: String { (path as NSString).lastPathComponent }
     var directory: String { (path as NSString).deletingLastPathComponent }
 }
