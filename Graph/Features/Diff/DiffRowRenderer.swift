@@ -1,18 +1,31 @@
 import AppKit
 import CoreText
 
+/// Blame gutter data for a single rendered row.
+struct BlameCellInfo: Equatable {
+    let sha: String
+    let author: String
+    let dateText: String
+    let ageRatio: Double
+    let isGroupStart: Bool
+    let isUncommitted: Bool
+    let isHighlighted: Bool
+}
+
 /// What every row of one diff table shares.
 struct DiffRowStyle: Equatable {
     var mode: DiffViewMode
     var wrap: Bool
     var metrics: DiffMetrics
+    var blameWidth: CGFloat = 0
+    var blameSide: DiffPaneSide = .b
 
     /// Character columns available to code when wrapping, for a table of the given width.
     func wrapColumns(width: CGFloat) -> Int {
         let code: CGFloat = if mode == .sideBySide {
-            (width - metrics.connectorWidth) / 2 - metrics.gutterWidth - metrics.markerWidth
+            (width - metrics.connectorWidth - blameWidth) / 2 - metrics.gutterWidth - metrics.markerWidth
         } else {
-            width - (mode == .blocks ? metrics.bracketWidth : 0) - 2 * metrics.gutterWidth - metrics.markerWidth
+            width - blameWidth - (mode == .blocks ? metrics.bracketWidth : 0) - 2 * metrics.gutterWidth - metrics.markerWidth
         }
         return max(8, Int((code - DiffMetrics.wrapTrailing) / DiffMetrics.charWidth))
     }
@@ -186,28 +199,45 @@ struct DiffRowGeometry {
     var metrics: DiffMetrics { style.metrics }
 
     var sideBySideLeftPane: CGRect {
-        let paneWidth = floor((width - metrics.connectorWidth) / 2)
-        return CGRect(x: 0, y: 0, width: paneWidth, height: 1)
+        let codePane = floor((width - metrics.connectorWidth - style.blameWidth) / 2)
+        let extraLeft: CGFloat = style.blameSide == .a ? style.blameWidth : 0
+        return CGRect(x: 0, y: 0, width: max(0, codePane + extraLeft), height: 1)
     }
 
     var sideBySideRightPane: CGRect {
-        let paneWidth = floor((width - metrics.connectorWidth) / 2)
-        let rightX = paneWidth + metrics.connectorWidth
+        let rightX = sideBySideLeftPane.maxX + metrics.connectorWidth
         return CGRect(x: rightX, y: 0, width: max(0, width - rightX), height: 1)
+    }
+
+    func sideBySideBlameWidth(for side: DiffPaneSide) -> CGFloat {
+        style.blameSide == side ? style.blameWidth : 0
+    }
+
+    func sideBySideBlameRange(for side: DiffPaneSide) -> ClosedRange<CGFloat>? {
+        let bw = sideBySideBlameWidth(for: side)
+        guard bw > 0 else { return nil }
+        let pane = side == .a ? sideBySideLeftPane : sideBySideRightPane
+        return pane.minX...(pane.minX + bw)
     }
 
     func sideBySideGutterRange(for side: DiffPaneSide) -> ClosedRange<CGFloat> {
         let pane = side == .a ? sideBySideLeftPane : sideBySideRightPane
-        return pane.minX...(pane.minX + metrics.gutterWidth + metrics.markerWidth)
+        let start = pane.minX + sideBySideBlameWidth(for: side)
+        return start...(start + metrics.gutterWidth + metrics.markerWidth)
     }
 
     func sideBySideCodeMinX(for side: DiffPaneSide) -> CGFloat {
         let pane = side == .a ? sideBySideLeftPane : sideBySideRightPane
-        return pane.minX + metrics.gutterWidth + metrics.markerWidth
+        return pane.minX + sideBySideBlameWidth(for: side) + metrics.gutterWidth + metrics.markerWidth
+    }
+
+    var unifiedBlameRange: ClosedRange<CGFloat>? {
+        guard style.blameWidth > 0 else { return nil }
+        return 0...style.blameWidth
     }
 
     var unifiedGutterEndX: CGFloat {
-        let x: CGFloat = style.mode == .blocks ? metrics.bracketWidth : 0
+        let x: CGFloat = style.blameWidth + (style.mode == .blocks ? metrics.bracketWidth : 0)
         return x + 2 * metrics.gutterWidth + metrics.markerWidth
     }
 }
@@ -228,6 +258,7 @@ struct DiffRowRenderer {
     var isSelectionFocused: Bool = true
     var isLineSelectedLeft: Bool = false
     var isLineSelectedRight: Bool = false
+    var blameInfo: BlameCellInfo? = nil
 
     /// Cached text layouts of the row's two sides, rebuilt only when their inputs change.
     final class TextCache {
@@ -263,10 +294,10 @@ struct DiffRowRenderer {
     // MARK: Side by side
 
     private func drawSideBySide(_ bounds: CGRect, _ columns: Int?, _ cache: TextCache, _ ctx: CGContext) {
-        let paneWidth = floor((bounds.width - metrics.connectorWidth) / 2)
-        let left = CGRect(x: 0, y: 0, width: paneWidth, height: bounds.height)
-        let connector = CGRect(x: paneWidth, y: 0, width: metrics.connectorWidth, height: bounds.height)
-        let right = CGRect(x: connector.maxX, y: 0, width: bounds.width - connector.maxX, height: bounds.height)
+        let geom = DiffRowGeometry(style: style, width: bounds.width)
+        let left = CGRect(x: geom.sideBySideLeftPane.minX, y: 0, width: geom.sideBySideLeftPane.width, height: bounds.height)
+        let connector = CGRect(x: left.maxX, y: 0, width: metrics.connectorWidth, height: bounds.height)
+        let right = CGRect(x: connector.maxX, y: 0, width: max(0, bounds.width - connector.maxX), height: bounds.height)
         drawPane(.a, cell: row.left, rect: left, columns, cache, ctx)
         drawConnector(connector, ctx)
         drawPane(.b, cell: row.right, rect: right, columns, cache, ctx)
@@ -279,27 +310,35 @@ struct DiffRowRenderer {
         defer { ctx.restoreGState() }
         ctx.clip(to: rect)
 
+        let blameW: CGFloat = style.blameSide == side ? style.blameWidth : 0
+        if blameW > 0 {
+            let blameRect = CGRect(x: rect.minX, y: 0, width: blameW, height: rect.height)
+            drawBlame(blameInfo, in: blameRect, ctx: ctx)
+        }
+
+        let contentRect = CGRect(x: rect.minX + blameW, y: 0, width: max(0, rect.width - blameW), height: rect.height)
+
         let color = block.map { DiffMetrics.nsColor($0.kind) }
         if let color, cell != nil {
-            fill(rect, color.faded(isCurrent ? 0.24 : 0.12), ctx)
+            fill(contentRect, color.faded(isCurrent ? 0.24 : 0.12), ctx)
         } else if row.block != nil {
-            fill(rect, NSColor.secondaryLabelColor.faded(0.03), ctx)
+            fill(contentRect, NSColor.secondaryLabelColor.faded(0.03), ctx)
         }
 
         if let cell {
             let isLineSelected = (side == .a && isLineSelectedLeft) || (side == .b && isLineSelectedRight)
             if isLineSelected {
-                fill(CGRect(x: rect.minX, y: 0, width: metrics.gutterWidth + metrics.markerWidth, height: rect.height),
+                fill(CGRect(x: contentRect.minX, y: 0, width: metrics.gutterWidth + metrics.markerWidth, height: contentRect.height),
                      NSColor.controlAccentColor.withAlphaComponent(0.24), ctx)
-                fill(CGRect(x: rect.minX, y: 0, width: 3, height: rect.height), NSColor.controlAccentColor, ctx)
+                fill(CGRect(x: contentRect.minX, y: 0, width: 3, height: contentRect.height), NSColor.controlAccentColor, ctx)
             }
-            let codeX = rect.minX + metrics.gutterWidth + metrics.markerWidth
-            let code = CGRect(x: codeX, y: 0, width: max(0, rect.maxX - codeX), height: rect.height)
+            let codeX = contentRect.minX + metrics.gutterWidth + metrics.markerWidth
+            let code = CGRect(x: codeX, y: 0, width: max(0, contentRect.maxX - codeX), height: contentRect.height)
             let height = drawCode(side, cell: cell, in: code, top: 0, columns: columns,
                                   emphasis: color?.faded(0.30) ?? .clear, cache, ctx)
-            drawNumber(cell.number, trailing: rect.minX + metrics.gutterWidth, top: 0, height: height,
+            drawNumber(cell.number, trailing: contentRect.minX + metrics.gutterWidth, top: 0, height: height,
                        color: isLineSelected ? .controlAccentColor : (color ?? .tertiaryLabelColor), ctx)
-            drawMarker(row.block == nil ? "" : Self.marker(row.kind), x: rect.minX + metrics.gutterWidth, top: 0, height: height,
+            drawMarker(row.block == nil ? "" : Self.marker(row.kind), x: contentRect.minX + metrics.gutterWidth, top: 0, height: height,
                        color: isLineSelected ? .controlAccentColor : (color ?? .secondaryLabelColor), ctx)
         }
 
@@ -307,10 +346,10 @@ struct DiffRowRenderer {
         let sideCount = side == .a ? block.leftCount : block.rightCount
         let edge = color.faded(isCurrent ? 0.9 : 0.5)
         if row.indexInBlock == 0 {
-            fill(CGRect(x: rect.minX, y: 0, width: rect.width, height: sideCount == 0 ? 1.5 : 1), edge, ctx)
+            fill(CGRect(x: contentRect.minX, y: 0, width: contentRect.width, height: sideCount == 0 ? 1.5 : 1), edge, ctx)
         }
         if sideCount > 0, row.indexInBlock == sideCount - 1 {
-            fill(CGRect(x: rect.minX, y: rect.height - 1, width: rect.width, height: 1), edge, ctx)
+            fill(CGRect(x: contentRect.minX, y: contentRect.height - 1, width: contentRect.width, height: 1), edge, ctx)
         }
     }
 
@@ -373,12 +412,19 @@ struct DiffRowRenderer {
         let blocksStyle = style.mode == .blocks
         let lineColor: NSColor? = row.kind == .deleted ? Palette.deletionNS : (row.kind == .added ? Palette.additionNS : nil)
         let tint: NSColor? = blocksStyle ? block.map { DiffMetrics.nsColor($0.kind) } : lineColor
-        if let tint { fill(bounds, tint.faded(isCurrent ? 0.24 : 0.12), ctx) }
 
         var x: CGFloat = 0
+        if style.blameWidth > 0 {
+            drawBlame(blameInfo, in: CGRect(x: 0, y: 0, width: style.blameWidth, height: bounds.height), ctx: ctx)
+            x = style.blameWidth
+        }
+
+        let contentBounds = CGRect(x: x, y: 0, width: max(0, bounds.width - x), height: bounds.height)
+        if let tint { fill(contentBounds, tint.faded(isCurrent ? 0.24 : 0.12), ctx) }
+
         if blocksStyle {
-            drawBracket(CGRect(x: 0, y: 0, width: metrics.bracketWidth, height: bounds.height), ctx)
-            x = metrics.bracketWidth
+            drawBracket(CGRect(x: x, y: 0, width: metrics.bracketWidth, height: bounds.height), ctx)
+            x += metrics.bracketWidth
         }
         let codeX = x + 2 * metrics.gutterWidth + metrics.markerWidth
         let isLineSelected = (row.kind == .deleted && isLineSelectedLeft) || (row.kind == .added && isLineSelectedRight)
@@ -409,9 +455,9 @@ struct DiffRowRenderer {
                    top: top, height: height, color: lineColor ?? .secondaryLabelColor, ctx)
 
         if blocksStyle, let tint, let block {
-            if row.indexInBlock == 0 { fill(CGRect(x: 0, y: 0, width: bounds.width, height: 1), tint.faded(0.5), ctx) }
+            if row.indexInBlock == 0 { fill(CGRect(x: contentBounds.minX, y: 0, width: contentBounds.width, height: 1), tint.faded(0.5), ctx) }
             if row.indexInBlock == block.leftCount + block.rightCount - 1 {
-                fill(CGRect(x: 0, y: bounds.height - 1, width: bounds.width, height: 1), tint.faded(0.5), ctx)
+                fill(CGRect(x: contentBounds.minX, y: bounds.height - 1, width: contentBounds.width, height: 1), tint.faded(0.5), ctx)
             }
         }
     }
@@ -495,6 +541,58 @@ struct DiffRowRenderer {
         let line = CanvasText.line(marker, font: DiffMetrics.nsMarkerFont, color: color)
         CanvasText.draw(line, x: x + (metrics.markerWidth - CanvasText.width(line)) / 2,
                         baseline: CanvasText.baseline(DiffMetrics.nsMarkerFont, top: top, height: height), in: ctx)
+    }
+
+    private func drawBlame(_ info: BlameCellInfo?, in rect: CGRect, ctx: CGContext) {
+        ctx.saveGState()
+        defer { ctx.restoreGState() }
+        ctx.clip(to: rect)
+
+        let bg: NSColor = if let info, info.isHighlighted {
+            NSColor.controlAccentColor.withAlphaComponent(0.14)
+        } else {
+            NSColor.secondaryLabelColor.withAlphaComponent(0.035)
+        }
+        fill(rect, bg, ctx)
+
+        // Trailing hairline separating blame gutter from line numbers.
+        fill(CGRect(x: rect.maxX - 1, y: 0, width: 1, height: rect.height),
+             NSColor.separatorColor.withAlphaComponent(0.35), ctx)
+
+        guard let info else { return }
+
+        // 2.5pt age heat bar on the leading edge.
+        let heatColor: NSColor = if info.isUncommitted {
+            Palette.additionNS.withAlphaComponent(0.85)
+        } else {
+            NSColor.controlAccentColor.withAlphaComponent(0.18 + 0.72 * info.ageRatio)
+        }
+        fill(CGRect(x: rect.minX, y: 0, width: 2.5, height: rect.height), heatColor, ctx)
+
+        if info.isGroupStart {
+            fill(CGRect(x: rect.minX + 2.5, y: 0, width: max(0, rect.width - 3.5), height: 1),
+                 NSColor.separatorColor.withAlphaComponent(0.22), ctx)
+
+            let dateFont = DiffMetrics.nsGutterFont
+            let dateColor: NSColor = info.isHighlighted ? .secondaryLabelColor : .tertiaryLabelColor
+            let dateLine = CanvasText.line(info.dateText, font: dateFont, color: dateColor)
+            let dateWidth = CanvasText.width(dateLine)
+            let trailingPad: CGFloat = 8
+            let dateX = rect.maxX - trailingPad - dateWidth
+            let baseline = CanvasText.baseline(dateFont, top: 0, height: min(rect.height, metrics.rowHeight))
+            CanvasText.draw(dateLine, x: dateX, baseline: baseline, in: ctx)
+
+            let authorX = rect.minX + 8
+            let maxAuthorWidth = max(12, dateX - authorX - 6)
+            let authorFont = info.isHighlighted ? DiffMetrics.nsBlameHighlightFont : DiffMetrics.nsBlameFont
+            let authorColor: NSColor = info.isUncommitted
+                ? Palette.additionNS
+                : (info.isHighlighted ? .labelColor : .secondaryLabelColor)
+            let authorLine = CanvasText.truncated(info.author, font: authorFont, color: authorColor, width: maxAuthorWidth, type: .end)
+            CanvasText.draw(authorLine, x: authorX,
+                            baseline: CanvasText.baseline(authorFont, top: 0, height: min(rect.height, metrics.rowHeight)),
+                            in: ctx)
+        }
     }
 
     private func fill(_ rect: CGRect, _ color: NSColor, _ ctx: CGContext) {

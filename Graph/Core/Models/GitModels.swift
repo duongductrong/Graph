@@ -187,6 +187,20 @@ enum DiffSource: Hashable, Sendable, Codable {
 struct DiffWindowRequest: Hashable, Codable, Sendable {
     let repoPath: String
     let source: DiffSource
+    var showBlame: Bool = false
+
+    init(repoPath: String, source: DiffSource, showBlame: Bool = false) {
+        self.repoPath = repoPath
+        self.source = source
+        self.showBlame = showBlame
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        repoPath = try container.decode(String.self, forKey: .repoPath)
+        source = try container.decode(DiffSource.self, forKey: .source)
+        showBlame = try container.decodeIfPresent(Bool.self, forKey: .showBlame) ?? false
+    }
 }
 
 /// How two revisions are compared in the multi-file compare window.

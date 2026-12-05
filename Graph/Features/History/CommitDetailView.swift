@@ -204,6 +204,19 @@ struct CommitDetailView: View {
         .buttonStyle(.plain)
         .onHover { hoveredFile = $0 ? file.id : (hoveredFile == file.id ? nil : hoveredFile) }
         .help(file.oldPath.map { "\($0) → \(file.path)" } ?? file.path)
+        .contextMenu {
+            Button("Open Diff") {
+                store.openDiff(.commit(sha: commit.id, path: file.path), showBlame: false)
+            }
+            Button("Show Blame") {
+                store.openDiff(.commit(sha: commit.id, path: file.path), showBlame: true)
+            }
+            Divider()
+            Button("Copy File Path") {
+                NSPasteboard.general.clearContents()
+                NSPasteboard.general.setString(file.path, forType: .string)
+            }
+        }
     }
 
     // MARK: Actions

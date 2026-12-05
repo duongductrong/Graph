@@ -62,6 +62,8 @@ final class GraphAppDelegate: NSObject, NSApplicationDelegate {
         AppTheme.current().apply()
         AppUpdater.shared.start()
         QuickCommitController.shared.start()
+        NotificationService.shared.start()
+        AutoFetchScheduler.shared.start(workspace: WorkspaceStore.shared)
     }
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {

@@ -62,6 +62,62 @@ enum GitSettings {
     }
 }
 
+/// How often Graph quietly fetches remotes in the background for open repositories.
+enum AutoFetchInterval: Int, CaseIterable, Identifiable, Sendable {
+    case off = 0
+    case fiveMinutes = 300
+    case fifteenMinutes = 900
+    case thirtyMinutes = 1800
+
+    var id: Int { rawValue }
+
+    var title: String {
+        switch self {
+        case .off: "Off"
+        case .fiveMinutes: "Every 5 minutes"
+        case .fifteenMinutes: "Every 15 minutes"
+        case .thirtyMinutes: "Every 30 minutes"
+        }
+    }
+
+    var seconds: TimeInterval? {
+        rawValue > 0 ? TimeInterval(rawValue) : nil
+    }
+}
+
+enum AutoFetchSettings {
+    static let intervalKey = "graph.fetch.autoInterval"
+    static let defaultInterval = AutoFetchInterval.fifteenMinutes
+
+    static func interval(_ defaults: UserDefaults = .standard) -> AutoFetchInterval {
+        guard defaults.object(forKey: intervalKey) != nil else { return defaultInterval }
+        return AutoFetchInterval(rawValue: defaults.integer(forKey: intervalKey)) ?? defaultInterval
+    }
+}
+
+enum NotificationSettings {
+    static let enabledKey = "graph.notifications.enabled"
+    static let enabledDefault = true
+    static let newCommitsKey = "graph.notifications.newCommits"
+    static let newCommitsDefault = true
+    static let longOpsKey = "graph.notifications.longOps"
+    static let longOpsDefault = true
+    /// Minimum duration (seconds) before a remote operation notifies on completion in the background.
+    static let longOpThreshold: TimeInterval = 5
+
+    static func isEnabled(_ defaults: UserDefaults = .standard) -> Bool {
+        defaults.object(forKey: enabledKey) as? Bool ?? enabledDefault
+    }
+
+    static func notifiesNewCommits(_ defaults: UserDefaults = .standard) -> Bool {
+        isEnabled(defaults) && (defaults.object(forKey: newCommitsKey) as? Bool ?? newCommitsDefault)
+    }
+
+    static func notifiesLongOps(_ defaults: UserDefaults = .standard) -> Bool {
+        isEnabled(defaults) && (defaults.object(forKey: longOpsKey) as? Bool ?? longOpsDefault)
+    }
+}
+
 enum QuickCommitSettings {
     static let showMenuBarKey = "graph.quickCommit.showMenuBar"
     static let showMenuBarDefault = true

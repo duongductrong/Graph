@@ -11,7 +11,7 @@ struct DiffWindow: View {
     init(request: DiffWindowRequest) {
         self.request = request
         let repo = GitRepository(url: URL(fileURLWithPath: request.repoPath))
-        _model = State(initialValue: DiffViewModel(repo: repo, source: request.source))
+        _model = State(initialValue: DiffViewModel(repo: repo, source: request.source, showBlame: request.showBlame))
     }
 
     var body: some View {
@@ -35,6 +35,13 @@ struct DiffWindow: View {
                     }
                 }
                 ToolbarItemGroup(placement: .primaryAction) {
+                    if !model.isShowingVisualOrBinary {
+                        Toggle(isOn: $model.showBlame) {
+                            Label("Blame", systemImage: "person.text.rectangle")
+                        }
+                        .pointingHandCursor()
+                        .help("Show Blame Annotations (⌥⌘B)")
+                    }
                     Button { showInfo.toggle() } label: {
                         Label("Info", systemImage: "info.circle")
                     }
@@ -59,11 +66,13 @@ struct DiffWindow: View {
                 setMode: { model.mode = $0 },
                 toggleHistory: { showHistory.toggle() },
                 toggleInfo: { showInfo.toggle() },
+                toggleBlame: { model.showBlame.toggle() },
                 focusFind: { model.openFind() },
                 focusFilter: { showHistory = true; focusFilterToken += 1 }
             ))
             .onChange(of: request) { _, r in
                 model.setSource(r.source, repo: GitRepository(url: URL(fileURLWithPath: r.repoPath)))
+                if r.showBlame { model.showBlame = true }
             }
     }
 }

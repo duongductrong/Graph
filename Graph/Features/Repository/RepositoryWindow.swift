@@ -302,6 +302,8 @@ struct RepositoryContentView: View {
             ChangesView(store: store)
         case .conflicts:
             MergeConflictView(store: store)
+        case .reflog:
+            ReflogView(store: store)
         case .branch, .tag, .history, .none:
             CommitGraphView(store: store)
         case .stash(let stash):
@@ -364,7 +366,9 @@ private struct RepositoryPrompts: View {
             }
             .onChange(of: store.diffRequest) { _, source in
                 guard let source else { return }
-                openWindow(id: "diff", value: DiffWindowRequest(repoPath: store.repo.url.path, source: source))
+                let showBlame = store.diffRequestShowBlame
+                store.diffRequestShowBlame = false
+                openWindow(id: "diff", value: DiffWindowRequest(repoPath: store.repo.url.path, source: source, showBlame: showBlame))
                 store.diffRequest = nil
             }
             .onChange(of: store.compareRequest) { _, request in
@@ -385,8 +389,9 @@ private struct RepositoryPrompts: View {
                     .padding(.bottom, 18)
                     .transition(.move(edge: .bottom).combined(with: .opacity))
                     .task(id: toast.id) {
-                        guard toast.actions.isEmpty else { return }
-                        try? await Task.sleep(for: .seconds(toast.kind == .error ? 6 : 3))
+                        guard toast.actions.isEmpty || toast.kind == .success else { return }
+                        let delay: Int = !toast.actions.isEmpty ? 8 : (toast.kind == .error ? 6 : 3)
+                        try? await Task.sleep(for: .seconds(delay))
                         withAnimation { if store.toast?.id == toast.id { store.toast = nil } }
                     }
             }

@@ -17,6 +17,7 @@ struct DiffWindowCommandActions {
     let setMode: @MainActor (DiffViewMode) -> Void
     let toggleHistory: @MainActor () -> Void
     let toggleInfo: @MainActor () -> Void
+    let toggleBlame: @MainActor () -> Void
     let focusFind: @MainActor () -> Void
     let focusFilter: @MainActor () -> Void
 }
@@ -133,6 +134,11 @@ struct RepositoryCommands: Commands {
             Button("Undo Last Commit") { run { await $0.undoLastCommit() } }
                 .keyboardShortcut("z", modifiers: [.command, .option])
                 .disabled(store?.headSHA == nil)
+            Button(store?.undoStack.latest?.menuTitle ?? "Undo Last Git Action") {
+                run { await $0.undoLatestAction() }
+            }
+            .keyboardShortcut("z", modifiers: [.command, .shift, .option])
+            .disabled(store?.undoStack.isEmpty ?? true)
             Divider()
             Button("Refresh") { run { await $0.refresh() } }
                 .keyboardShortcut("r")
@@ -252,6 +258,12 @@ struct ViewCommands: Commands {
             .keyboardShortcut(diffActions != nil ? "3" : Self.key(.conflicts))
             .disabled(diffActions == nil && (store?.status.conflicted.isEmpty ?? true))
 
+            Button("Reflog") {
+                store?.sidebarSelection = .reflog
+            }
+            .keyboardShortcut(Self.key(.reflog))
+            .disabled(diffActions != nil || store == nil)
+
             Divider()
             Button("Find…") {
                 if let diffActions {
@@ -291,6 +303,10 @@ struct ViewCommands: Commands {
 
             Button("Comparison Info") { diffActions?.toggleInfo() }
                 .keyboardShortcut("i")
+                .disabled(diffActions == nil)
+
+            Button("Toggle Blame Annotations") { diffActions?.toggleBlame() }
+                .keyboardShortcut("b", modifiers: [.command, .option])
                 .disabled(diffActions == nil)
         }
     }

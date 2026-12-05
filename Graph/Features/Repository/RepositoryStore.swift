@@ -7,6 +7,7 @@ enum SidebarItem: Hashable {
     case changes
     case history
     case conflicts
+    case reflog
     case branch(GitRef)
     case tag(GitRef)
     case stash(Stash)
@@ -19,6 +20,7 @@ extension SidebarItem {
         case .history: "1"
         case .changes: "2"
         case .conflicts: "3"
+        case .reflog: "4"
         case .branch, .tag, .stash: nil
         }
     }
@@ -169,6 +171,7 @@ final class RepositoryStore {
     /// Set when something outside the app may have changed the repository while this tab was in the background.
     var needsRefresh = false
     private(set) var lastLoadedAt: Date?
+    private(set) var lastFetchedAt: Date?
     var busyOperation: String?             // "Checking out…" etc. (non-toolbar operations shown in the center pill)
     private var runningToolbarActions: [ToolbarAction: Int] = [:]
     var toast: Toast?
@@ -196,6 +199,8 @@ final class RepositoryStore {
 
     /// Diff window request (opened from history / changes).
     var diffRequest: DiffSource?
+    /// Whether the next standalone diff window opens with Blame annotations active.
+    var diffRequestShowBlame = false
     /// Multi-file comparison window request (opened from history / sidebar).
     var compareRequest: CompareRequest?
 
@@ -218,6 +223,10 @@ final class RepositoryStore {
 
     /// Message of the commit that was just undone; the commit composer consumes it.
     var restoredCommitMessage: String?
+    /// Recoverable destructive operations performed in this session (reset, rebase, branch delete, stash drop).
+    private(set) var undoStack = UndoStack()
+    /// Bumped whenever refs/HEAD change so ReflogView refreshes automatically.
+    private(set) var reflogRefreshToken = 0
 
     @ObservationIgnored private var commitFilesCache: [String: [CommitFile]] = [:]
     @ObservationIgnored private var commitFilesOrder: [String] = []
@@ -265,7 +274,7 @@ final class RepositoryStore {
     var isShowingHistory: Bool {
         switch sidebarSelection {
         case .history, .branch, .tag, .none: true
-        case .changes, .conflicts, .stash: false
+        case .changes, .conflicts, .reflog, .stash: false
         }
     }
 
@@ -319,6 +328,24 @@ final class RepositoryStore {
         jumpToHeadToken += 1
     }
 
+    func openDiff(_ source: DiffSource, showBlame: Bool = false) {
+        diffRequestShowBlame = showBlame
+        diffRequest = source
+    }
+
+    /// Switches to the Commit Graph and selects/scrolls to `sha`, warning if it isn't in loaded history.
+    func revealCommit(_ sha: String) {
+        if !isShowingHistory {
+            sidebarSelection = .history
+        }
+        if commits.contains(where: { $0.id == sha }) {
+            selectedCommitID = sha
+            showCommitInspector = true
+        } else {
+            info("Commit \(sha.prefix(8)) is outside the loaded history (increase Commit Graph limit in Settings).")
+        }
+    }
+
     func copySelectedCommitSHA() {
         guard isShowingHistory, let sha = selectedCommitID else { return }
         NSPasteboard.general.clearContents()
@@ -355,6 +382,8 @@ final class RepositoryStore {
     }
 
     func runInteractiveRebase(_ plan: InteractiveRebasePlan) async throws {
+        let previousSHA = headSHA
+        let branch = status.branch
         busyOperation = "Rebasing…"
         beginWatcherSuppression()
         defer {
@@ -365,7 +394,15 @@ final class RepositoryStore {
         do {
             try await repo.runInteractiveRebase(plan)
             await reload()
-            toast = Toast(kind: .success, message: "Interactive rebase complete (\(plan.summaryText))")
+            if let previousSHA, previousSHA != headSHA {
+                let action = UndoableAction.rebase(previousSHA: previousSHA, branch: branch, summary: plan.summaryText)
+                undoStack.push(action)
+                toast = Toast(kind: .success,
+                              message: "Interactive rebase complete (\(plan.summaryText))",
+                              actions: [.undoAction(action.id)])
+            } else {
+                toast = Toast(kind: .success, message: "Interactive rebase complete (\(plan.summaryText))")
+            }
         } catch {
             await reload()
             if status.operation == .rebase && !status.conflicted.isEmpty {
@@ -541,6 +578,7 @@ final class RepositoryStore {
             if self.stashes != stashes { self.stashes = stashes }
             if self.worktrees != worktrees { self.worktrees = worktrees }
             if self.headSHA != head { self.headSHA = head }
+            if refsChanged || self.headSHA == head { reflogRefreshToken &+= 1 }
             await reloadCommits()
             markLoaded()
             if !status.conflicted.isEmpty, sidebarSelection == .history || sidebarSelection == nil {
@@ -642,18 +680,24 @@ final class RepositoryStore {
         }
         var failed = false
         var succeeded = false
+        var failureDetail: String?
         var unsavedHost: String?
+        let startedAt = ContinuousClock.now
         do {
             let repo = repo
             try await AskpassSession.interactive(scope: .window, label: "\(name) · \(label)",
                                                  onUnsaved: { unsavedHost = $0 }) { try await op(repo) }
             succeeded = true
+            if toolbarAction == .fetch || toolbarAction == .pull {
+                lastFetchedAt = Date()
+            }
             if let success { toast = Toast(kind: .success, message: success) }
             if let unsavedHost { toast = .unsavedSignIn(host: unsavedHost) }
         } catch is CancellationError {
             // The user dismissed a sign-in: nothing to report.
         } catch {
             failed = true
+            failureDetail = error.localizedDescription
             show(error, remote: remote, prefix: failurePrefix) { [weak self] in
                 await self?.perform(label, success: success, reload: scope, remote: remote, failurePrefix: failurePrefix, toolbarAction: toolbarAction, op)
             }
@@ -665,6 +709,28 @@ final class RepositoryStore {
         // A merge/rebase/cherry-pick that stops on conflicts is not a failure: point at the next step.
         if failed, let op = status.operation, !status.conflicted.isEmpty {
             toast = Toast(kind: .info, message: "\(op.title) stopped on conflicts. Resolve them, then continue or abort.")
+        }
+        if let toolbarAction, toolbarAction == .fetch || toolbarAction == .pull || toolbarAction == .push {
+            let elapsed = startedAt.duration(to: .now)
+            let seconds = Double(elapsed.components.seconds) + Double(elapsed.components.attoseconds) / 1e18
+            if seconds >= NotificationSettings.longOpThreshold && (succeeded || failed) {
+                let opTitle: String = switch toolbarAction {
+                case .fetch: "Fetch"
+                case .pull: "Pull"
+                case .push: "Push"
+                default: label
+                }
+                let detail = succeeded
+                    ? (success ?? "\(opTitle) finished")
+                    : (failureDetail ?? "\(opTitle) failed")
+                NotificationService.shared.notifyLongOperation(
+                    repoName: name,
+                    repoPath: repo.url.path,
+                    title: succeeded ? "\(opTitle) Complete" : "\(opTitle) Failed",
+                    detail: detail,
+                    succeeded: succeeded
+                )
+            }
         }
         return succeeded
     }
@@ -744,6 +810,40 @@ final class RepositoryStore {
         remoteEditor = .edit(remote)
     }
 
+    struct AutoFetchSnapshot: Sendable {
+        let beforeStatus: WorkingTreeStatus
+        let afterStatus: WorkingTreeStatus
+        let beforeRefs: [GitRef]
+        let afterRefs: [GitRef]
+    }
+
+    /// Quietly fetches all remotes without credential prompts, error toasts, or tab spinners.
+    func backgroundFetch() async -> AutoFetchSnapshot? {
+        guard !isBusy, !isLoading, !remotes.isEmpty else { return nil }
+        let beforeStatus = status
+        let beforeRefs = refs
+        let prune = GitSettings.prunesOnFetch()
+        beginWatcherSuppression()
+        defer {
+            endWatcherSuppression()
+            drainPendingWatchScope()
+        }
+        do {
+            try await repo.fetchSilent(prune: prune)
+            lastFetchedAt = Date()
+            await reload()
+            return AutoFetchSnapshot(
+                beforeStatus: beforeStatus,
+                afterStatus: status,
+                beforeRefs: beforeRefs,
+                afterRefs: refs
+            )
+        } catch {
+            // Offline or auth-required remotes stay quiet during background auto-fetch.
+            return nil
+        }
+    }
+
     func fetch() async {
         let prune = GitSettings.prunesOnFetch()
         await perform("Fetching…", success: "Fetched all remotes", toolbarAction: .fetch) { try await $0.fetch(prune: prune) }
@@ -782,6 +882,83 @@ final class RepositoryStore {
     func push(setUpstream branch: String) async {
         await perform("Pushing…", success: "Pushed \(branch)", toolbarAction: .push) {
             try await $0.push(setUpstream: branch)
+        }
+    }
+
+    // MARK: - Destructive operations with Undo & Recovery
+
+    func reset(to sha: String, mode: String) async {
+        let previousSHA = headSHA
+        let branch = status.branch
+        let ok = await perform("Resetting…") { try await $0.reset(to: sha, mode: mode) }
+        if ok {
+            if let previousSHA, previousSHA != sha {
+                let action = UndoableAction.reset(previousSHA: previousSHA, targetSHA: sha, branch: branch)
+                undoStack.push(action)
+                toast = Toast(kind: .success, message: "Reset to \(sha.prefix(8))", actions: [.undoAction(action.id)])
+            } else {
+                toast = Toast(kind: .success, message: "Reset to \(sha.prefix(8))")
+            }
+        }
+    }
+
+    func rebase(onto target: String) async {
+        let previousSHA = headSHA
+        let branch = status.branch
+        let ok = await perform("Rebasing…") { try await $0.rebase(onto: target) }
+        if ok {
+            if let previousSHA, previousSHA != headSHA {
+                let action = UndoableAction.rebase(previousSHA: previousSHA, branch: branch, summary: "onto \(target)")
+                undoStack.push(action)
+                toast = Toast(kind: .success, message: "Rebased onto \(target)", actions: [.undoAction(action.id)])
+            } else {
+                toast = Toast(kind: .success, message: "Rebased onto \(target)")
+            }
+        }
+    }
+
+    func deleteBranch(_ ref: GitRef, force: Bool) async {
+        let name = ref.name
+        let sha = ref.target
+        let ok = await perform("Deleting branch…") { try await $0.deleteBranch(name, force: force) }
+        if ok {
+            let action = UndoableAction.deleteBranch(name: name, sha: sha)
+            undoStack.push(action)
+            toast = Toast(kind: .success, message: "Deleted \(name)", actions: [.undoAction(action.id)])
+        }
+    }
+
+    func dropStash(_ stash: Stash) async {
+        let ref = stash.ref
+        let sha = stash.sha
+        let message = stash.message
+        let ok = await perform("Dropping stash…") { try await $0.stashDrop(ref) }
+        if ok {
+            let action = UndoableAction.dropStash(sha: sha, message: message)
+            undoStack.push(action)
+            toast = Toast(kind: .success, message: "Stash dropped", actions: [.undoAction(action.id)])
+        }
+    }
+
+    func undoLatestAction() async {
+        guard let latest = undoStack.latest else { return }
+        await undo(latest)
+    }
+
+    func undo(_ action: UndoableAction) async {
+        let ok = await perform("Undoing…", success: action.restoredToastMessage) { repo in
+            switch action {
+            case .reset(_, let previousSHA, _, _, _),
+                 .rebase(_, let previousSHA, _, _, _):
+                try await repo.reset(to: previousSHA, mode: "--mixed")
+            case .deleteBranch(_, let name, let sha, _):
+                try await repo.restoreBranch(name: name, at: sha)
+            case .dropStash(_, let sha, let message, _):
+                try await repo.restoreDroppedStash(sha: sha, message: message)
+            }
+        }
+        if ok {
+            undoStack.remove(id: action.id)
         }
     }
 

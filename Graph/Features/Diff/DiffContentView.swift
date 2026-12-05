@@ -44,7 +44,10 @@ struct DiffMetrics: Equatable {
     static let fontSize: CGFloat = CodeFont.size
     static let nsCodeFont = NSFont.monospacedSystemFont(ofSize: fontSize, weight: .regular)
     static let nsGutterFont = NSFont.monospacedSystemFont(ofSize: AppFont.caption.size, weight: .regular)
+    static let nsBlameFont = NSFont.systemFont(ofSize: AppFont.caption.size, weight: .regular)
+    static let nsBlameHighlightFont = NSFont.systemFont(ofSize: AppFont.caption.size, weight: .medium)
     static let nsMarkerFont = NSFont.monospacedSystemFont(ofSize: AppFont.caption.size, weight: .bold)
+    static let blameGutterWidth: CGFloat = 176
     static let charWidth: CGFloat = ("M" as NSString).size(withAttributes: [.font: nsCodeFont]).width
     static let wrapLineHeight: CGFloat = 15
     static let wrapTrailing: CGFloat = 6
@@ -162,31 +165,37 @@ struct DiffRowsView: View {
     var body: some View {
         let mode = model.mode
         let metrics = DiffMetrics(document: document)
+        let blameWidth: CGFloat = model.showBlame ? DiffMetrics.blameGutterWidth : 0
         let snapshot = DiffTableSnapshot(document: document, version: model.resultVersion, mode: mode,
                                          expanded: model.expanded, wrap: model.wrapLines,
                                          horizontalOffset: model.horizontalOffset, currentChange: model.currentChange,
                                          scrollRequest: model.scrollRequest, hunkEntries: model.hunkEntries,
                                          findResult: model.findResult, activeMatch: model.activeFindMatch,
                                          rowScrollTarget: model.rowScrollTarget,
-                                         selectedLines: model.selectedLines)
+                                         selectedLines: model.selectedLines,
+                                         showBlame: model.showBlame,
+                                         blameDocument: model.blameDocument,
+                                         blameDates: model.blameDates,
+                                         blameTargetSide: model.blameTargetSide,
+                                         blameVersion: model.blameVersion)
         // Rows are width-agnostic and drawn by AppKit: there is no `GeometryReader` here, so resizing the pane
         // (sidebar open / close, window drag) repaints the visible rows without re-running this body.
         DiffTableView(snapshot: snapshot, model: model)
             .background(HorizontalWheelReader { dx in
                 guard !model.wrapLines else { return }
-                let maxOffset = maxHorizontalOffset(viewportWidth: viewport.width, mode: mode, metrics: metrics)
+                let maxOffset = maxHorizontalOffset(viewportWidth: viewport.width, mode: mode, metrics: metrics, blameWidth: blameWidth)
                 model.horizontalOffset = min(maxOffset, max(0, model.horizontalOffset - dx))
             })
             .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { w in
                 viewport.width = w
-                let maxOffset = maxHorizontalOffset(viewportWidth: w, mode: mode, metrics: metrics)
+                let maxOffset = maxHorizontalOffset(viewportWidth: w, mode: mode, metrics: metrics, blameWidth: blameWidth)
                 if model.horizontalOffset > maxOffset {
                     // Hop out of the layout pass before touching observable state.
                     Task { @MainActor in model.horizontalOffset = min(model.horizontalOffset, maxOffset) }
                 }
             }
             .onChange(of: mode) { _, newMode in
-                let maxOffset = maxHorizontalOffset(viewportWidth: viewport.width, mode: newMode, metrics: metrics)
+                let maxOffset = maxHorizontalOffset(viewportWidth: viewport.width, mode: newMode, metrics: metrics, blameWidth: blameWidth)
                 if model.horizontalOffset > maxOffset { model.horizontalOffset = maxOffset }
             }
     }
@@ -195,12 +204,12 @@ struct DiffRowsView: View {
     private final class Viewport { var width: CGFloat = 0 }
     @State private var viewport = Viewport()
 
-    private func maxHorizontalOffset(viewportWidth: CGFloat, mode: DiffViewMode, metrics: DiffMetrics) -> CGFloat {
+    private func maxHorizontalOffset(viewportWidth: CGFloat, mode: DiffViewMode, metrics: DiffMetrics, blameWidth: CGFloat) -> CGFloat {
         let codeWidth: CGFloat
         if mode == .sideBySide {
-            codeWidth = (viewportWidth - metrics.connectorWidth) / 2 - metrics.gutterWidth - metrics.markerWidth
+            codeWidth = (viewportWidth - metrics.connectorWidth - blameWidth) / 2 - metrics.gutterWidth - metrics.markerWidth
         } else {
-            codeWidth = viewportWidth - 2 * metrics.gutterWidth - metrics.markerWidth - metrics.bracketWidth
+            codeWidth = viewportWidth - blameWidth - 2 * metrics.gutterWidth - metrics.markerWidth - metrics.bracketWidth
         }
         return max(0, CGFloat(document.maxLineLength) * DiffMetrics.charWidth + 40 - codeWidth)
     }
@@ -295,6 +304,19 @@ struct DiffBottomBar: View {
             .keyboardShortcut("w", modifiers: [.command, .option])
             .pointingHandCursor()
             .help("Wrap Lines (⌥⌘W)")
+            Toggle(isOn: $model.showBlame) {
+                HStack(spacing: Spacing.xs) {
+                    if model.isLoadingBlame {
+                        ProgressView().controlSize(.mini).scaleEffect(0.75)
+                    } else {
+                        Image(systemName: "person.text.rectangle")
+                    }
+                }
+            }
+            .toggleStyle(.button)
+            .keyboardShortcut("b", modifiers: [.command, .option])
+            .pointingHandCursor()
+            .help("Toggle Blame Annotations (⌥⌘B)")
             Button { model.expandAll() } label: { Image(systemName: "rectangle.expand.vertical") }
                 .pointingHandCursor()
                 .help("Show All Unchanged Lines")

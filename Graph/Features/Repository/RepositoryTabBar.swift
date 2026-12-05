@@ -219,6 +219,22 @@ struct RepositoryTabBar: View {
                 .truncationMode(.middle)
                 .frame(maxWidth: .infinity, alignment: .leading)
 
+            if !tab.isNewTab, (tab.behindCount > 0 || tab.aheadCount > 0) {
+                HStack(spacing: Spacing.xxs) {
+                    if tab.behindCount > 0 {
+                        Text("↓\(tab.behindCount)")
+                            .foregroundStyle(Palette.info)
+                    }
+                    if tab.aheadCount > 0 {
+                        Text("↑\(tab.aheadCount)")
+                            .foregroundStyle(.secondary)
+                    }
+                }
+                .appFont(.micro, .semibold, design: .monospaced)
+                .fixedSize()
+                .help(remoteDeltaHelp(ahead: tab.aheadCount, behind: tab.behindCount))
+            }
+
             TabCloseButton(visible: showsClose) { workspace.closeTab(tab.id) }
         }
         .padding(.horizontal, Spacing.xl)
@@ -278,6 +294,13 @@ struct RepositoryTabBar: View {
     private func glyphName(for tab: RepositoryTab) -> String {
         if tab.isNewTab { return "plus.square.dashed" }
         return tab.isPinned ? "pin.fill" : "folder"
+    }
+
+    private func remoteDeltaHelp(ahead: Int, behind: Int) -> String {
+        var parts: [String] = []
+        if behind > 0 { parts.append("\(behind) behind upstream") }
+        if ahead > 0 { parts.append("\(ahead) ahead of upstream") }
+        return parts.joined(separator: ", ")
     }
 
     // MARK: Context menu

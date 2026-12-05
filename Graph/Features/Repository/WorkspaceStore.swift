@@ -87,6 +87,14 @@ final class RepositoryTab: Identifiable {
         !(store?.status.isClean ?? true)
     }
 
+    var aheadCount: Int {
+        store?.status.ahead ?? 0
+    }
+
+    var behindCount: Int {
+        store?.status.behind ?? 0
+    }
+
     /// Only user-initiated operations (fetch, pull, checkout…). Background refreshes stay silent so a tab
     /// switch never pops a spinner into the strip.
     var isBusy: Bool {
@@ -185,6 +193,30 @@ final class WorkspaceStore {
         }
         pendingQuickCommitHandoff[canonical] = draftMessage
         openRepositoryReplacingNewTab(url)
+    }
+
+    /// Brings the workspace window to the front, focuses the tab for `repoPath`, and selects `sha` in the Commit Graph.
+    func revealCommit(_ sha: String, inRepoPath repoPath: String) {
+        let canonical = GitRepository.canonicalPath(repoPath)
+        let targetURL = URL(fileURLWithPath: canonical)
+        if let existing = tabs.first(where: { $0.url.map { GitRepository.canonicalPath($0.path) } == canonical }),
+           let store = existing.store {
+            selectTab(existing.id)
+            store.revealCommit(sha)
+        } else {
+            openRepositoryReplacingNewTab(targetURL)
+            Task { @MainActor [weak self] in
+                for _ in 0..<20 {
+                    if let store = self?.tabs.first(where: { $0.url.map { GitRepository.canonicalPath($0.path) } == canonical })?.store,
+                       store.hasLoadedOnce {
+                        store.revealCommit(sha)
+                        break
+                    }
+                    try? await Task.sleep(for: .milliseconds(100))
+                }
+            }
+        }
+        QuickCommitController.shared.activateWorkspaceWindow()
     }
 
     init(defaults: UserDefaults = .standard,

@@ -10,6 +10,8 @@ struct DirtyRepoSummary: Identifiable, Hashable, Sendable {
     let stagedCount: Int
     let unstagedCount: Int
     let conflictedCount: Int
+    let ahead: Int
+    let behind: Int
     /// Unique changed paths across staged, unstaged, and conflicted lists.
     let changedFileCount: Int
     /// Most recent modification timestamp observed among changed files (or git index).
@@ -17,6 +19,7 @@ struct DirtyRepoSummary: Identifiable, Hashable, Sendable {
 
     var isDirty: Bool { changedFileCount > 0 }
     var hasConflicts: Bool { conflictedCount > 0 }
+    var hasRemoteDelta: Bool { ahead > 0 || behind > 0 }
 }
 
 /// Scans candidate repositories concurrently to find dirty working trees and rank the most recently
@@ -96,6 +99,8 @@ enum DirtyRepoScanner {
             stagedCount: status.staged.count,
             unstagedCount: status.unstaged.count,
             conflictedCount: status.conflicted.count,
+            ahead: status.ahead,
+            behind: status.behind,
             changedFileCount: uniquePaths.count,
             lastModified: latest
         )

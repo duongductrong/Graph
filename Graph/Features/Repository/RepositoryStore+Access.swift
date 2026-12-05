@@ -11,6 +11,7 @@ enum ToastAction: Hashable {
     case signInAgain
     case trustHost
     case retry
+    case undoAction(UUID)
     case copyDetails
 
     var title: String {
@@ -23,6 +24,7 @@ enum ToastAction: Hashable {
         case .signInAgain: "Sign In Again…"
         case .trustHost: "Trust Host…"
         case .retry: "Retry"
+        case .undoAction: "Undo"
         case .copyDetails: "Copy Details"
         }
     }
@@ -112,6 +114,11 @@ extension RepositoryStore {
         case .retry, .signIn, .signInAgain, .trustHost:
             self.toast = nil
             if let retry = toast.retry { Task { await retry() } }
+        case .undoAction(let id):
+            self.toast = nil
+            if let action = undoStack.items.first(where: { $0.id == id }) {
+                Task { await undo(action) }
+            }
         case .copyDetails:
             copyToPasteboard(toast.details ?? toast.message)
             info("Copied error details")

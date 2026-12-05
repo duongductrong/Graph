@@ -642,6 +642,11 @@ struct GitRepository: Sendable {
     /// Without `prune` the flag is left off, so git's own `fetch.prune` setting decides.
     func fetch(prune: Bool = true) async throws { try await git.run(["fetch", "--all"] + (prune ? ["--prune"] : [])) }
 
+    /// Non-interactive background fetch with a timeout; never prompts for credentials and cancels cleanly.
+    func fetchSilent(prune: Bool = true, timeout: TimeInterval = 45) async throws {
+        try await git.runCancellable(["fetch", "--all"] + (prune ? ["--prune"] : []), timeout: timeout)
+    }
+
     func fetch(remote: String, prune: Bool = true) async throws {
         try await git.run(["fetch"] + (prune ? ["--prune"] : []) + ["--", remote])
     }

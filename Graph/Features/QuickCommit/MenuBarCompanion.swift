@@ -106,6 +106,7 @@ struct MenuBarCompanionView: View {
     @State private var scanTask: Task<Void, Never>?
 
     private var dirtyRepos: [DirtyRepoSummary] { repos.filter(\.isDirty) }
+    private var actionableRepos: [DirtyRepoSummary] { repos.filter { $0.isDirty || $0.behind > 0 } }
     private var shortcutLabel: String { QuickCommitSettings.shortcut().displayString }
 
     var body: some View {
@@ -169,27 +170,37 @@ struct MenuBarCompanionView: View {
 
     private var subtitle: String {
         if isScanning && repos.isEmpty { return "Checking repositories…" }
-        if dirtyRepos.isEmpty { return "All tracked repositories clean" }
-        let count = dirtyRepos.count
-        return "\(count) repositor\(count == 1 ? "y" : "ies") with changes"
+        let dirtyCount = dirtyRepos.count
+        let behindCount = repos.filter { $0.behind > 0 }.count
+        if dirtyCount == 0 && behindCount == 0 { return "All tracked repositories clean" }
+        var parts: [String] = []
+        if dirtyCount > 0 { parts.append("\(dirtyCount) with changes") }
+        if behindCount > 0 { parts.append("\(behindCount) behind") }
+        return parts.joined(separator: " · ")
     }
 
     @ViewBuilder
     private var repoSection: some View {
-        if dirtyRepos.isEmpty && !isScanning {
+        if actionableRepos.isEmpty && !isScanning {
             HStack(spacing: Spacing.m) {
                 Image(systemName: "checkmark.circle.fill")
                     .foregroundStyle(Palette.positive)
-                Text("Nothing waiting to be committed.")
+                Text("Nothing waiting to be committed or pulled.")
                     .appFont(.caption)
                     .foregroundStyle(.secondary)
             }
             .padding(.vertical, Spacing.s)
         } else {
             VStack(alignment: .leading, spacing: Spacing.xs) {
-                ForEach(dirtyRepos.prefix(6)) { item in
+                ForEach(actionableRepos.prefix(6)) { item in
                     Button {
-                        openQuickCommit(url: item.url)
+                        if item.isDirty {
+                            openQuickCommit(url: item.url)
+                        } else {
+                            onDismiss()
+                            WorkspaceStore.shared.openRepositoryReplacingNewTab(item.url)
+                            QuickCommitController.shared.activateWorkspaceWindow()
+                        }
                     } label: {
                         HStack(spacing: Spacing.m) {
                             VStack(alignment: .leading, spacing: 1) {
@@ -210,12 +221,30 @@ struct MenuBarCompanionView: View {
                                         .appFont(.micro)
                                         .foregroundStyle(Palette.conflict)
                                 }
-                                Text("\(item.changedFileCount)")
-                                    .appFont(.micro, .semibold, design: .monospaced)
-                                    .foregroundStyle(Palette.accent)
-                                    .padding(.horizontal, 6)
-                                    .padding(.vertical, 2)
-                                    .background(Palette.accent.opacity(0.14), in: Capsule())
+                                if item.behind > 0 {
+                                    Text("↓\(item.behind)")
+                                        .appFont(.micro, .semibold, design: .monospaced)
+                                        .foregroundStyle(Palette.info)
+                                        .padding(.horizontal, 5)
+                                        .padding(.vertical, 2)
+                                        .background(Palette.info.opacity(0.14), in: Capsule())
+                                }
+                                if item.ahead > 0 {
+                                    Text("↑\(item.ahead)")
+                                        .appFont(.micro, .semibold, design: .monospaced)
+                                        .foregroundStyle(.secondary)
+                                        .padding(.horizontal, 5)
+                                        .padding(.vertical, 2)
+                                        .background(Color.secondary.opacity(0.12), in: Capsule())
+                                }
+                                if item.changedFileCount > 0 {
+                                    Text("\(item.changedFileCount)")
+                                        .appFont(.micro, .semibold, design: .monospaced)
+                                        .foregroundStyle(Palette.accent)
+                                        .padding(.horizontal, 6)
+                                        .padding(.vertical, 2)
+                                        .background(Palette.accent.opacity(0.14), in: Capsule())
+                                }
                             }
                         }
                         .padding(.horizontal, Spacing.m)

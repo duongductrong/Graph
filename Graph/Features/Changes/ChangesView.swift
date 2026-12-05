@@ -181,7 +181,13 @@ struct ChangesView: View {
                         .background(.quaternary, in: Capsule())
                     Spacer()
                     Button {
-                        store.diffRequest = source(for: c)
+                        store.openDiff(source(for: c), showBlame: true)
+                    } label: { Image(systemName: "person.text.rectangle") }
+                    .buttonStyle(.borderless)
+                    .pointingHandCursor()
+                    .help("Open Blame in Separate Window")
+                    Button {
+                        store.openDiff(source(for: c), showBlame: false)
                     } label: { Image(systemName: "arrow.up.forward.app") }
                     .buttonStyle(.borderless)
                     .pointingHandCursor()
@@ -683,12 +689,11 @@ struct StashDetailView: View {
         }
         .confirmationDialog("Drop \(stash.ref)?", isPresented: $confirmDrop, titleVisibility: .visible) {
             Button("Drop Stash", role: .destructive) {
-                let ref = stash.ref
                 store.sidebarSelection = .history
-                Task { await store.perform("Dropping stash…", success: "Stash dropped") { try await $0.stashDrop(ref) } }
+                Task { await store.dropStash(stash) }
             }
             Button("Cancel", role: .cancel) {}
-        } message: { Text("This cannot be undone.") }
+        } message: { Text("You can restore dropped stashes during this session from the toast or Reflog.") }
     }
 
     private var header: some View {

@@ -220,13 +220,12 @@ struct CommitGraphView: View {
         .alert("Hard Reset?", isPresented: $showHardReset) {
             Button("Reset Hard", role: .destructive) {
                 if let c = hardResetTarget {
-                    let sha = c.id
-                    run("Resetting…", success: "Reset to \(c.shortID)") { try await $0.reset(to: sha, mode: "--hard") }
+                    Task { await store.reset(to: c.id, mode: "--hard") }
                 }
             }
             Button("Cancel", role: .cancel) {}
         } message: {
-            Text("This moves the current branch to \(hardResetTarget?.shortID ?? "") and discards all uncommitted changes. This cannot be undone.")
+            Text("This moves the current branch to \(hardResetTarget?.shortID ?? "") and discards all uncommitted changes. You can recover the previous commit from Reflog.")
         }
     }
 
@@ -474,8 +473,7 @@ struct CommitGraphView: View {
                 run("Reverting…", success: "Reverted \(commit.shortID)") { try await $0.revert(sha) }
             },
             onReset: { commit, mode in
-                let sha = commit.id
-                run("Resetting…", success: "Reset to \(commit.shortID)") { try await $0.reset(to: sha, mode: mode) }
+                Task { await store.reset(to: commit.id, mode: mode) }
             },
             onHardReset: { commit in
                 hardResetTarget = commit

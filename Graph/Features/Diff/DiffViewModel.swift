@@ -66,8 +66,30 @@ final class DiffViewModel {
 
     var mode = DiffPreferences.defaultMode { didSet { if oldValue != mode { recomputeFind(jumpToFirst: false) } } }
     var svgDisplayMode: SVGDisplayMode = .visual
-    var ignoreWhitespace = DiffPreferences.defaultIgnoreWhitespace { didSet { if oldValue != ignoreWhitespace { reload() } } }
+    var ignoreWhitespace = DiffPreferences.defaultIgnoreWhitespace {
+        didSet {
+            if oldValue != ignoreWhitespace {
+                reload()
+                if showBlame { loadBlame(force: true) }
+            }
+        }
+    }
     var wrapLines = DiffPreferences.defaultWrapLines
+    var showBlame = false {
+        didSet {
+            if oldValue != showBlame {
+                if showBlame { loadBlame() }
+                else { cancelBlame() }
+            }
+        }
+    }
+    private(set) var blameDocument: BlameDocument?
+    /// Pre-formatted relative date strings keyed by commit SHA so 120 Hz row drawing allocates zero formatters.
+    private(set) var blameDates: [String: String] = [:]
+    private(set) var blameTargetSide: DiffPaneSide = .b
+    private(set) var isLoadingBlame = false
+    private(set) var blameError: String?
+    private(set) var blameVersion = 0
     var currentChange = 0
     /// Bumped to ask the content view to scroll to `currentChange`.
     var scrollRequest = 0
@@ -109,16 +131,19 @@ final class DiffViewModel {
     @ObservationIgnored var lineHandler: ((HunkAction, RawHunk, IndexSet, String) -> Void)?
 
     private var loadTask: Task<Void, Never>?
+    private var blameTask: Task<Void, Never>?
     private var reloadDebounce: Task<Void, Never>?
     private var generation = 0
+    private var blameGeneration = 0
 
     /// - Parameter hunkEditing: offers Stage / Unstage / Discard per hunk. Such a diff never starts out ignoring
     ///   whitespace, because the buttons can't be offered then.
-    init(repo: GitRepository, source: DiffSource, hunkEditing: Bool = false, preferences: DiffPreferences = .load()) {
+    init(repo: GitRepository, source: DiffSource, hunkEditing: Bool = false, showBlame: Bool = false, preferences: DiffPreferences = .load()) {
         mode = preferences.mode
         wrapLines = preferences.wrapLines
         ignoreWhitespace = preferences.ignoreWhitespace && !hunkEditing
         self.hunkEditing = hunkEditing
+        self.showBlame = showBlame
         self.repo = repo
         self.source = source
         let p = source.path
@@ -367,7 +392,123 @@ final class DiffViewModel {
             publish(r, entries: entries, keepPosition: keepPosition, firstPublish: !published)
             isLoading = false
             loadTask = nil
+            if showBlame {
+                loadBlame(force: !keepPosition || sideB.revision == .workingTree || sideB.revision == .index)
+            }
         }
+    }
+
+    // MARK: Blame
+
+    private func cancelBlame() {
+        blameTask?.cancel()
+        blameTask = nil
+        isLoadingBlame = false
+    }
+
+    /// Loads blame annotations for pane B (or pane A when B is deleted/absent).
+    func loadBlame(force: Bool = false) {
+        guard showBlame, !isShowingVisualOrBinary else { return }
+        let targetSide: DiffPaneSide
+        let side: DiffSide
+        if infoB?.exists == false, infoA?.exists == true {
+            targetSide = .a
+            side = sideA
+        } else {
+            targetSide = .b
+            side = sideB
+        }
+
+        guard side.revision != .empty else {
+            blameDocument = nil
+            blameDates = [:]
+            blameError = "No committed revision to blame."
+            blameVersion &+= 1
+            return
+        }
+
+        let revisionArg: String?
+        let cacheableRevKey: String?
+        switch side.revision {
+        case .commit(let sha):
+            revisionArg = sha
+            cacheableRevKey = sha
+        case .workingTree:
+            revisionArg = nil
+            cacheableRevKey = nil
+        case .index:
+            revisionArg = "HEAD"
+            cacheableRevKey = nil
+        case .empty:
+            return
+        }
+
+        if !force,
+           let existing = blameDocument,
+           blameTargetSide == targetSide,
+           existing.path == side.path,
+           existing.revision == revisionArg {
+            return
+        }
+
+        blameTask?.cancel()
+        blameGeneration &+= 1
+        let gen = blameGeneration
+        let repo = repo
+        let path = side.path
+        let ignoreWS = ignoreWhitespace
+        blameTargetSide = targetSide
+        isLoadingBlame = true
+        blameError = nil
+
+        blameTask = Task {
+            let cacheKey = cacheableRevKey.map {
+                BlameCache.Key(repoPath: repo.url.path, path: path, revisionKey: $0, ignoreWhitespace: ignoreWS)
+            }
+            if !force, let cacheKey, let cached = await BlameCache.shared.document(for: cacheKey) {
+                guard gen == blameGeneration, !Task.isCancelled else { return }
+                publishBlame(cached)
+                return
+            }
+            do {
+                let doc = try await repo.blame(path: path, revision: revisionArg, ignoreWhitespace: ignoreWS)
+                if let cacheKey {
+                    await BlameCache.shared.store(doc, for: cacheKey)
+                }
+                guard gen == blameGeneration, !Task.isCancelled else { return }
+                publishBlame(doc)
+            } catch {
+                guard gen == blameGeneration, !Task.isCancelled else { return }
+                blameDocument = nil
+                blameDates = [:]
+                blameError = "Blame unavailable for this file."
+                blameVersion &+= 1
+                isLoadingBlame = false
+                blameTask = nil
+            }
+        }
+    }
+
+    private func publishBlame(_ doc: BlameDocument) {
+        let now = Date()
+        var dates: [String: String] = [:]
+        dates.reserveCapacity(doc.commits.count)
+        for (sha, commit) in doc.commits {
+            dates[sha] = commit.isUncommitted ? "working" : commit.authorDate.compactRelativeDate(relativeTo: now)
+        }
+        blameDocument = doc
+        blameDates = dates
+        blameError = nil
+        blameVersion &+= 1
+        isLoadingBlame = false
+        blameTask = nil
+    }
+
+    /// Switches the diff to compare a prior blamed commit with its parent, keeping blame enabled.
+    func blamePriorCommit(sha: String, path: String) {
+        showBlame = true
+        let resolvedPath = path.isEmpty ? sideB.path : path
+        compareWithPrevious(sha: sha, path: resolvedPath)
     }
 
     private func publish(_ r: DiffLoadResult, entries: [Int: HunkEntry], keepPosition: Bool, firstPublish: Bool) {

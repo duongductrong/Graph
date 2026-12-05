@@ -17,9 +17,18 @@ struct DiffTableSnapshot {
     var activeMatch: DiffSearchMatch? = nil
     var rowScrollTarget: DiffViewModel.RowScrollTarget? = nil
     var selectedLines: Set<HunkLineTarget> = []
+    var showBlame: Bool = false
+    var blameDocument: BlameDocument? = nil
+    var blameDates: [String: String] = [:]
+    var blameTargetSide: DiffPaneSide = .b
+    var blameVersion: Int = 0
 
     var layout: DiffLayout { mode == .sideBySide ? document.sideBySide : document.unified }
-    var style: DiffRowStyle { DiffRowStyle(mode: mode, wrap: wrap, metrics: DiffMetrics(document: document)) }
+    var style: DiffRowStyle {
+        DiffRowStyle(mode: mode, wrap: wrap, metrics: DiffMetrics(document: document),
+                     blameWidth: showBlame ? DiffMetrics.blameGutterWidth : 0,
+                     blameSide: blameTargetSide)
+    }
 }
 
 /// Virtualized diff rows. An `NSTableView` recycles a viewport-sized pool of cells that draw with CoreText, so
@@ -102,6 +111,9 @@ struct DiffTableView: NSViewRepresentable {
         private var gutterDragSelectValue = true
         private var contextMenuLineText: String?
         private var contextMenuLineTarget: (hunkIndex: Int, indices: IndexSet)?
+        /// Commit SHA currently hovered in the blame gutter (kept in AppKit for 120 Hz zero-SwiftUI hover).
+        private var hoveredBlameSHA: String?
+        private var blamePopover: NSPopover?
 
         init(snapshot: DiffTableSnapshot, model: DiffViewModel) {
             self.snapshot = snapshot
@@ -141,6 +153,8 @@ struct DiffTableView: NSViewRepresentable {
 
         func detach() {
             reheightTask?.cancel()
+            blamePopover?.performClose(nil)
+            blamePopover = nil
             if let observer { NotificationCenter.default.removeObserver(observer) }
             observer = nil
             if let boundsObserver { NotificationCenter.default.removeObserver(boundsObserver) }
@@ -155,8 +169,13 @@ struct DiffTableView: NSViewRepresentable {
             guard table != nil else { return }
 
             let newDocument = modelChanged || old.version != new.version
-            if newDocument || old.mode != new.mode || old.wrap != new.wrap { style = new.style }
+            let blameLayoutChanged = old.showBlame != new.showBlame || old.blameTargetSide != new.blameTargetSide
+            if newDocument || old.mode != new.mode || old.wrap != new.wrap || blameLayoutChanged { style = new.style }
             if newDocument || old.mode != new.mode { textSelection = nil }
+            if newDocument || old.showBlame != new.showBlame {
+                hoveredBlameSHA = nil
+                blamePopover?.performClose(nil)
+            }
 
             if old.mode != new.mode {
                 rebuildItems()
@@ -172,11 +191,13 @@ struct DiffTableView: NSViewRepresentable {
                 else { reload() }
             } else if old.expanded != new.expanded {
                 updateFolds(from: old.expanded)
-            } else if old.wrap != new.wrap {
+            } else if old.wrap != new.wrap || (blameLayoutChanged && new.wrap) {
                 let anchor = topAnchor()
                 reload()
                 restore(anchor)
-            } else if old.horizontalOffset != new.horizontalOffset
+            } else if blameLayoutChanged
+                        || old.blameVersion != new.blameVersion
+                        || old.horizontalOffset != new.horizontalOffset
                         || old.currentChange != new.currentChange
                         || old.findResult != new.findResult
                         || old.activeMatch != new.activeMatch
@@ -302,6 +323,7 @@ struct DiffTableView: NSViewRepresentable {
                 snapshot.selectedLines.contains(target)
             } else { false }
             let hunkSelectedCount = hunk?.hunk.map { model.selectedLineIndices(forHunk: $0.index).count } ?? 0
+            let blameInfo = blameCellInfo(forRowIndex: i, atPosition: position)
             cell.configure(DiffCodeCellView.Content(row: row, block: block, style: style,
                                                     isCurrent: row.block != nil && row.block == snapshot.currentChange,
                                                     horizontalOffset: snapshot.wrap ? 0 : snapshot.horizontalOffset,
@@ -311,8 +333,45 @@ struct DiffTableView: NSViewRepresentable {
                                                     selectionRight: selRight,
                                                     isSelectionFocused: focused,
                                                     isLineSelectedLeft: lineSelectedLeft,
-                                                    isLineSelectedRight: lineSelectedRight),
+                                                    isLineSelectedRight: lineSelectedRight,
+                                                    blameInfo: blameInfo),
                            hunk: hunk, selectedLinesInHunk: hunkSelectedCount, model: model)
+        }
+
+        private func blameLineNumber(for row: DiffRow) -> Int? {
+            if snapshot.blameTargetSide == .b {
+                return row.right?.number
+            } else {
+                return row.left?.number
+            }
+        }
+
+        private func blameCellInfo(forRowIndex rowIndex: Int, atPosition position: Int) -> BlameCellInfo? {
+            guard snapshot.showBlame, let doc = snapshot.blameDocument else { return nil }
+            let row = snapshot.layout.rows[rowIndex]
+            guard let lineNo = blameLineNumber(for: row),
+                  let blameLine = doc.line(at: lineNo),
+                  let commit = doc.commits[blameLine.commitSHA] else { return nil }
+
+            var isGroupStart = true
+            if position > 0, case .row(let prevRowIndex) = items[position - 1] {
+                let prevRow = snapshot.layout.rows[prevRowIndex]
+                if let prevNo = blameLineNumber(for: prevRow),
+                   let prevBlame = doc.line(at: prevNo),
+                   prevBlame.commitSHA == blameLine.commitSHA {
+                    isGroupStart = false
+                }
+            }
+
+            return BlameCellInfo(
+                sha: commit.sha,
+                author: commit.compactAuthor,
+                dateText: snapshot.blameDates[commit.sha] ?? "",
+                ageRatio: doc.ageRatio(for: commit.sha),
+                isGroupStart: isGroupStart,
+                isUncommitted: commit.isUncommitted,
+                isHighlighted: hoveredBlameSHA == commit.sha
+            )
         }
 
         // MARK: Sizing
@@ -440,7 +499,8 @@ struct DiffTableView: NSViewRepresentable {
                     return nil
                 }
                 let paneWidth = (side == .left ? geom.sideBySideLeftPane.width : geom.sideBySideRightPane.width)
-                let codeWidth = max(1, paneWidth - style.metrics.gutterWidth - style.metrics.markerWidth)
+                let blameW = geom.sideBySideBlameWidth(for: paneSide)
+                let codeWidth = max(1, paneWidth - blameW - style.metrics.gutterWidth - style.metrics.markerWidth)
                 let col = computeColumn(cell: cell, localPoint: localPoint, codeMinX: codeMinX, top: 0,
                                         codeWidth: codeWidth, wrapCols: wrapCols, hOffset: hOffset)
                 return HitText(scope: .sideBySide(side), position: DiffTextPosition(rowIndex: rowIndex, column: col), cellText: cell.text)
@@ -497,7 +557,7 @@ struct DiffTableView: NSViewRepresentable {
                 }
                 return nil
             } else {
-                guard localX <= geom.unifiedGutterEndX else { return nil }
+                guard localX >= style.blameWidth, localX <= geom.unifiedGutterEndX else { return nil }
                 if row.kind == .deleted, let left = row.left {
                     return model.lineLookup.byOldLine[left.number]
                 }
@@ -506,6 +566,92 @@ struct DiffTableView: NSViewRepresentable {
                 }
                 return nil
             }
+        }
+
+        private struct BlameHit {
+            let line: BlameLine
+            let commit: BlameCommit
+            let anchorRect: NSRect
+        }
+
+        private func hitTestBlame(at tablePoint: NSPoint) -> BlameHit? {
+            guard snapshot.showBlame, style.blameWidth > 0, let doc = snapshot.blameDocument,
+                  let table, items.count > 0 else { return nil }
+            let tableRow = table.row(at: tablePoint)
+            guard tableRow >= 0, tableRow < items.count, case .row(let rowIndex) = items[tableRow] else { return nil }
+            let rowRect = table.rect(ofRow: tableRow)
+            let localX = tablePoint.x - rowRect.minX
+            let geom = DiffRowGeometry(style: style, width: rowRect.width)
+
+            let blameRange: ClosedRange<CGFloat>?
+            if style.mode == .sideBySide {
+                blameRange = geom.sideBySideBlameRange(for: snapshot.blameTargetSide)
+            } else {
+                blameRange = geom.unifiedBlameRange
+            }
+            guard let range = blameRange, range.contains(localX) else { return nil }
+
+            let row = snapshot.layout.rows[rowIndex]
+            guard let lineNo = blameLineNumber(for: row),
+                  let blameLine = doc.line(at: lineNo),
+                  let commit = doc.commits[blameLine.commitSHA] else { return nil }
+
+            let anchor = NSRect(x: rowRect.minX + range.lowerBound,
+                                y: rowRect.minY,
+                                width: range.upperBound - range.lowerBound,
+                                height: rowRect.height)
+            return BlameHit(line: blameLine, commit: commit, anchorRect: anchor)
+        }
+
+        func updateBlameHover(atWindowPoint windowPoint: NSPoint?) {
+            guard snapshot.showBlame, let table else {
+                if hoveredBlameSHA != nil {
+                    hoveredBlameSHA = nil
+                    refreshVisibleRows()
+                }
+                return
+            }
+            let nextSHA: String?
+            if let windowPoint {
+                let point = table.convert(windowPoint, from: nil)
+                nextSHA = table.visibleRect.contains(point) ? hitTestBlame(at: point)?.commit.sha : nil
+            } else {
+                nextSHA = nil
+            }
+            if nextSHA != hoveredBlameSHA {
+                hoveredBlameSHA = nextSHA
+                refreshVisibleRows()
+            }
+        }
+
+        private func showBlamePopover(for hit: BlameHit) {
+            guard let table else { return }
+            blamePopover?.performClose(nil)
+            let pop = NSPopover()
+            pop.behavior = .transient
+            pop.animates = true
+            let repo = model.repo
+            let content = BlameCommitPopover(
+                commit: hit.commit,
+                line: hit.line,
+                repo: repo,
+                onRevealInGraph: { sha in
+                    WorkspaceStore.shared.revealCommit(sha, inRepoPath: repo.url.path)
+                },
+                onCompareWithPrevious: { [weak model] sha, filename in
+                    guard let model else { return }
+                    model.compareWithPrevious(sha: sha, path: filename.isEmpty ? model.sideB.path : filename)
+                },
+                onBlamePriorCommit: { [weak model] priorSHA, priorPath in
+                    model?.blamePriorCommit(sha: priorSHA, path: priorPath)
+                },
+                onDismiss: { [weak pop] in
+                    pop?.performClose(nil)
+                }
+            )
+            pop.contentViewController = NSHostingController(rootView: content)
+            blamePopover = pop
+            pop.show(relativeTo: hit.anchorRect, of: table, preferredEdge: .maxX)
         }
 
         /// Fast O(1) hit-test for the selectable code area (used on 120 Hz mouse movement for cursor updates).
@@ -565,6 +711,9 @@ struct DiffTableView: NSViewRepresentable {
                 }
             }
 
+            if hitTestBlame(at: point) != nil {
+                return .pointingHand
+            }
             if hitTestGutterLine(at: point, clampY: false) != nil {
                 return .pointingHand
             }
@@ -586,6 +735,10 @@ struct DiffTableView: NSViewRepresentable {
                    }) {
                     return false
                 }
+            }
+            if let blameHit = hitTestBlame(at: point) {
+                showBlamePopover(for: blameHit)
+                return true
             }
             if let target = hitTestGutterLine(at: point) {
                 table.window?.makeFirstResponder(table)
@@ -638,7 +791,11 @@ struct DiffTableView: NSViewRepresentable {
             if isDraggingGutter, let table {
                 let point = table.convert(event.locationInWindow, from: nil)
                 table.autoscroll(with: event)
-                if let target = hitTestGutterLine(at: point) {
+                if let blameHit = hitTestBlame(at: point) {
+                showBlamePopover(for: blameHit)
+                return true
+            }
+            if let target = hitTestGutterLine(at: point) {
                     model.setLine(target, selected: gutterDragSelectValue)
                 }
                 return true
@@ -896,16 +1053,19 @@ final class DiffNSTableView: NSTableView {
 
     override func mouseMoved(with event: NSEvent) {
         super.mouseMoved(with: event)
+        coordinator?.updateBlameHover(atWindowPoint: event.locationInWindow)
         applyCursor(atWindowPoint: event.locationInWindow)
     }
 
     override func mouseEntered(with event: NSEvent) {
         super.mouseEntered(with: event)
+        coordinator?.updateBlameHover(atWindowPoint: event.locationInWindow)
         applyCursor(atWindowPoint: event.locationInWindow)
     }
 
     override func mouseExited(with event: NSEvent) {
         super.mouseExited(with: event)
+        coordinator?.updateBlameHover(atWindowPoint: nil)
         if coordinator?.isDragging != true {
             NSCursor.arrow.set()
         }
@@ -1025,6 +1185,7 @@ final class DiffCodeCellView: NSView {
         var isSelectionFocused: Bool = true
         var isLineSelectedLeft: Bool = false
         var isLineSelectedRight: Bool = false
+        var blameInfo: BlameCellInfo? = nil
     }
 
     private(set) var content: Content?
@@ -1113,7 +1274,8 @@ final class DiffCodeCellView: NSView {
                         selectionRight: content.selectionRight,
                         isSelectionFocused: content.isSelectionFocused,
                         isLineSelectedLeft: content.isLineSelectedLeft,
-                        isLineSelectedRight: content.isLineSelectedRight)
+                        isLineSelectedRight: content.isLineSelectedRight,
+                        blameInfo: content.blameInfo)
             .draw(in: bounds, cache: cache, ctx: ctx)
         ctx.restoreGState()
     }

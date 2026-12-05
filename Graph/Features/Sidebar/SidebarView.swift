@@ -373,15 +373,13 @@ struct SidebarView: View {
                             titleVisibility: .visible) {
             Button("Delete", role: .destructive) {
                 if let b = branchToDelete {
-                    let name = b.name
-                    run("Deleting branch…", success: "Deleted \(name)") { try await $0.deleteBranch(name, force: false) }
+                    Task { await store.deleteBranch(b, force: false) }
                 }
                 branchToDelete = nil
             }
             Button("Force Delete", role: .destructive) {
                 if let b = branchToDelete {
-                    let name = b.name
-                    run("Deleting branch…", success: "Deleted \(name)") { try await $0.deleteBranch(name, force: true) }
+                    Task { await store.deleteBranch(b, force: true) }
                 }
                 branchToDelete = nil
             }
@@ -394,13 +392,13 @@ struct SidebarView: View {
                             titleVisibility: .visible) {
             Button("Drop Stash", role: .destructive) {
                 if let s = stashAction?.stash {
-                    run("Dropping stash…", success: "Stash dropped") { try await $0.stashDrop(s.ref) }
+                    Task { await store.dropStash(s) }
                 }
                 stashAction = nil
             }
             Button("Cancel", role: .cancel) { stashAction = nil }
         } message: {
-            Text("This cannot be undone.")
+            Text("You can restore dropped stashes during this session from the toast or Reflog.")
         }
         .confirmationDialog("Delete “\(remoteBranchToDelete?.name ?? "")” from the remote?",
                             isPresented: Binding(get: { remoteBranchToDelete != nil }, set: { if !$0 { remoteBranchToDelete = nil } }),
@@ -541,6 +539,7 @@ struct SidebarView: View {
         if !store.status.conflicted.isEmpty {
             selectable.append(("workspace:conflicts", .conflicts))
         }
+        selectable.append(("workspace:reflog", .reflog))
         for row in rows {
             if let item = row.selectionItem {
                 selectable.append((row.id, item))
@@ -576,6 +575,7 @@ struct PlaceholderSidebarView: View {
                 SidebarWorkspaceHeader()
                 row("History", systemImage: "clock.arrow.circlepath")
                 row("Changes", systemImage: "square.and.pencil")
+                row("Reflog", systemImage: "clock.arrow.2.circlepath")
 
                 ForEach(rows) { row in
                     switch row {
@@ -673,6 +673,22 @@ private struct WorkspaceSectionView: View {
                     onFocus()
                     store.sidebarSelection = .conflicts
                 }
+            }
+
+            WorkspaceRow(
+                title: "Reflog",
+                systemImage: "clock.arrow.2.circlepath",
+                iconTint: nil,
+                badge: store.undoStack.items.count,
+                isSelected: store.sidebarSelection == .reflog,
+                isWindowActive: isWindowActive,
+                shortcutHint: hint(.reflog)
+            )
+            .equatable()
+            .id("workspace:reflog")
+            .onTapGesture {
+                onFocus()
+                store.sidebarSelection = .reflog
             }
         }
     }
@@ -973,7 +989,7 @@ private struct SidebarRowHost: View {
         }
         Button("Merge into Current") { actions.run("Merging…", "Merged \(name)") { try await $0.merge(name) } }
             .disabled(ref.isCurrent)
-        Button("Rebase Current onto This") { actions.run("Rebasing…", "Rebased onto \(name)") { try await $0.rebase(onto: name) } }
+        Button("Rebase Current onto This") { Task { await store.rebase(onto: name) } }
             .disabled(ref.isCurrent)
         if !ref.isCurrent, let current = store.status.branch ?? store.headSHA.map({ String($0.prefix(8)) }) {
             Button("Compare with \(current)") {
@@ -1017,7 +1033,7 @@ private struct SidebarRowHost: View {
         Button("Checkout as Local Tracking Branch") { Task { await store.checkoutRemoteBranch(ref) } }
         Button("Review in New Worktree…") { store.reviewInNewWorktree(ref) }
         Button("Merge into Current") { actions.run("Merging…", "Merged \(name)") { try await $0.merge(name) } }
-        Button("Rebase Current onto This") { actions.run("Rebasing…", "Rebased onto \(name)") { try await $0.rebase(onto: name) } }
+        Button("Rebase Current onto This") { Task { await store.rebase(onto: name) } }
         if let current = store.status.branch ?? store.headSHA.map({ String($0.prefix(8)) }) {
             Button("Compare with \(current)") {
                 store.openCompare(baseRef: name, baseLabel: name, targetRef: store.status.branch ?? "HEAD", targetLabel: current, mode: .threeDot)
