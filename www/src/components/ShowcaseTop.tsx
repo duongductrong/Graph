@@ -218,7 +218,8 @@ export function WorkflowCard() {
 
   return (
     <section
-      className="bento-card bento-card-dark dark-surface grid grid-cols-1 lg:grid-cols-[minmax(0,0.82fr)_minmax(0,1.18fr)] min-h-[var(--row-h)]"
+      id="features"
+      className="bento-card bento-card-dark dark-surface scroll-mt-20 grid grid-cols-1 lg:grid-cols-[minmax(0,0.82fr)_minmax(0,1.18fr)] min-h-[var(--row-h)]"
       aria-label="Core Git workflow and local AI"
     >
       {/* Left: Accordion */}

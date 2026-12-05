@@ -71,7 +71,7 @@ function ArchitecturePage() {
   return (
     <>
       <TopNav meta={meta} alwaysVisible />
-      <main className="bento-page pt-[60px]">
+      <main className="bento-page pt-[76px]">
         {/* Header Bento */}
         <section className="bento-card bento-inset space-y-6">
           <div className="flex items-center gap-3 font-mono text-[12px] text-[var(--ink-faint)]">

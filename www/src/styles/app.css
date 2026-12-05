@@ -118,40 +118,85 @@ html[data-theme='dark'] .app-icon-dark {
 }
 
 /* ============================================================
-   Floating Sticky Header (slides down after hero)
+   Floating Centered Pill Header (slides down after hero)
    ============================================================ */
 .graph-nav {
   position: fixed;
-  top: 0;
+  top: 14px;
   left: 0;
   right: 0;
   z-index: 60;
-  height: 54px;
   display: flex;
+  justify-content: center;
+  padding: 0 14px;
+  pointer-events: none;
+}
+
+.graph-nav-pill {
+  height: 50px;
+  max-width: 100%;
+  display: inline-flex;
   align-items: center;
-  justify-content: space-between;
-  padding: 0 22px;
-  background: color-mix(in srgb, var(--paper) 86%, transparent);
-  backdrop-filter: blur(20px) saturate(1.4);
-  -webkit-backdrop-filter: blur(20px) saturate(1.4);
-  box-shadow: 0 0.5px 0 color-mix(in srgb, var(--ink) 12%, transparent);
-  transform: translateY(-100%);
+  gap: 8px;
+  padding: 0 7px 0 16px;
+  border-radius: 9999px;
+  background: color-mix(in srgb, var(--paper) 82%, transparent);
+  backdrop-filter: blur(22px) saturate(1.6);
+  -webkit-backdrop-filter: blur(22px) saturate(1.6);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.72),
+    0 0 0 1px color-mix(in srgb, var(--ink) 10%, transparent),
+    0 14px 36px -12px rgba(10, 14, 28, 0.2),
+    0 4px 12px -4px rgba(10, 14, 28, 0.08);
+  transform: translateY(-20px) scale(0.97);
   opacity: 0;
   pointer-events: none;
-  transition: transform 0.34s cubic-bezier(0.32, 0.72, 0, 1),
+  transition:
+    transform 0.36s cubic-bezier(0.22, 1, 0.36, 1),
     opacity 0.24s ease;
 }
 
-.graph-nav.is-visible {
-  transform: translateY(0);
+html[data-theme='dark'] .graph-nav-pill {
+  background: color-mix(in srgb, #1a2030 80%, transparent);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.14),
+    0 0 0 1px rgba(238, 242, 249, 0.14),
+    0 18px 42px -12px rgba(0, 0, 0, 0.62),
+    0 4px 12px -4px rgba(0, 0, 0, 0.36);
+}
+
+.graph-nav.is-visible .graph-nav-pill,
+.graph-nav-static .graph-nav-pill {
+  transform: translateY(0) scale(1);
   opacity: 1;
   pointer-events: auto;
 }
 
-.graph-nav-static {
-  transform: translateY(0);
-  opacity: 1;
-  pointer-events: auto;
+.graph-nav-link {
+  align-items: center;
+  gap: 4px;
+  height: 32px;
+  padding: 0 11px;
+  border-radius: 9999px;
+  font-size: 13.5px;
+  letter-spacing: -0.01em;
+  color: var(--ink-body);
+  text-decoration: none;
+  white-space: nowrap;
+  transition:
+    color 0.18s ease,
+    background-color 0.18s ease;
+}
+
+.graph-nav-link:hover {
+  color: var(--ink);
+  background: color-mix(in srgb, var(--ink) 7%, transparent);
+}
+
+.graph-nav-link.is-active {
+  color: var(--ink);
+  font-weight: 500;
+  background: color-mix(in srgb, var(--ink) 8%, transparent);
 }
 
 /* ============================================================
@@ -322,17 +367,19 @@ html[data-theme='dark'] .app-icon-dark {
 }
 
 .btn-pill-nav {
-  height: 32px;
-  padding: 0 15px;
+  height: 36px;
+  padding: 0 15px 0 13px;
   font-size: 13.5px;
   font-weight: 500;
+  letter-spacing: -0.015em;
   background: var(--ink);
   color: var(--paper);
   border-radius: 999px;
   text-decoration: none;
+  white-space: nowrap;
   display: inline-flex;
   align-items: center;
-  gap: 5px;
+  gap: 6px;
   transition: opacity 0.18s ease, transform 0.18s ease;
 }
 

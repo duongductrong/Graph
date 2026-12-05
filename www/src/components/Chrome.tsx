@@ -149,93 +149,120 @@ export function TopNav({
             : ''
       }`}
     >
-      <Link
-        to="/"
-        className="inline-flex items-center gap-2 text-[var(--ink)] no-underline hover:opacity-85 transition-opacity"
-      >
-        <GraphMark className="w-[18px] h-[18px] brand-mark" />
-        <span className="text-[16px] font-medium tracking-[-0.025em]">
-          Graph
-        </span>
-      </Link>
+      <div className="graph-nav-pill">
+        <Link
+          to="/"
+          className="inline-flex items-center gap-2 pr-1 text-[var(--ink)] no-underline hover:opacity-85 transition-opacity shrink-0"
+        >
+          <GraphMark className="w-[18px] h-[18px] brand-mark" />
+          <span className="text-[15px] font-medium tracking-[-0.025em]">
+            Graph
+          </span>
+        </Link>
 
-      <nav className="flex items-center gap-4 sm:gap-6">
-        <Link
-          to="/changelog"
-          className="text-[13.5px] text-[var(--ink-body)] hover:text-[var(--ink)] transition-colors no-underline"
-        >
-          Changelog
-        </Link>
-        <Link
-          to="/architecture"
-          className="hidden sm:inline-flex items-center gap-1 text-[13.5px] text-[var(--ink-body)] hover:text-[var(--ink)] transition-colors no-underline"
-        >
-          <span>Architecture</span>
-        </Link>
-        <a
-          href={meta.repoUrl}
-          target="_blank"
-          rel="noreferrer"
-          className="hidden sm:inline-flex items-center gap-1 text-[13.5px] text-[var(--ink-body)] hover:text-[var(--ink)] transition-colors no-underline"
-        >
-          <span>GitHub</span>
-          <ArrowUpRightIcon className="w-3 h-3 opacity-60" />
-        </a>
-        <button
-          type="button"
-          onClick={toggle}
-          aria-label={`Theme: ${preference} (${theme}). Click to cycle theme`}
-          title={`Theme: ${preference === 'system' ? `System (${theme})` : preference === 'dark' ? 'Dark' : 'Light'}`}
-          className="w-8 h-8 rounded-full grid place-items-center text-[var(--ink-body)] hover:text-[var(--ink)] hover:bg-[color-mix(in_srgb,var(--ink)_7%,transparent)] transition-colors cursor-pointer"
-        >
-          {preference === 'system' ? (
-            <svg viewBox="0 0 16 16" fill="none" className="w-4 h-4" aria-hidden="true">
-              <rect
-                x="2"
-                y="2.75"
-                width="12"
-                height="8.5"
-                rx="1.75"
-                stroke="currentColor"
-                strokeWidth="1.35"
-              />
-              <path
-                d="M5.75 13.25h4.5M8 11.25v2"
-                stroke="currentColor"
-                strokeWidth="1.35"
-                strokeLinecap="round"
-              />
-            </svg>
-          ) : preference === 'light' ? (
-            <svg viewBox="0 0 16 16" fill="none" className="w-4 h-4" aria-hidden="true">
-              <circle cx="8" cy="8" r="3" stroke="currentColor" strokeWidth="1.35" />
-              <path
-                d="M8 1.8v1.4m0 9.6v1.4M1.8 8h1.4m9.6 0h1.4M3.6 3.6l1 1m6.8 6.8 1 1m0-8.8-1 1m-6.8 6.8-1 1"
-                stroke="currentColor"
-                strokeWidth="1.35"
-                strokeLinecap="round"
-              />
-            </svg>
-          ) : (
-            <svg viewBox="0 0 16 16" fill="none" className="w-4 h-4" aria-hidden="true">
-              <path
-                d="M13.2 10.2A5.6 5.6 0 0 1 5.8 2.8a5.6 5.6 0 1 0 7.4 7.4Z"
-                stroke="currentColor"
-                strokeWidth="1.35"
-                strokeLinejoin="round"
-              />
-            </svg>
-          )}
-        </button>
-        <a
-          href={meta.downloadUrl}
-          target="_blank"
-          rel="noreferrer"
-          className="btn-pill-nav"
-        >
-          Download
-        </a>
-      </nav>
+        <span
+          className="hidden sm:block w-px h-4 shrink-0"
+          style={{ background: 'var(--rule)' }}
+          aria-hidden="true"
+        />
+
+        <nav className="flex items-center gap-0.5 sm:gap-1" aria-label="Primary">
+          <Link
+            to="/"
+            hash="features"
+            className="hidden sm:inline-flex graph-nav-link"
+          >
+            Features
+          </Link>
+          <Link
+            to="/architecture"
+            className="hidden sm:inline-flex graph-nav-link"
+            activeProps={{ className: 'hidden sm:inline-flex graph-nav-link is-active' }}
+          >
+            Architecture
+          </Link>
+          <Link
+            to="/changelog"
+            className="inline-flex graph-nav-link"
+            activeProps={{ className: 'inline-flex graph-nav-link is-active' }}
+          >
+            Changelog
+          </Link>
+          <a
+            href={meta.repoUrl}
+            target="_blank"
+            rel="noreferrer"
+            className="hidden md:inline-flex graph-nav-link"
+          >
+            <span>GitHub</span>
+            <ArrowUpRightIcon className="w-3 h-3 opacity-60" />
+          </a>
+        </nav>
+
+        <span
+          className="hidden sm:block w-px h-4 shrink-0"
+          style={{ background: 'var(--rule)' }}
+          aria-hidden="true"
+        />
+
+        <div className="flex items-center gap-1.5 shrink-0">
+          <button
+            type="button"
+            onClick={toggle}
+            aria-label={`Theme: ${preference} (${theme}). Click to cycle theme`}
+            title={`Theme: ${preference === 'system' ? `System (${theme})` : preference === 'dark' ? 'Dark' : 'Light'}`}
+            className="w-8 h-8 rounded-full grid place-items-center text-[var(--ink-body)] hover:text-[var(--ink)] hover:bg-[color-mix(in_srgb,var(--ink)_7%,transparent)] transition-colors cursor-pointer"
+          >
+            {preference === 'system' ? (
+              <svg viewBox="0 0 16 16" fill="none" className="w-4 h-4" aria-hidden="true">
+                <rect
+                  x="2"
+                  y="2.75"
+                  width="12"
+                  height="8.5"
+                  rx="1.75"
+                  stroke="currentColor"
+                  strokeWidth="1.35"
+                />
+                <path
+                  d="M5.75 13.25h4.5M8 11.25v2"
+                  stroke="currentColor"
+                  strokeWidth="1.35"
+                  strokeLinecap="round"
+                />
+              </svg>
+            ) : preference === 'light' ? (
+              <svg viewBox="0 0 16 16" fill="none" className="w-4 h-4" aria-hidden="true">
+                <circle cx="8" cy="8" r="3" stroke="currentColor" strokeWidth="1.35" />
+                <path
+                  d="M8 1.8v1.4m0 9.6v1.4M1.8 8h1.4m9.6 0h1.4M3.6 3.6l1 1m6.8 6.8 1 1m0-8.8-1 1m-6.8 6.8-1 1"
+                  stroke="currentColor"
+                  strokeWidth="1.35"
+                  strokeLinecap="round"
+                />
+              </svg>
+            ) : (
+              <svg viewBox="0 0 16 16" fill="none" className="w-4 h-4" aria-hidden="true">
+                <path
+                  d="M13.2 10.2A5.6 5.6 0 0 1 5.8 2.8a5.6 5.6 0 1 0 7.4 7.4Z"
+                  stroke="currentColor"
+                  strokeWidth="1.35"
+                  strokeLinejoin="round"
+                />
+              </svg>
+            )}
+          </button>
+          <a
+            href={meta.downloadUrl}
+            target="_blank"
+            rel="noreferrer"
+            className="btn-pill-nav"
+          >
+            <ArrowDownIcon className="w-3.5 h-3.5" />
+            <span>Download</span>
+          </a>
+        </div>
+      </div>
     </header>
   )
 }
