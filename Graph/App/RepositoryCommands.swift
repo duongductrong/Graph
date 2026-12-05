@@ -319,6 +319,33 @@ struct ViewCommands: Commands {
             Button("Toggle Blame Annotations") { diffActions?.toggleBlame() }
                 .keyboardShortcut("b", modifiers: [.command, .option])
                 .disabled(diffActions == nil)
+
+            Divider()
+            Button("Make Code Bigger") { AppearanceStore.shared.zoomCodeIn() }
+                .keyboardShortcut("+", modifiers: .command)
+                .disabled(AppearanceStore.shared.snapshot.codeFontSize >= AppearanceSnapshot.codeFontSizeRange.upperBound)
+
+            Button("Make Code Smaller") { AppearanceStore.shared.zoomCodeOut() }
+                .keyboardShortcut("-", modifiers: .command)
+                .disabled(AppearanceStore.shared.snapshot.codeFontSize <= AppearanceSnapshot.codeFontSizeRange.lowerBound)
+
+            Button("Reset Code Size") { AppearanceStore.shared.resetCodeSize() }
+                .keyboardShortcut("0", modifiers: .command)
+                .disabled(abs(AppearanceStore.shared.snapshot.codeFontSize - AppearanceSnapshot.defaultCodeFontSize) < 0.01)
+
+            Menu("Interface Size") {
+                Button("Increase Interface Size") { AppearanceStore.shared.zoomInterfaceIn() }
+                    .keyboardShortcut("+", modifiers: [.command, .option])
+                    .disabled(AppearanceStore.shared.snapshot.uiScale >= AppearanceSnapshot.uiScaleRange.upperBound)
+
+                Button("Decrease Interface Size") { AppearanceStore.shared.zoomInterfaceOut() }
+                    .keyboardShortcut("-", modifiers: [.command, .option])
+                    .disabled(AppearanceStore.shared.snapshot.uiScale <= AppearanceSnapshot.uiScaleRange.lowerBound)
+
+                Button("Reset Interface Size") { AppearanceStore.shared.resetInterfaceScale() }
+                    .keyboardShortcut("0", modifiers: [.command, .option])
+                    .disabled(abs(AppearanceStore.shared.snapshot.uiScale - AppearanceSnapshot.defaultUIScale) < 0.001)
+            }
         }
     }
 }

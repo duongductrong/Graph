@@ -27,14 +27,14 @@ struct DiffRowStyle: Equatable {
         } else {
             width - blameWidth - (mode == .blocks ? metrics.bracketWidth : 0) - 2 * metrics.gutterWidth - metrics.markerWidth
         }
-        return max(8, Int((code - DiffMetrics.wrapTrailing) / DiffMetrics.charWidth))
+        return max(8, Int((code - DiffMetrics.wrapTrailing) / metrics.charWidth))
     }
 
     func rowHeight(_ row: DiffRow, wrapColumns: Int) -> CGFloat {
         guard wrap else { return metrics.rowHeight }
         func height(_ cell: DiffCell?) -> CGFloat {
             guard let cell else { return 0 }
-            return CGFloat(DiffWrap.lineCount(cell.text, width: wrapColumns)) * DiffMetrics.wrapLineHeight + 2
+            return CGFloat(DiffWrap.lineCount(cell.text, width: wrapColumns)) * metrics.wrapLineHeight + 2
         }
         let content = mode == .sideBySide ? max(height(row.left), height(row.right)) : height(row.right ?? row.left)
         return max(metrics.rowHeight, content)
@@ -53,6 +53,8 @@ struct DiffTextLayout {
     private let emphasis: [Range<Int>]
     /// Columns skipped at the start (long lines only keep a window around what is visible).
     private let firstColumn: Int
+    private let font: NSFont
+    private let charWidth: CGFloat
 
     var lineCount: Int { lines.count }
 
@@ -61,23 +63,26 @@ struct DiffTextLayout {
     private static let windowStep = 256
 
     /// First column of the window needed at `offset`, or `nil` when the whole line is laid out.
-    static func window(for text: String, offset: CGFloat) -> Int? {
+    static func window(for text: String, offset: CGFloat, charWidth: CGFloat = DiffMetrics.charWidth) -> Int? {
         guard text.utf8.count > windowingThreshold, text.utf8.count == text.utf16.count else { return nil }
-        return max(0, Int(offset / DiffMetrics.charWidth) / windowStep - 1) * windowStep
+        return max(0, Int(offset / charWidth) / windowStep - 1) * windowStep
     }
 
     /// - Parameters:
     ///   - wrapColumns: wrap at this many columns; `nil` for a single line.
     ///   - window: `window(for:offset:)` of this cell.
     ///   - visibleWidth: width of the code column, for sizing the window.
-    init(cell: DiffCell, wrapColumns: Int?, window: Int?, visibleWidth: CGFloat) {
+    ///   - metrics: font, character width, ligature and tracking metrics for this diff.
+    init(cell: DiffCell, wrapColumns: Int?, window: Int?, visibleWidth: CGFloat, metrics: DiffMetrics) {
+        self.font = metrics.nsCodeFont
+        self.charWidth = metrics.charWidth
         let total = cell.text.utf16.count
         let ranges: [Range<Int>]
         if let wrapColumns {
             ranges = DiffWrap.lines(cell.text, width: wrapColumns)
             firstColumn = 0
         } else if let window {
-            let length = Int(visibleWidth / DiffMetrics.charWidth) + 3 * Self.windowStep
+            let length = Int(visibleWidth / metrics.charWidth) + 3 * Self.windowStep
             ranges = [min(window, total)..<min(window + length, total)]
             firstColumn = ranges[0].lowerBound
         } else {
@@ -98,10 +103,18 @@ struct DiffTextLayout {
             colors[token] = concrete
             return concrete
         }
+        var baseAttrs: [NSAttributedString.Key: Any] = [
+            .font: metrics.nsCodeFont,
+            .foregroundColor: NSColor.labelColor,
+            .ligature: metrics.ligatureValue,
+        ]
+        if abs(metrics.letterSpacing) > 0.001 {
+            baseAttrs[.kern] = metrics.letterSpacing
+        }
         lines = ranges.map { range in
             let text = NSMutableAttributedString(
                 string: range.count == total ? cell.text : string.substring(with: NSRange(location: range.lowerBound, length: range.count)),
-                attributes: [.font: DiffMetrics.nsCodeFont, .foregroundColor: NSColor.labelColor])
+                attributes: baseAttrs)
             while spanIndex < spans.count, spans[spanIndex].end <= range.lowerBound { spanIndex += 1 }
             var i = spanIndex
             while i < spans.count, spans[i].start < range.upperBound {
@@ -136,8 +149,8 @@ struct DiffTextLayout {
         isSelectionFocused: Bool = true,
         in ctx: CGContext
     ) {
-        let font = DiffMetrics.nsCodeFont
-        let x = origin.x + CGFloat(firstColumn) * DiffMetrics.charWidth
+        let font = self.font
+        let x = origin.x + CGFloat(firstColumn) * charWidth
         let hasSearch = !searchRanges.isEmpty
         let matchColor = hasSearch ? NSColor.systemYellow.withAlphaComponent(0.32) : nil
         let activeMatchColor = hasSearch ? NSColor.systemOrange.withAlphaComponent(0.55) : nil
@@ -168,7 +181,7 @@ struct DiffTextLayout {
             if let selectionRange, let selColor {
                 if selectionRange.isEmpty && line.range.isEmpty {
                     ctx.setFillColor(selColor.cgColor)
-                    ctx.fill(CGRect(x: x, y: baseline - font.ascender, width: DiffMetrics.charWidth * 0.6, height: font.ascender - font.descender))
+                    ctx.fill(CGRect(x: x, y: baseline - font.ascender, width: charWidth * 0.6, height: font.ascender - font.descender))
                 } else {
                     fillRange(selectionRange, in: line, baseline: baseline, color: selColor)
                 }
@@ -182,7 +195,7 @@ struct DiffTextLayout {
         guard !lines.isEmpty else { return 0 }
         let lineIdx = max(0, min(lines.count - 1, Int(floor((point.y - origin.y) / max(1, lineHeight)))))
         let line = lines[lineIdx]
-        let x = origin.x + CGFloat(firstColumn) * DiffMetrics.charWidth
+        let x = origin.x + CGFloat(firstColumn) * charWidth
         let relX = point.x - x
         if relX <= 0 { return line.range.lowerBound }
         let localOffset = CTLineGetStringIndexForPosition(line.text, CGPoint(x: relX, y: 0))
@@ -272,11 +285,11 @@ struct DiffRowRenderer {
         func removeAll() { entries.removeAll(keepingCapacity: true) }
 
         fileprivate func layout(_ side: DiffPaneSide, cell: DiffCell, wrapColumns: Int?, window: Int?,
-                                width: CGFloat) -> DiffTextLayout {
+                                width: CGFloat, metrics: DiffMetrics) -> DiffTextLayout {
             // Width only shapes the layout when a long line is windowed.
             let key = Key(wrapColumns: wrapColumns, window: window, width: window == nil ? 0 : width)
             if let entry = entries[side], entry.0 == key { return entry.1 }
-            let layout = DiffTextLayout(cell: cell, wrapColumns: wrapColumns, window: window, visibleWidth: width)
+            let layout = DiffTextLayout(cell: cell, wrapColumns: wrapColumns, window: window, visibleWidth: width, metrics: metrics)
             entries[side] = (key, layout)
             return layout
         }
@@ -437,7 +450,7 @@ struct DiffRowRenderer {
         if let cell = row.right ?? row.left {
             let code = CGRect(x: codeX, y: 0, width: max(0, bounds.width - codeX), height: bounds.height)
             if let columns {
-                height = CGFloat(DiffWrap.lineCount(cell.text, width: columns)) * DiffMetrics.wrapLineHeight + 2
+                height = CGFloat(DiffWrap.lineCount(cell.text, width: columns)) * metrics.wrapLineHeight + 2
                 top = max(0, floor((bounds.height - height) / 2))
             }
             drawCode(row.right != nil ? .b : .a, cell: cell, in: code, top: top, columns: columns,
@@ -505,8 +518,8 @@ struct DiffRowRenderer {
     @discardableResult
     private func drawCode(_ side: DiffPaneSide, cell: DiffCell, in rect: CGRect, top: CGFloat, columns: Int?,
                           emphasis: NSColor, _ cache: TextCache, _ ctx: CGContext) -> CGFloat {
-        let window = columns != nil ? nil : DiffTextLayout.window(for: cell.text, offset: horizontalOffset)
-        let layout = cache.layout(side, cell: cell, wrapColumns: columns, window: window, width: rect.width)
+        let window = columns != nil ? nil : DiffTextLayout.window(for: cell.text, offset: horizontalOffset, charWidth: metrics.charWidth)
+        let layout = cache.layout(side, cell: cell, wrapColumns: columns, window: window, width: rect.width, metrics: metrics)
         ctx.saveGState()
         defer { ctx.restoreGState() }
         ctx.clip(to: rect)
@@ -519,10 +532,10 @@ struct DiffRowRenderer {
             }
         let selRange = side == .a ? selectionLeft : selectionRight
         if columns != nil {
-            layout.draw(at: CGPoint(x: rect.minX, y: top + 1), lineHeight: DiffMetrics.wrapLineHeight,
+            layout.draw(at: CGPoint(x: rect.minX, y: top + 1), lineHeight: metrics.wrapLineHeight,
                         emphasisColor: emphasis, searchRanges: sideMatches,
                         selectionRange: selRange, isSelectionFocused: isSelectionFocused, in: ctx)
-            return CGFloat(layout.lineCount) * DiffMetrics.wrapLineHeight + 2
+            return CGFloat(layout.lineCount) * metrics.wrapLineHeight + 2
         }
         layout.draw(at: CGPoint(x: rect.minX - horizontalOffset, y: 0), lineHeight: metrics.rowHeight,
                     emphasisColor: emphasis, searchRanges: sideMatches,
@@ -531,16 +544,16 @@ struct DiffRowRenderer {
     }
 
     private func drawNumber(_ number: Int, trailing: CGFloat, top: CGFloat, height: CGFloat, color: NSColor, _ ctx: CGContext) {
-        let line = CanvasText.line(String(number), font: DiffMetrics.nsGutterFont, color: color)
+        let line = CanvasText.line(String(number), font: metrics.nsGutterFont, color: color)
         CanvasText.draw(line, x: trailing - CanvasText.width(line),
-                        baseline: CanvasText.baseline(DiffMetrics.nsGutterFont, top: top, height: height), in: ctx)
+                        baseline: CanvasText.baseline(metrics.nsGutterFont, top: top, height: height), in: ctx)
     }
 
     private func drawMarker(_ marker: String, x: CGFloat, top: CGFloat, height: CGFloat, color: NSColor, _ ctx: CGContext) {
         guard !marker.isEmpty else { return }
-        let line = CanvasText.line(marker, font: DiffMetrics.nsMarkerFont, color: color)
+        let line = CanvasText.line(marker, font: metrics.nsMarkerFont, color: color)
         CanvasText.draw(line, x: x + (metrics.markerWidth - CanvasText.width(line)) / 2,
-                        baseline: CanvasText.baseline(DiffMetrics.nsMarkerFont, top: top, height: height), in: ctx)
+                        baseline: CanvasText.baseline(metrics.nsMarkerFont, top: top, height: height), in: ctx)
     }
 
     private func drawBlame(_ info: BlameCellInfo?, in rect: CGRect, ctx: CGContext) {
@@ -573,7 +586,7 @@ struct DiffRowRenderer {
             fill(CGRect(x: rect.minX + 2.5, y: 0, width: max(0, rect.width - 3.5), height: 1),
                  NSColor.separatorColor.withAlphaComponent(0.22), ctx)
 
-            let dateFont = DiffMetrics.nsGutterFont
+            let dateFont = metrics.nsGutterFont
             let dateColor: NSColor = info.isHighlighted ? .secondaryLabelColor : .tertiaryLabelColor
             let dateLine = CanvasText.line(info.dateText, font: dateFont, color: dateColor)
             let dateWidth = CanvasText.width(dateLine)
@@ -584,7 +597,7 @@ struct DiffRowRenderer {
 
             let authorX = rect.minX + 8
             let maxAuthorWidth = max(12, dateX - authorX - 6)
-            let authorFont = info.isHighlighted ? DiffMetrics.nsBlameHighlightFont : DiffMetrics.nsBlameFont
+            let authorFont = info.isHighlighted ? metrics.nsBlameHighlightFont : metrics.nsBlameFont
             let authorColor: NSColor = info.isUncommitted
                 ? Palette.additionNS
                 : (info.isHighlighted ? .labelColor : .secondaryLabelColor)

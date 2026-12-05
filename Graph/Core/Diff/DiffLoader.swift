@@ -139,10 +139,11 @@ enum DiffLoader {
                 ? BinaryDiffPayload(kind: .svg, fileExtension: ext.isEmpty ? "svg" : ext, a: blobA, b: blobB)
                 : nil
 
+            let tabWidth = AppearanceSettings.tabWidth()
             let oldText: String? = blobA.exists ? blobA.data.map { String(decoding: $0, as: UTF8.self) } : nil
             let newText: String? = blobB.exists ? blobB.data.map { String(decoding: $0, as: UTF8.self) } : nil
-            let old = DiffDocument.splitLines(oldText ?? "")
-            let new = DiffDocument.splitLines(newText ?? "")
+            let old = DiffDocument.splitLines(oldText ?? "", tabWidth: tabWidth)
+            let new = DiffDocument.splitLines(newText ?? "", tabWidth: tabWidth)
             try Task.checkCancellation()
 
             var oldLines = old, newLines = new
@@ -152,7 +153,9 @@ enum DiffLoader {
                let text = try? await repo.diff(source, context: 100_000_000, ignoreWhitespace: ignoreWhitespace),
                let file = DiffParser.parse(text).first, !file.isBinary, !file.hunks.isEmpty {
                 let script = DiffParser.editScript(from: file)
-                oldLines = script.old.map(expandTabs); newLines = script.new.map(expandTabs); ops = script.ops
+                oldLines = script.old.map { expandTabs($0, tabWidth: tabWidth) }
+                newLines = script.new.map { expandTabs($0, tabWidth: tabWidth) }
+                ops = script.ops
             } else {
                 ops = LineDiff.diffLines(old, new, ignoreWhitespace: ignoreWhitespace)
             }
@@ -224,8 +227,9 @@ enum DiffLoader {
         return entries
     }
 
-    private static func expandTabs(_ s: String) -> String {
-        s.contains("\t") ? s.replacingOccurrences(of: "\t", with: "    ") : s
+    private static func expandTabs(_ s: String, tabWidth: Int) -> String {
+        guard s.contains("\t") else { return s }
+        return s.replacingOccurrences(of: "\t", with: String(repeating: " ", count: max(1, tabWidth)))
     }
 
     /// Expresses a pair of sides as a git `DiffSource` when possible (for the large-file fallback).

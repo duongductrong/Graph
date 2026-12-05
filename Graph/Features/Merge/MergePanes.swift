@@ -1,10 +1,5 @@
 import SwiftUI
 
-private let codeFont = CodeFont.line
-private let numberFont = CodeFont.gutter
-
-private func display(_ s: String) -> String { s.replacingOccurrences(of: "\t", with: "    ") }
-
 private enum PaneSide { case ours, result, theirs }
 
 private let columnDividerColor = Color.primary.opacity(0.08)
@@ -98,10 +93,12 @@ struct MergeRowView: View {
     let conn: CGFloat
     let isCurrent: Bool
     let resolved: Bool
+    @Environment(\.appearance) private var appearance
 
     private var inHunk: Bool { row.hunk != nil }
     private var dim: Double { inHunk && !isCurrent ? 0.72 : 1 }
     private var accentColor: Color { resolved ? Palette.addition : Palette.conflict }
+    private var rowHeight: CGFloat { max(MergeMetrics.rowHeight, appearance.codeLineMetrics().rowHeight + 1) }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -115,7 +112,7 @@ struct MergeRowView: View {
                 connector(leading: false)
                 cell(row.b, side: .theirs)
             }
-            .frame(height: MergeMetrics.rowHeight)
+            .frame(height: rowHeight)
             .overlay(alignment: .bottom) {
                 if row.lastOfHunk {
                     Rectangle()
@@ -140,10 +137,11 @@ struct MergeRowView: View {
                     .fill(bar.opacity(dim))
                     .frame(width: 2.5)
                 Text(c?.number.flatMap { $0 > 0 ? String($0) : nil } ?? "")
-                    .font(numberFont).foregroundStyle(.tertiary)
+                    .font(appearance.swiftUIGutterFont()).foregroundStyle(.tertiary)
                     .frame(width: MergeMetrics.numberWidth - 10, alignment: .trailing)
-                Text(display(c?.text ?? ""))
-                    .font(codeFont)
+                Text(appearance.expandTabs(c?.text ?? ""))
+                    .font(appearance.swiftUICodeFont())
+                    .tracking(appearance.codeLetterSpacing)
                     .italic(c?.kind == .placeholder)
                     .foregroundStyle(c?.kind == .placeholder ? AnyShapeStyle(.secondary)
                                      : c?.kind == .marker ? AnyShapeStyle(Palette.conflict) : AnyShapeStyle(.primary))
@@ -151,7 +149,7 @@ struct MergeRowView: View {
                     .padding(.leading, 10)
                 Spacer(minLength: 0)
             }
-            .frame(width: colW, height: MergeMetrics.rowHeight, alignment: .leading)
+            .frame(width: colW, height: rowHeight, alignment: .leading)
             .background(bg.opacity(dim))
             .clipped()
         }
@@ -193,7 +191,7 @@ struct MergeRowView: View {
                 Rectangle().fill(Palette.conflict.opacity(0.45)).frame(height: 1)
             }
             .padding(.horizontal, Spacing.l)
-            .frame(width: colW, height: MergeMetrics.rowHeight)
+            .frame(width: colW, height: rowHeight)
             .background(Palette.conflictBG.opacity(dim))
         case .markerTheirs:
             markerBanner(
@@ -228,7 +226,7 @@ struct MergeRowView: View {
                 .foregroundStyle(.tertiary)
                 .padding(.trailing, Spacing.m)
         }
-        .frame(width: colW, height: MergeMetrics.rowHeight, alignment: .leading)
+        .frame(width: colW, height: rowHeight, alignment: .leading)
         .background(bg.opacity(dim))
         .clipped()
     }
@@ -300,7 +298,7 @@ struct MergeRowView: View {
                 }
             }
         }
-        .frame(width: conn, height: MergeMetrics.rowHeight)
+        .frame(width: conn, height: rowHeight)
         .overlay(alignment: .leading) { Rectangle().fill(columnDividerColor).frame(width: 1) }
         .overlay(alignment: .trailing) { Rectangle().fill(columnDividerColor).frame(width: 1) }
     }
@@ -599,13 +597,14 @@ struct MergeEditPanes: View {
     let session: MergeFileSession
     let colW: CGFloat
     let conn: CGFloat
+    @Environment(\.appearance) private var appearance
 
     var body: some View {
         HStack(spacing: 0) {
             FlatPane(lines: session.parsed.lines(side: .ours)).frame(width: colW)
             Divider().frame(width: conn)
             TextEditor(text: $model.editText)
-                .font(codeFont)
+                .font(appearance.swiftUICodeFont())
                 .scrollContentBackground(.hidden)
                 .padding(.horizontal, 6)
                 .background(Palette.accent.opacity(0.05))
@@ -618,17 +617,24 @@ struct MergeEditPanes: View {
 
 private struct FlatPane: View {
     let lines: [String]
+    @Environment(\.appearance) private var appearance
+
     var body: some View {
+        let rowHeight = max(MergeMetrics.rowHeight, appearance.codeLineMetrics().rowHeight + 1)
         ScrollView(.vertical) {
             LazyVStack(spacing: 0) {
                 ForEach(Array(lines.enumerated()), id: \.offset) { i, l in
                     HStack(spacing: 0) {
-                        Text(String(i + 1)).font(numberFont).foregroundStyle(.tertiary)
+                        Text(String(i + 1)).font(appearance.swiftUIGutterFont()).foregroundStyle(.tertiary)
                             .frame(width: MergeMetrics.numberWidth - 8, alignment: .trailing)
-                        Text(display(l)).font(codeFont).lineLimit(1).padding(.leading, 12)
+                        Text(appearance.expandTabs(l))
+                            .font(appearance.swiftUICodeFont())
+                            .tracking(appearance.codeLetterSpacing)
+                            .lineLimit(1)
+                            .padding(.leading, 12)
                         Spacer(minLength: 0)
                     }
-                    .frame(height: MergeMetrics.rowHeight)
+                    .frame(height: rowHeight)
                 }
             }
         }
@@ -641,6 +647,7 @@ struct HunkComparePopover: View {
     let model: MergeResolverModel
     let hunk: ConflictHunk
     @State private var side: MergeSide = .theirs
+    @Environment(\.appearance) private var appearance
 
     private var other: [String] { side == .ours ? hunk.ours : hunk.theirs }
 
@@ -695,17 +702,18 @@ struct HunkComparePopover: View {
                 VStack(alignment: .leading, spacing: 0) {
                     if let lines {
                         if lines.isEmpty {
-                            Text("(empty)").font(codeFont).foregroundStyle(.secondary).italic()
+                            Text("(empty)").font(appearance.swiftUICodeFont()).foregroundStyle(.secondary).italic()
                         }
                         ForEach(Array(lines.enumerated()), id: \.offset) { _, l in
-                            Text(display(l).isEmpty ? " " : display(l))
-                                .appFont(.detail, design: .monospaced)
+                            let expanded = appearance.expandTabs(l)
+                            Text(expanded.isEmpty ? " " : expanded)
+                                .font(appearance.swiftUICodeFont(size: max(10, CGFloat(appearance.codeFontSize) - 1)))
                                 .lineLimit(1)
                                 .frame(maxWidth: .infinity, alignment: .leading)
                                 .background(set.contains(l) ? Color.clear : tint)
                         }
                     } else {
-                        Text("(unavailable)").font(codeFont).foregroundStyle(.secondary).italic()
+                        Text("(unavailable)").font(appearance.swiftUICodeFont()).foregroundStyle(.secondary).italic()
                     }
                 }
                 .padding(6)

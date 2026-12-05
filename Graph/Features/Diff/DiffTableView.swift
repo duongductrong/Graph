@@ -22,10 +22,11 @@ struct DiffTableSnapshot {
     var blameDates: [String: String] = [:]
     var blameTargetSide: DiffPaneSide = .b
     var blameVersion: Int = 0
+    var appearance: AppearanceSnapshot = .default
 
     var layout: DiffLayout { mode == .sideBySide ? document.sideBySide : document.unified }
     var style: DiffRowStyle {
-        DiffRowStyle(mode: mode, wrap: wrap, metrics: DiffMetrics(document: document),
+        DiffRowStyle(mode: mode, wrap: wrap, metrics: DiffMetrics(document: document, appearance: appearance),
                      blameWidth: showBlame ? DiffMetrics.blameGutterWidth : 0,
                      blameSide: blameTargetSide)
     }
@@ -170,7 +171,10 @@ struct DiffTableView: NSViewRepresentable {
 
             let newDocument = modelChanged || old.version != new.version
             let blameLayoutChanged = old.showBlame != new.showBlame || old.blameTargetSide != new.blameTargetSide
-            if newDocument || old.mode != new.mode || old.wrap != new.wrap || blameLayoutChanged { style = new.style }
+            let appearanceChanged = old.appearance != new.appearance
+            if newDocument || old.mode != new.mode || old.wrap != new.wrap || blameLayoutChanged || appearanceChanged {
+                style = new.style
+            }
             if newDocument || old.mode != new.mode { textSelection = nil }
             if newDocument || old.showBlame != new.showBlame {
                 hoveredBlameSHA = nil
@@ -187,11 +191,11 @@ struct DiffTableView: NSViewRepresentable {
                 // the rows are the same and repainting the visible ones is enough.
                 let previous = items
                 rebuildItems()
-                if previous == items, !new.wrap, !modelChanged { refreshVisibleRows() }
+                if previous == items, !new.wrap, !modelChanged, !appearanceChanged { refreshVisibleRows() }
                 else { reload() }
             } else if old.expanded != new.expanded {
                 updateFolds(from: old.expanded)
-            } else if old.wrap != new.wrap || (blameLayoutChanged && new.wrap) {
+            } else if old.wrap != new.wrap || (blameLayoutChanged && new.wrap) || appearanceChanged {
                 let anchor = topAnchor()
                 reload()
                 restore(anchor)
@@ -449,7 +453,7 @@ struct DiffTableView: NSViewRepresentable {
                 let codeWidth: CGFloat = style.mode == .sideBySide
                     ? max(1, geom.sideBySideLeftPane.width - style.metrics.gutterWidth - style.metrics.markerWidth)
                     : max(1, table.bounds.width - geom.unifiedGutterEndX)
-                let targetX = CGFloat(column) * DiffMetrics.charWidth
+                let targetX = CGFloat(column) * style.metrics.charWidth
                 let visibleLo = model.horizontalOffset
                 let visibleHi = model.horizontalOffset + codeWidth - 40
                 if targetX < visibleLo || targetX > visibleHi {
@@ -511,7 +515,7 @@ struct DiffTableView: NSViewRepresentable {
                 let codeWidth = max(1, rowRect.width - codeMinX)
                 var top: CGFloat = 0
                 if let wrapCols {
-                    let h = CGFloat(DiffWrap.lineCount(cell.text, width: wrapCols)) * DiffMetrics.wrapLineHeight + 2
+                    let h = CGFloat(DiffWrap.lineCount(cell.text, width: wrapCols)) * style.metrics.wrapLineHeight + 2
                     top = max(0, floor((rowRect.height - h) / 2))
                 }
                 let col = computeColumn(cell: cell, localPoint: localPoint, codeMinX: codeMinX, top: top,
@@ -529,10 +533,10 @@ struct DiffTableView: NSViewRepresentable {
             wrapCols: Int?,
             hOffset: CGFloat
         ) -> Int {
-            let window = wrapCols != nil ? nil : DiffTextLayout.window(for: cell.text, offset: hOffset)
-            let layout = DiffTextLayout(cell: cell, wrapColumns: wrapCols, window: window, visibleWidth: codeWidth)
+            let window = wrapCols != nil ? nil : DiffTextLayout.window(for: cell.text, offset: hOffset, charWidth: style.metrics.charWidth)
+            let layout = DiffTextLayout(cell: cell, wrapColumns: wrapCols, window: window, visibleWidth: codeWidth, metrics: style.metrics)
             if wrapCols != nil {
-                return layout.column(at: localPoint, origin: CGPoint(x: codeMinX, y: top + 1), lineHeight: DiffMetrics.wrapLineHeight)
+                return layout.column(at: localPoint, origin: CGPoint(x: codeMinX, y: top + 1), lineHeight: style.metrics.wrapLineHeight)
             }
             return layout.column(at: localPoint, origin: CGPoint(x: codeMinX - hOffset, y: 0), lineHeight: style.metrics.rowHeight)
         }

@@ -6,6 +6,7 @@ struct GraphApp: App {
     @NSApplicationDelegateAdaptor(GraphAppDelegate.self) private var appDelegate
     @State private var appState = AppState.shared
     @State private var workspace = WorkspaceStore.shared
+    @State private var appearance = AppearanceStore.shared
 
     var body: some Scene {
         // The first scene is the one opened at launch (and on a Dock click with no windows open): the tabbed
@@ -14,6 +15,11 @@ struct GraphApp: App {
             WorkspaceWindow()
                 .environment(appState)
                 .environment(workspace)
+                .environment(\.appearance, appearance.snapshot)
+                .overlay(alignment: .bottom) {
+                    ZoomHUDOverlay(message: appearance.zoomHUDMessage)
+                }
+                .animation(.easeOut(duration: 0.16), value: appearance.zoomHUDMessage)
                 #if DEBUG
                 .opensSettingsOnLaunch()
                 #endif
@@ -33,6 +39,11 @@ struct GraphApp: App {
         WindowGroup("Diff", id: "diff", for: DiffWindowRequest.self) { $request in
             if let request {
                 DiffWindow(request: request)
+                    .environment(\.appearance, appearance.snapshot)
+                    .overlay(alignment: .bottom) {
+                        ZoomHUDOverlay(message: appearance.zoomHUDMessage)
+                    }
+                    .animation(.easeOut(duration: 0.16), value: appearance.zoomHUDMessage)
             }
         }
         .defaultSize(width: 1400, height: 860)
@@ -41,17 +52,28 @@ struct GraphApp: App {
         WindowGroup("Compare", id: "compare", for: CompareRequest.self) { $request in
             if let request {
                 CompareWindow(request: request)
+                    .environment(\.appearance, appearance.snapshot)
+                    .overlay(alignment: .bottom) {
+                        ZoomHUDOverlay(message: appearance.zoomHUDMessage)
+                    }
+                    .animation(.easeOut(duration: 0.16), value: appearance.zoomHUDMessage)
             }
         }
         .defaultSize(width: 1440, height: 880)
         .windowToolbarStyle(.unified(showsTitle: true))
 
         #if DEBUG
-        Window("Design System", id: DesignSystemWindow.id) { DesignSystemView() }
+        Window("Design System", id: DesignSystemWindow.id) {
+            DesignSystemView()
+                .environment(\.appearance, appearance.snapshot)
+        }
             .defaultSize(width: 900, height: 700)
         #endif
 
-        Settings { SettingsView() }
+        Settings {
+            SettingsView()
+                .environment(\.appearance, appearance.snapshot)
+        }
     }
 }
 

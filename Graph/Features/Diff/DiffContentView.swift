@@ -41,27 +41,68 @@ struct DiffContentView: View {
 // MARK: - Metrics
 
 struct DiffMetrics: Equatable {
-    static let fontSize: CGFloat = CodeFont.size
-    static let nsCodeFont = NSFont.monospacedSystemFont(ofSize: fontSize, weight: .regular)
-    static let nsGutterFont = NSFont.monospacedSystemFont(ofSize: AppFont.caption.size, weight: .regular)
-    static let nsBlameFont = NSFont.systemFont(ofSize: AppFont.caption.size, weight: .regular)
-    static let nsBlameHighlightFont = NSFont.systemFont(ofSize: AppFont.caption.size, weight: .medium)
-    static let nsMarkerFont = NSFont.monospacedSystemFont(ofSize: AppFont.caption.size, weight: .bold)
     static let blameGutterWidth: CGFloat = 176
-    static let charWidth: CGFloat = ("M" as NSString).size(withAttributes: [.font: nsCodeFont]).width
-    static let wrapLineHeight: CGFloat = 15
     static let wrapTrailing: CGFloat = 6
     static let foldHeight: CGFloat = 28
+    /// Default single-character advance width (kept for callers/tests without a custom `AppearanceSnapshot`).
+    static let charWidth: CGFloat = {
+        let font = NSFont.monospacedSystemFont(ofSize: CodeFont.size, weight: .regular)
+        return ("M" as NSString).size(withAttributes: [.font: font]).width
+    }()
 
-    let rowHeight: CGFloat = 18
+    let appearance: AppearanceSnapshot
+    let fontSize: CGFloat
+    let nsCodeFont: NSFont
+    let nsGutterFont: NSFont
+    let nsBlameFont: NSFont
+    let nsBlameHighlightFont: NSFont
+    let nsMarkerFont: NSFont
+    let charWidth: CGFloat
+    let wrapLineHeight: CGFloat
+    let rowHeight: CGFloat
+    let ligatureValue: Int
+    let letterSpacing: CGFloat
     let connectorWidth: CGFloat = 44
-    let markerWidth: CGFloat = 14
+    let markerWidth: CGFloat
     let bracketWidth: CGFloat = 16
     let gutterWidth: CGFloat
 
-    init(document: DiffDocument) {
+    init(document: DiffDocument, appearance: AppearanceSnapshot = .default) {
+        self.appearance = appearance
+        self.fontSize = CGFloat(appearance.codeFontSize)
+        let codeFont = appearance.resolveNSCodeFont()
+        let gutterFont = appearance.resolveNSGutterFont()
+        let blameSize = appearance.scaledSize(for: .caption)
+
+        self.nsCodeFont = codeFont
+        self.nsGutterFont = gutterFont
+        self.nsBlameFont = NSFont.systemFont(ofSize: blameSize, weight: .regular)
+        self.nsBlameHighlightFont = NSFont.systemFont(ofSize: blameSize, weight: .medium)
+        self.nsMarkerFont = NSFont.monospacedSystemFont(ofSize: gutterFont.pointSize, weight: .bold)
+
+        let kern = CGFloat(appearance.codeLetterSpacing)
+        self.letterSpacing = kern
+        self.ligatureValue = appearance.codeLigatures ? 1 : 0
+
+        let rawAdvance = ("M" as NSString).size(withAttributes: [.font: codeFont]).width
+        self.charWidth = max(4, rawAdvance + kern)
+
+        let (wrapH, rowH) = appearance.codeLineMetrics(for: codeFont)
+        self.wrapLineHeight = wrapH
+        self.rowHeight = rowH
+
+        self.markerWidth = max(14, ceil(gutterFont.pointSize * 1.25))
+
         let digits = max(3, String(document.maxLineNumber).count)
-        gutterWidth = CGFloat(digits) * 7 + 12
+        let digitWidth = max(7, ceil(("8" as NSString).size(withAttributes: [.font: gutterFont]).width))
+        self.gutterWidth = CGFloat(digits) * digitWidth + 12
+    }
+
+    static func == (lhs: DiffMetrics, rhs: DiffMetrics) -> Bool {
+        lhs.appearance == rhs.appearance
+            && lhs.gutterWidth == rhs.gutterWidth
+            && lhs.rowHeight == rhs.rowHeight
+            && lhs.wrapLineHeight == rhs.wrapLineHeight
     }
 
     static func nsColor(_ kind: DiffChangeKind) -> NSColor {
@@ -79,6 +120,7 @@ struct DiffBody: View {
     @Bindable var model: DiffViewModel
     var embedded: Bool
     @AppStorage(SyntaxSettings.enabledKey) private var syntaxEnabled = true
+    @Environment(\.appearance) private var appearance
 
     var body: some View {
         VStack(spacing: 0) {
@@ -98,6 +140,7 @@ struct DiffBody: View {
         .background(Palette.surface)
         .onAppear { model.start() }
         .onChange(of: syntaxEnabled) { _, _ in model.reload(keepPosition: true) }
+        .onChange(of: appearance.codeTabWidth) { _, _ in model.reload(keepPosition: true) }
     }
 
     @ViewBuilder
@@ -163,10 +206,11 @@ struct DiffBody: View {
 struct DiffRowsView: View {
     let model: DiffViewModel
     let document: DiffDocument
+    @Environment(\.appearance) private var appearance
 
     var body: some View {
         let mode = model.mode
-        let metrics = DiffMetrics(document: document)
+        let metrics = DiffMetrics(document: document, appearance: appearance)
         let blameWidth: CGFloat = model.showBlame ? DiffMetrics.blameGutterWidth : 0
         let snapshot = DiffTableSnapshot(document: document, version: model.resultVersion, mode: mode,
                                          expanded: model.expanded, wrap: model.wrapLines,
@@ -179,7 +223,8 @@ struct DiffRowsView: View {
                                          blameDocument: model.blameDocument,
                                          blameDates: model.blameDates,
                                          blameTargetSide: model.blameTargetSide,
-                                         blameVersion: model.blameVersion)
+                                         blameVersion: model.blameVersion,
+                                         appearance: appearance)
         // Rows are width-agnostic and drawn by AppKit: there is no `GeometryReader` here, so resizing the pane
         // (sidebar open / close, window drag) repaints the visible rows without re-running this body.
         DiffTableView(snapshot: snapshot, model: model)
@@ -213,7 +258,7 @@ struct DiffRowsView: View {
         } else {
             codeWidth = viewportWidth - blameWidth - 2 * metrics.gutterWidth - metrics.markerWidth - metrics.bracketWidth
         }
-        return max(0, CGFloat(document.maxLineLength) * DiffMetrics.charWidth + 40 - codeWidth)
+        return max(0, CGFloat(document.maxLineLength) * metrics.charWidth + 40 - codeWidth)
     }
 }
 
@@ -223,6 +268,7 @@ enum DiffPaneSide { case a, b }
 
 struct DiffBreadcrumbBar: View {
     let model: DiffViewModel
+    @Environment(\.appearance) private var appearance
 
     var body: some View {
         HStack(spacing: 0) {
@@ -230,7 +276,7 @@ struct DiffBreadcrumbBar: View {
             Divider()
             crumb(label: "B", side: model.sideB, info: model.infoB, active: true)
         }
-        .frame(height: 30)
+        .frame(height: max(30, ceil(appearance.scaledSize(for: .control) * 2.2)))
         .background(Palette.surface)
     }
 
@@ -255,26 +301,29 @@ struct DiffBreadcrumbBar: View {
     }
 
     private func pathText(_ side: DiffSide) -> AttributedString {
+        let controlSize = appearance.scaledSize(for: .control)
+        let microSize = appearance.scaledSize(for: .micro)
+        let captionSize = appearance.scaledSize(for: .caption)
         var s = AttributedString()
         let comps = side.path.split(separator: "/").map(String.init)
         for (i, c) in comps.enumerated() {
             var part = AttributedString(c)
             if i == comps.count - 1 {
-                part.font = .system(size: 12, weight: .semibold)
+                part.font = .system(size: controlSize, weight: .semibold)
             } else {
-                part.font = .system(size: 12)
+                part.font = .system(size: controlSize)
                 part.foregroundColor = .secondary
             }
             s += part
             if i < comps.count - 1 {
                 var sep = AttributedString("  ›  ")
-                sep.font = .system(size: 10)
+                sep.font = .system(size: microSize)
                 sep.foregroundColor = Color.secondary.opacity(0.6)
                 s += sep
             }
         }
         var rev = AttributedString("  (\(side.revision.label))")
-        rev.font = .system(size: 11, design: .monospaced)
+        rev.font = .system(size: captionSize, design: .monospaced)
         rev.foregroundColor = .secondary
         s += rev
         return s

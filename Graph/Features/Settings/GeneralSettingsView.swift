@@ -24,7 +24,6 @@ extension AppTheme {
 }
 
 struct GeneralSettingsView: View {
-    @AppStorage(AppTheme.storageKey) private var theme = AppTheme.system
     @AppStorage(WorkspaceSettings.showTabBarKey) private var showTabBar = WorkspaceSettings.showTabBarDefault
     @AppStorage(WorkspaceSettings.reopenTabsKey) private var reopenTabs = WorkspaceSettings.reopenTabsDefault
     @AppStorage(AvatarSettings.enabledKey) private var loadAvatars = true
@@ -43,12 +42,6 @@ struct GeneralSettingsView: View {
 
     var body: some View {
         Form {
-            Section("Appearance") {
-                ChoiceTiles(title: "Theme",
-                            choices: AppTheme.allCases.map { Choice(value: $0, title: $0.title, symbol: $0.symbol) },
-                            selection: $theme)
-            }
-
             Section("Tabs") {
                 Toggle(isOn: $reopenTabs) {
                     SettingLabel("Reopen tabs when Graph starts",
@@ -74,7 +67,6 @@ struct GeneralSettingsView: View {
             }
 
             RestoreDefaultsSection(isDefault: isDefault) {
-                theme = .system
                 reopenTabs = WorkspaceSettings.reopenTabsDefault
                 showTabBar = WorkspaceSettings.showTabBarDefault
                 loadAvatars = true
@@ -90,7 +82,6 @@ struct GeneralSettingsView: View {
             }
         }
         .settingsPane()
-        .onChange(of: theme) { _, value in value.apply() }
         .onChange(of: loadAvatars) { AvatarStore.shared.settingsChanged() }
         .onChange(of: showMenuBar) { quickCommit.reloadMenuBar() }
         .onChange(of: hotKeyEnabled) { quickCommit.reloadHotKey() }
@@ -103,7 +94,7 @@ struct GeneralSettingsView: View {
     }
 
     private var isDefault: Bool {
-        theme == .system && reopenTabs == WorkspaceSettings.reopenTabsDefault
+        reopenTabs == WorkspaceSettings.reopenTabsDefault
             && showTabBar == WorkspaceSettings.showTabBarDefault && loadAvatars
             && showMenuBar == QuickCommitSettings.showMenuBarDefault
             && hotKeyEnabled == QuickCommitSettings.hotKeyEnabledDefault

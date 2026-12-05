@@ -168,7 +168,7 @@ final class QuickCommitController: NSObject, NSWindowDelegate {
         panel.onEscape = { [weak self] in
             self?.dismiss(restoreFocus: true)
         }
-        let rootView = QuickCommitView(controller: self, model: model)
+        let rootView = QuickCommitAppearanceHost(controller: self, model: model)
         let hostingView = NSHostingView(rootView: rootView)
         hostingView.safeAreaRegions = []
         panel.contentView = QuickCommitGlassContainer(hostedView: hostingView)
@@ -208,5 +208,16 @@ final class QuickCommitController: NSObject, NSWindowDelegate {
     private func screenUnderPointer() -> NSScreen? {
         let loc = NSEvent.mouseLocation
         return NSScreen.screens.first { NSMouseInRect(loc, $0.frame, false) }
+    }
+}
+
+private struct QuickCommitAppearanceHost: View {
+    let controller: QuickCommitController
+    let model: QuickCommitModel
+    @State private var appearance = AppearanceStore.shared
+
+    var body: some View {
+        QuickCommitView(controller: controller, model: model)
+            .environment(\.appearance, appearance.snapshot)
     }
 }

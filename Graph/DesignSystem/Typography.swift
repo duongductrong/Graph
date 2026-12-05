@@ -107,9 +107,39 @@ extension Font {
     }
 }
 
+private struct ScaledAppFontModifier: ViewModifier {
+    @Environment(\.appearance) private var appearance
+    let style: AppFont
+    let weight: Font.Weight
+    let design: Font.Design
+
+    func body(content: Content) -> some View {
+        content.font(appearance.swiftUIFont(style, weight, design: design))
+    }
+}
+
+private struct DynamicCodeFontModifier: ViewModifier {
+    @Environment(\.appearance) private var appearance
+    let isGutter: Bool
+
+    func body(content: Content) -> some View {
+        content.font(isGutter ? appearance.swiftUIGutterFont() : appearance.swiftUICodeFont())
+    }
+}
+
 extension View {
     func appFont(_ style: AppFont, _ weight: Font.Weight = .regular, design: Font.Design = .default) -> some View {
-        font(style.font(weight, design: design))
+        modifier(ScaledAppFontModifier(style: style, weight: weight, design: design))
+    }
+
+    /// Applies the user's configured monospace code font (family, size, weight).
+    func codeFont() -> some View {
+        modifier(DynamicCodeFontModifier(isGutter: false))
+    }
+
+    /// Applies the user's configured code gutter (line number) font.
+    func codeGutterFont() -> some View {
+        modifier(DynamicCodeFontModifier(isGutter: true))
     }
 }
 

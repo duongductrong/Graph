@@ -17,6 +17,8 @@ enum DesignSystemWindow {
 }
 
 struct DesignSystemView: View {
+    @Environment(\.appearance) private var appearance
+
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 28) {
@@ -49,14 +51,14 @@ struct DesignSystemView: View {
                         Text(sample(style)).appFont(style, style == .hero ? .bold : .regular)
                     }
                     Spacer(minLength: Spacing.huge)
-                    Text("\(style.name) · \(style.size.formatted()) pt")
+                    Text("\(style.name) · \(appearance.scaledSize(for: style).formatted()) pt")
                         .appFont(.label, design: .monospaced).foregroundStyle(.tertiary)
                 }
             }
             Divider()
             HStack(spacing: Spacing.huge) {
-                Text("CodeFont.line  let sha = \"2282cca\"").font(CodeFont.line)
-                Text("CodeFont.gutter 128").font(CodeFont.gutter).foregroundStyle(.tertiary)
+                Text("CodeFont.line  let sha = \"2282cca\"").font(appearance.swiftUICodeFont())
+                Text("CodeFont.gutter 128").font(appearance.swiftUIGutterFont()).foregroundStyle(.tertiary)
             }
         }
     }

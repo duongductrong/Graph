@@ -159,11 +159,12 @@ struct DiffDocument: Sendable {
     }
 
     /// Splits file content into display lines (tabs expanded, CR stripped, trailing newline ignored).
-    static func splitLines(_ content: String) -> [String] {
+    static func splitLines(_ content: String, tabWidth: Int = AppearanceSnapshot.defaultTabWidth) -> [String] {
         if content.isEmpty { return [] }
+        let spaces = String(repeating: " ", count: max(1, tabWidth))
         var lines = content.components(separatedBy: "\n").map { sub -> String in
             var s = sub.hasSuffix("\r") ? String(sub.dropLast()) : String(sub)
-            if s.contains("\t") { s = s.replacingOccurrences(of: "\t", with: "    ") }
+            if s.contains("\t") { s = s.replacingOccurrences(of: "\t", with: spaces) }
             return s
         }
         if lines.last == "" { lines.removeLast() }
