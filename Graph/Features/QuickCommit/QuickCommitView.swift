@@ -11,6 +11,7 @@ struct QuickCommitView: View {
     @State private var dragStartWidth: CGFloat?
     @State private var hoveredFileID: String?
     @State private var isCloseHovered = false
+    @State private var pendingDiscardFiles: [FileChange] = []
     @State private var pendingHunkDiscard: PendingHunkDiscard?
     @State private var pendingLinesDiscard: PendingLinesDiscard?
 
@@ -72,8 +73,23 @@ struct QuickCommitView: View {
             onFocusSummary: { focusedField = .summary },
             onToggleAmend: { model.toggleAmend() },
             onUndoCommit: { Task { await model.undoLastCommit() } },
+            onDiscardFocused: {
+                if let file = model.focusedFile, !file.staged {
+                    pendingDiscardFiles = [file]
+                }
+            },
             onEscape: { controller.dismiss(restoreFocus: true) }
         ))
+        .alert("Discard changes?", isPresented: Binding(get: { !pendingDiscardFiles.isEmpty }, set: { if !$0 { pendingDiscardFiles = [] } })) {
+            Button(discardConfirmButtonTitle, role: .destructive) {
+                let items = pendingDiscardFiles
+                pendingDiscardFiles = []
+                Task { await model.discard(items) }
+            }
+            Button("Cancel", role: .cancel) { pendingDiscardFiles = [] }
+        } message: {
+            Text(discardConfirmMessage)
+        }
         .alert("Discard hunk?", isPresented: Binding(get: { pendingHunkDiscard != nil }, set: { if !$0 { pendingHunkDiscard = nil } })) {
             Button("Discard Hunk", role: .destructive) {
                 if let p = pendingHunkDiscard {
@@ -652,7 +668,20 @@ struct QuickCommitView: View {
 
             Spacer(minLength: 4)
 
-            if file.additions > 0 || file.deletions > 0 {
+            if !file.staged && hoveredFileID == file.id {
+                Button {
+                    pendingDiscardFiles = [file]
+                } label: {
+                    Image(systemName: file.status == .untracked ? "trash" : "arrow.uturn.backward")
+                        .appFont(.micro, .semibold)
+                        .foregroundStyle(Palette.critical)
+                        .frame(width: 20, height: 20)
+                        .background(Palette.critical.opacity(0.14), in: RoundedRectangle(cornerRadius: Radius.badge, style: .continuous))
+                }
+                .buttonStyle(.plain)
+                .help(file.status == .untracked ? "Delete untracked file (⌘⌫)" : "Discard changes (⌘⌫)")
+                .pointingHandCursor()
+            } else if file.additions > 0 || file.deletions > 0 {
                 HStack(spacing: 3) {
                     if file.additions > 0 {
                         Text("+\(file.additions)").foregroundStyle(Palette.addition)
@@ -677,7 +706,66 @@ struct QuickCommitView: View {
         .onTapGesture {
             model.focusedFileID = file.id
         }
+        .contextMenu {
+            fileContextMenu(for: file)
+        }
         .id(file.id)
+    }
+
+    @ViewBuilder
+    private func fileContextMenu(for file: FileChange) -> some View {
+        let isChecked = model.isSelected(file)
+        if model.stagingMode == .batch {
+            Button(isChecked ? "Exclude from Commit" : "Include in Commit") {
+                model.toggleSelection(file)
+            }
+        } else {
+            Button(file.staged ? "Unstage File" : "Stage File") {
+                model.toggleSelection(file)
+            }
+        }
+
+        if !file.staged {
+            Button(file.status == .untracked ? "Delete File…" : "Discard Changes…", role: .destructive) {
+                pendingDiscardFiles = [file]
+            }
+        }
+
+        Divider()
+
+        if let repoURL = model.activeRepo?.url {
+            let fileURL = repoURL.appendingPathComponent(file.path)
+            Button("Reveal in Finder") {
+                NSWorkspace.shared.activateFileViewerSelecting([fileURL])
+            }
+            if file.status != .deleted {
+                Button("Open File") {
+                    NSWorkspace.shared.open(fileURL)
+                }
+            }
+        }
+        Button("Copy Relative Path") {
+            NSPasteboard.general.clearContents()
+            NSPasteboard.general.setString(file.path, forType: .string)
+        }
+    }
+
+    private var discardConfirmButtonTitle: String {
+        if pendingDiscardFiles.count == 1, pendingDiscardFiles[0].status == .untracked {
+            return "Delete File"
+        }
+        return "Discard"
+    }
+
+    private var discardConfirmMessage: String {
+        guard let first = pendingDiscardFiles.first else { return "" }
+        if pendingDiscardFiles.count == 1 {
+            if first.status == .untracked {
+                return "“\(first.fileName)” is untracked and will be permanently deleted. This cannot be undone."
+            }
+            return "Changes to “\(first.fileName)” will be reverted. This cannot be undone."
+        }
+        return "\(pendingDiscardFiles.count) files will be reverted or deleted. This cannot be undone."
     }
 
     private var resizeDivider: some View {
@@ -932,6 +1020,7 @@ private struct QuickCommitKeyHandler: NSViewRepresentable {
     let onFocusSummary: () -> Void
     let onToggleAmend: () -> Void
     let onUndoCommit: () -> Void
+    let onDiscardFocused: () -> Void
     let onEscape: () -> Void
 
     func makeNSView(context: Context) -> MonitorView {
@@ -942,6 +1031,7 @@ private struct QuickCommitKeyHandler: NSViewRepresentable {
             onFocusSummary: onFocusSummary,
             onToggleAmend: onToggleAmend,
             onUndoCommit: onUndoCommit,
+            onDiscardFocused: onDiscardFocused,
             onEscape: onEscape
         )
     }
@@ -953,6 +1043,7 @@ private struct QuickCommitKeyHandler: NSViewRepresentable {
         nsView.onFocusSummary = onFocusSummary
         nsView.onToggleAmend = onToggleAmend
         nsView.onUndoCommit = onUndoCommit
+        nsView.onDiscardFocused = onDiscardFocused
         nsView.onEscape = onEscape
     }
 
@@ -967,18 +1058,21 @@ private struct QuickCommitKeyHandler: NSViewRepresentable {
         var onFocusSummary: () -> Void
         var onToggleAmend: () -> Void
         var onUndoCommit: () -> Void
+        var onDiscardFocused: () -> Void
         var onEscape: () -> Void
         private var monitor: Any?
 
         init(onUp: @escaping () -> Void, onDown: @escaping () -> Void, onSpace: @escaping () -> Void,
              onFocusSummary: @escaping () -> Void, onToggleAmend: @escaping () -> Void,
-             onUndoCommit: @escaping () -> Void, onEscape: @escaping () -> Void) {
+             onUndoCommit: @escaping () -> Void, onDiscardFocused: @escaping () -> Void,
+             onEscape: @escaping () -> Void) {
             self.onUp = onUp
             self.onDown = onDown
             self.onSpace = onSpace
             self.onFocusSummary = onFocusSummary
             self.onToggleAmend = onToggleAmend
             self.onUndoCommit = onUndoCommit
+            self.onDiscardFocused = onDiscardFocused
             self.onEscape = onEscape
             super.init(frame: .zero)
         }
@@ -1029,9 +1123,17 @@ private struct QuickCommitKeyHandler: NSViewRepresentable {
                 }
             }
 
-            // Do not hijack arrow keys or Space while editing text.
+            // Do not hijack arrow keys, Space, or ⌘⌫ while editing text.
             let isEditingText = window?.firstResponder is NSTextView
-            guard !isEditingText, mods.isEmpty else { return event }
+            guard !isEditingText else { return event }
+
+            // ⌘⌫ discards the currently focused unstaged file.
+            if mods == .command && (event.keyCode == 51 || event.keyCode == 117) {
+                onDiscardFocused()
+                return nil
+            }
+
+            guard mods.isEmpty else { return event }
 
             switch event.keyCode {
             case 126: onUp(); return nil      // ↑

@@ -445,6 +445,33 @@ final class QuickCommitModelTests: XCTestCase {
         XCTAssertEqual(model.selectedBatchPaths, ["App/A.swift", "App/B.swift"])
     }
 
+    func testDiscardRevertsTrackedAndDeletesUntrackedFile() async throws {
+        let temp = try await TempRepo(initialFiles: ["tracked.txt": "original\n"])
+        try temp.write("tracked.txt", "modified\n")
+        try temp.write("scratch.txt", "temporary\n")
+
+        var mutatedURL: URL?
+        let model = QuickCommitModel()
+        model.autoGenerateEnabled = { false }
+        model.onDidMutateRepo = { mutatedURL = $0 }
+
+        model.load(explicitRepoURL: temp.dir, candidateURLs: [temp.dir])
+        try await waitUntil { model.activeRepo != nil && model.status.unstaged.count == 2 }
+
+        let tracked = try XCTUnwrap(model.status.unstaged.first { $0.path == "tracked.txt" })
+        let ok1 = await model.discard([tracked])
+        XCTAssertTrue(ok1)
+        XCTAssertEqual(try temp.read("tracked.txt"), "original\n")
+        XCTAssertEqual(model.status.unstaged.map(\.path), ["scratch.txt"])
+        XCTAssertNotNil(mutatedURL)
+
+        let untracked = try XCTUnwrap(model.status.unstaged.first { $0.path == "scratch.txt" })
+        let ok2 = await model.discard([untracked])
+        XCTAssertTrue(ok2)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: temp.dir.appendingPathComponent("scratch.txt").path))
+        XCTAssertTrue(model.status.isClean)
+    }
+
     private func waitUntil(timeout: TimeInterval = 3.0, condition: @escaping @MainActor () -> Bool) async throws {
         let deadline = Date().addingTimeInterval(timeout)
         while Date() < deadline {

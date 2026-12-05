@@ -785,6 +785,33 @@ final class QuickCommitModel {
         }
     }
 
+    @discardableResult
+    func discard(_ files: [FileChange]) async -> Bool {
+        guard let repo = activeRepo else { return false }
+        let targets = files.filter { !$0.staged }
+        guard !targets.isEmpty else { return false }
+
+        errorMessage = nil
+        lastActionWasCommit = false
+        do {
+            try await repo.discard(targets)
+            for file in targets {
+                selectedBatchPaths.remove(file.path)
+            }
+            onDidMutateRepo?(repo.url)
+            markMessageStaleIfNeeded()
+            statusBanner = targets.count == 1
+                ? "Discarded \(targets[0].fileName)"
+                : "Discarded \(targets.count) files"
+            await reloadStatus(for: repo, preserveSelection: true, allowAutoGenerate: false)
+            await refreshCandidatesOnly()
+            return true
+        } catch {
+            errorMessage = error.localizedDescription
+            return false
+        }
+    }
+
     // MARK: - Commit & Push
 
     @discardableResult
