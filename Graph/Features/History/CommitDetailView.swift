@@ -261,9 +261,11 @@ struct CommitDetailView: View {
     }
 }
 
-/// Simple wrapping layout for badges.
+/// Wrapping layout for badges and action clusters. Centers items vertically within each row;
+/// when `balanced` is true, multi-row wraps distribute items evenly across the minimum line count.
 struct FlowLayout: Layout {
     var spacing: CGFloat = 6
+    var balanced: Bool = false
 
     func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
         arrange(subviews, width: proposal.width ?? .infinity).size
@@ -277,16 +279,106 @@ struct FlowLayout: Layout {
     }
 
     private func arrange(_ subviews: Subviews, width: CGFloat) -> (size: CGSize, origins: [CGPoint]) {
-        var origins: [CGPoint] = []
-        var x: CGFloat = 0, y: CGFloat = 0, rowHeight: CGFloat = 0, maxX: CGFloat = 0
-        for sub in subviews {
-            let s = sub.sizeThatFits(.unspecified)
-            if x > 0, x + s.width > width { x = 0; y += rowHeight + spacing; rowHeight = 0 }
-            origins.append(CGPoint(x: x, y: y))
-            x += s.width + spacing
-            rowHeight = max(rowHeight, s.height)
+        arrange(sizes: subviews.map { $0.sizeThatFits(.unspecified) }, width: width)
+    }
+
+    func arrange(sizes: [CGSize], width: CGFloat) -> (size: CGSize, origins: [CGPoint]) {
+        guard !sizes.isEmpty else { return (.zero, []) }
+
+        let rows = layoutRows(for: sizes, width: width)
+        var origins = Array(repeating: CGPoint.zero, count: sizes.count)
+        var y: CGFloat = 0, maxX: CGFloat = 0
+
+        for (rowIndex, range) in rows.enumerated() {
+            if rowIndex > 0 { y += spacing }
+            let rowHeight = range.reduce(CGFloat.zero) { max($0, sizes[$1].height) }
+            var x: CGFloat = 0
+            for i in range {
+                let s = sizes[i]
+                origins[i] = CGPoint(x: x, y: y + (rowHeight - s.height) / 2)
+                x += s.width + spacing
+            }
             maxX = max(maxX, x - spacing)
+            y += rowHeight
         }
-        return (CGSize(width: maxX, height: y + rowHeight), origins)
+        return (CGSize(width: maxX, height: y), origins)
+    }
+
+    private func layoutRows(for sizes: [CGSize], width: CGFloat) -> [Range<Int>] {
+        let greedy = greedyRows(for: sizes, width: width)
+        guard balanced, greedy.count > 1, sizes.count > 2, sizes.count <= 16 else { return greedy }
+        return balancedRows(for: sizes, lineCount: greedy.count, width: width) ?? greedy
+    }
+
+    private func greedyRows(for sizes: [CGSize], width: CGFloat) -> [Range<Int>] {
+        var rows: [Range<Int>] = []
+        var start = 0
+        var rowWidth: CGFloat = 0
+        for (i, s) in sizes.enumerated() {
+            let nextWidth = rowWidth == 0 ? s.width : rowWidth + spacing + s.width
+            if i > start, nextWidth > width {
+                rows.append(start..<i)
+                start = i
+                rowWidth = s.width
+            } else {
+                rowWidth = nextWidth
+            }
+        }
+        rows.append(start..<sizes.count)
+        return rows
+    }
+
+    /// Finds a `lineCount`-row partition of `sizes` whose row widths fit within `width` and whose item counts
+    /// are non-increasing, minimizing the widest row (and breaking ties by smallest width spread).
+    private func balancedRows(for sizes: [CGSize], lineCount: Int, width: CGFloat) -> [Range<Int>]? {
+        var bestRows: [Range<Int>]?
+        var bestScore: (maxWidth: CGFloat, spread: CGFloat) = (.infinity, .infinity)
+        var current: [Range<Int>] = []
+        current.reserveCapacity(lineCount)
+
+        func rowWidth(_ range: Range<Int>) -> CGFloat {
+            var total: CGFloat = 0
+            for i in range {
+                if i > range.lowerBound { total += spacing }
+                total += sizes[i].width
+            }
+            return total
+        }
+
+        func search(start: Int, remainingLines: Int, maxItems: Int, curMax: CGFloat, curMin: CGFloat) {
+            let remainingItems = sizes.count - start
+            if remainingLines == 1 {
+                guard remainingItems >= 1, remainingItems <= maxItems else { return }
+                let range = start..<sizes.count
+                let w = rowWidth(range)
+                guard remainingItems == 1 || w <= width else { return }
+                let hi = max(curMax, w), lo = min(curMin, w)
+                let score = (hi, hi - lo)
+                if score.0 < bestScore.maxWidth - 0.5 ||
+                    (abs(score.0 - bestScore.maxWidth) <= 0.5 && score.1 < bestScore.spread - 0.5) {
+                    bestScore = score
+                    bestRows = current + [range]
+                }
+                return
+            }
+
+            let minItems = max(1, (remainingItems + remainingLines - 1) / remainingLines)
+            let upper = min(maxItems, remainingItems - (remainingLines - 1))
+            guard minItems <= upper else { return }
+
+            for count in minItems...upper {
+                let end = start + count
+                let range = start..<end
+                let w = rowWidth(range)
+                if count > 1, w > width { break }
+                current.append(range)
+                search(start: end, remainingLines: remainingLines - 1, maxItems: count,
+                       curMax: max(curMax, w), curMin: min(curMin, w))
+                current.removeLast()
+            }
+        }
+
+        search(start: 0, remainingLines: lineCount, maxItems: sizes.count, curMax: 0, curMin: .infinity)
+        return bestRows
     }
 }

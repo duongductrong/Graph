@@ -533,51 +533,54 @@ private struct ReflogDetailPane: View {
                 .appFont(.caption, .semibold)
                 .foregroundStyle(.secondary)
 
-            FlowLayout(spacing: Spacing.s) {
-                Button("Create Branch Here…", action: onCreateBranch)
-                    .glassButtonStyle(prominent: true)
+            GlassGroup(spacing: Spacing.s) {
+                FlowLayout(spacing: Spacing.s, balanced: true) {
+                    Button("Create Branch Here…", action: onCreateBranch)
+                        .glassButtonStyle(prominent: true)
+                        .controlSize(.small)
+                        .fixedSize()
+                        .pointingHandCursor()
+
+                    if !isOrphaned {
+                        Button("Reveal in Graph") {
+                            store.revealCommit(entry.sha)
+                        }
+                        .glassButtonStyle()
+                        .controlSize(.small)
+                        .fixedSize()
+                        .pointingHandCursor()
+                    }
+
+                    Menu {
+                        Button("Soft Reset (Keep Staged)") {
+                            Task { await store.reset(to: entry.sha, mode: "--soft") }
+                        }
+                        Button("Mixed Reset (Keep Working Tree)") {
+                            Task { await store.reset(to: entry.sha, mode: "--mixed") }
+                        }
+                        Divider()
+                        Button("Hard Reset (Discard Changes)…", role: .destructive, action: onHardReset)
+                    } label: {
+                        GlassMenuLabel {
+                            Text("Reset Here…").appFont(.caption)
+                        }
+                    }
+                    .menuStyle(.button)
+                    .buttonStyle(.plain)
+                    .menuIndicator(.hidden)
                     .controlSize(.small)
                     .fixedSize()
-                    .pointingHandCursor()
+                    .disabled(store.status.branch == nil)
+                    .pointingHandCursor(store.status.branch != nil)
 
-                if !isOrphaned {
-                    Button("Reveal in Graph") {
-                        store.revealCommit(entry.sha)
+                    Button("Check Out Detached") {
+                        Task { await store.checkout(.detached(entry.sha)) }
                     }
                     .glassButtonStyle()
                     .controlSize(.small)
                     .fixedSize()
                     .pointingHandCursor()
                 }
-
-                Menu {
-                    Button("Soft Reset (Keep Staged)") {
-                        Task { await store.reset(to: entry.sha, mode: "--soft") }
-                    }
-                    Button("Mixed Reset (Keep Working Tree)") {
-                        Task { await store.reset(to: entry.sha, mode: "--mixed") }
-                    }
-                    Divider()
-                    Button("Hard Reset (Discard Changes)…", role: .destructive, action: onHardReset)
-                } label: {
-                    GlassMenuLabel {
-                        Text("Reset Here…").appFont(.caption, .medium)
-                    }
-                }
-                .menuStyle(.button)
-                .buttonStyle(.plain)
-                .menuIndicator(.hidden)
-                .fixedSize()
-                .disabled(store.status.branch == nil)
-                .pointingHandCursor(store.status.branch != nil)
-
-                Button("Check Out Detached") {
-                    Task { await store.checkout(.detached(entry.sha)) }
-                }
-                .glassButtonStyle()
-                .controlSize(.small)
-                .fixedSize()
-                .pointingHandCursor()
             }
         }
     }

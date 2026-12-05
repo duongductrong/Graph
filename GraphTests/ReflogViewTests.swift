@@ -130,6 +130,57 @@ final class ReflogViewTests: XCTestCase {
         XCTAssertGreaterThan(try XCTUnwrap(table.enclosingScrollView).contentView.bounds.minY, 10_000, "and the place")
     }
 
+    func testFlowLayoutBalancesRowsAndCentersItemsVertically() {
+        let layout = FlowLayout(spacing: 6, balanced: true)
+        let four = [
+            CGSize(width: 132, height: 20),
+            CGSize(width: 102, height: 20),
+            CGSize(width: 98, height: 20),
+            CGSize(width: 129, height: 20),
+        ]
+
+        // Default inspector width (356pt): 4 items wrap 2 + 2 instead of 3 + 1.
+        let wrapped = layout.arrange(sizes: four, width: 356)
+        XCTAssertEqual(wrapped.origins[0].y, 0)
+        XCTAssertEqual(wrapped.origins[1].y, 0)
+        XCTAssertEqual(wrapped.origins[2].y, 26)
+        XCTAssertEqual(wrapped.origins[3].y, 26)
+        XCTAssertEqual(wrapped.origins[2].x, 0)
+        XCTAssertEqual(wrapped.size.width, 240, accuracy: 0.5)
+        XCTAssertEqual(wrapped.size.height, 46, accuracy: 0.5)
+
+        // Wide inspector: all 4 stay on a single row.
+        let singleRow = layout.arrange(sizes: four, width: 500)
+        XCTAssertTrue(singleRow.origins.allSatisfy { $0.y == 0 })
+
+        // 3 items wrapping onto 2 rows stay 2 + 1 (never an inverted 1 + 2 pyramid).
+        let three = [four[0], four[2], four[3]]
+        let orphanWrap = layout.arrange(sizes: three, width: 356)
+        XCTAssertEqual(orphanWrap.origins[0].y, 0)
+        XCTAssertEqual(orphanWrap.origins[1].y, 0)
+        XCTAssertEqual(orphanWrap.origins[2].y, 26)
+
+        // Mixed heights within a row are centered vertically.
+        let mixed = FlowLayout(spacing: 6).arrange(sizes: [
+            CGSize(width: 80, height: 20),
+            CGSize(width: 80, height: 28),
+        ], width: 300)
+        XCTAssertEqual(mixed.origins[0].y, 4, accuracy: 0.5)
+        XCTAssertEqual(mixed.origins[1].y, 0, accuracy: 0.5)
+    }
+
+    func testGlassMenuLabelRespectsControlSize() {
+        let regular = NSHostingView(rootView: GlassMenuLabel {
+            Text("Reset Here…").appFont(.control)
+        })
+        let small = NSHostingView(rootView: GlassMenuLabel {
+            Text("Reset Here…").appFont(.caption)
+        }.controlSize(.small))
+
+        XCTAssertEqual(regular.fittingSize.height, 24, accuracy: 0.5)
+        XCTAssertEqual(small.fittingSize.height, 20, accuracy: 0.5)
+    }
+
     /// With GRAPH_UI_SNAPSHOT=<dir>: renders the screen, light and dark, for a visual check.
     func testRenderSnapshots() async throws {
         guard let dir = ProcessInfo.processInfo.environment["GRAPH_UI_SNAPSHOT"] else { throw XCTSkip("GRAPH_UI_SNAPSHOT not set") }

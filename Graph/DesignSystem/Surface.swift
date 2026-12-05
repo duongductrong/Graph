@@ -183,9 +183,33 @@ struct GlassMenuLabel<Content: View>: View {
     var showIndicator: Bool = true
     var horizontalPadding: CGFloat = Spacing.l
     @ViewBuilder var content: () -> Content
+    @Environment(\.controlSize) private var controlSize
+
+    private var indicatorSpacing: CGFloat {
+        switch controlSize {
+        case .mini, .small: Spacing.xs
+        default: Spacing.s
+        }
+    }
+
+    private var verticalPadding: CGFloat {
+        switch controlSize {
+        case .mini, .small: Spacing.xxs
+        default: Spacing.xs
+        }
+    }
+
+    private var minHeight: CGFloat {
+        switch controlSize {
+        case .mini: 16
+        case .small: 20
+        case .large, .extraLarge: 28
+        default: 24
+        }
+    }
 
     var body: some View {
-        HStack(spacing: Spacing.s) {
+        HStack(spacing: indicatorSpacing) {
             content()
             if showIndicator {
                 Image(systemName: "chevron.down")
@@ -194,8 +218,8 @@ struct GlassMenuLabel<Content: View>: View {
             }
         }
         .padding(.horizontal, horizontalPadding)
-        .padding(.vertical, Spacing.xs)
-        .frame(minHeight: 24)
+        .padding(.vertical, verticalPadding)
+        .frame(minHeight: minHeight)
         .glassCapsule(interactive: true)
         .contentShape(Capsule())
     }
