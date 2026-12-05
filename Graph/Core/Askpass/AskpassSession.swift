@@ -4,6 +4,8 @@ import Foundation
 enum AskpassScope: Hashable, Sendable {
     /// The workspace window: fetch, pull, push and other repository operations.
     case window
+    /// The floating Quick Commit panel: push operations run without opening the workspace window.
+    case quickCommit
     /// A sheet that is itself running git, and so has to show the question on top of itself.
     case sheet(UUID)
 }

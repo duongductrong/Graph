@@ -61,3 +61,61 @@ enum GitSettings {
         defaults.object(forKey: pruneOnFetchKey) as? Bool ?? pruneOnFetchDefault
     }
 }
+
+enum QuickCommitSettings {
+    static let showMenuBarKey = "graph.quickCommit.showMenuBar"
+    static let showMenuBarDefault = true
+    static let hotKeyEnabledKey = "graph.quickCommit.hotKeyEnabled"
+    static let hotKeyEnabledDefault = true
+    static let hotKeyDataKey = "graph.quickCommit.hotKeyData"
+    static let autoGenerateAIKey = "graph.quickCommit.autoGenerateAI"
+    static let autoGenerateAIDefault = true
+    static let showAISummaryKey = "graph.quickCommit.showAISummary"
+    static let showAISummaryDefault = true
+    static let closeAfterCommitKey = "graph.quickCommit.closeAfterCommit"
+    static let closeAfterCommitDefault = true
+
+    static func showsMenuBar(_ defaults: UserDefaults = .standard) -> Bool {
+        defaults.object(forKey: showMenuBarKey) as? Bool ?? showMenuBarDefault
+    }
+
+    static func isHotKeyEnabled(_ defaults: UserDefaults = .standard) -> Bool {
+        defaults.object(forKey: hotKeyEnabledKey) as? Bool ?? hotKeyEnabledDefault
+    }
+
+    static func autoGeneratesAI(_ defaults: UserDefaults = .standard) -> Bool {
+        defaults.object(forKey: autoGenerateAIKey) as? Bool ?? autoGenerateAIDefault
+    }
+
+    static func showsAISummary(_ defaults: UserDefaults = .standard) -> Bool {
+        defaults.object(forKey: showAISummaryKey) as? Bool ?? showAISummaryDefault
+    }
+
+    static func closesAfterCommit(_ defaults: UserDefaults = .standard) -> Bool {
+        defaults.object(forKey: closeAfterCommitKey) as? Bool ?? closeAfterCommitDefault
+    }
+
+    static func shortcut(_ defaults: UserDefaults = .standard) -> GlobalShortcut {
+        guard let data = defaults.data(forKey: hotKeyDataKey),
+              let decoded = try? JSONDecoder().decode(GlobalShortcut.self, from: data),
+              decoded.isValidGlobalShortcut else {
+            return .defaultQuickCommit
+        }
+        return decoded
+    }
+
+    static func saveShortcut(_ shortcut: GlobalShortcut, defaults: UserDefaults = .standard) {
+        if let data = try? JSONEncoder().encode(shortcut) {
+            defaults.set(data, forKey: hotKeyDataKey)
+        }
+    }
+
+    static func resetDefaults(_ defaults: UserDefaults = .standard) {
+        defaults.set(showMenuBarDefault, forKey: showMenuBarKey)
+        defaults.set(hotKeyEnabledDefault, forKey: hotKeyEnabledKey)
+        defaults.removeObject(forKey: hotKeyDataKey)
+        defaults.set(autoGenerateAIDefault, forKey: autoGenerateAIKey)
+        defaults.set(showAISummaryDefault, forKey: showAISummaryKey)
+        defaults.set(closeAfterCommitDefault, forKey: closeAfterCommitKey)
+    }
+}

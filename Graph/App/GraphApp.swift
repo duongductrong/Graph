@@ -20,6 +20,7 @@ struct GraphApp: App {
         }
         .defaultSize(width: 1440, height: 900)
         .windowToolbarStyle(.unified(showsTitle: false))
+        .handlesExternalEvents(matching: ["open", "open-repo"])
         .commands {
             GraphCommands(sharedWorkspace: workspace)
             RepositoryCommands()
@@ -55,9 +56,47 @@ struct GraphApp: App {
 }
 
 final class GraphAppDelegate: NSObject, NSApplicationDelegate {
+    private let launchedAt = Date()
+
     func applicationDidFinishLaunching(_ notification: Notification) {
         AppTheme.current().apply()
         AppUpdater.shared.start()
+        QuickCommitController.shared.start()
+    }
+
+    func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
+        !QuickCommitSettings.showsMenuBar() && !QuickCommitSettings.isHotKeyEnabled()
+    }
+
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+        // Clicking the Dock icon should always surface the main Workspace window, even if the floating
+        // Quick Commit panel is visible or the workspace window was hidden during a cold-launch deep link.
+        if let workspaceWindow = WorkspaceStore.shared.window {
+            if !workspaceWindow.isVisible {
+                QuickCommitController.shared.activateWorkspaceWindow()
+                return false
+            }
+            return true
+        }
+        QuickCommitController.shared.activateWorkspaceWindow()
+        return !flag
+    }
+
+    func application(_ application: NSApplication, open urls: [URL]) {
+        let isColdLaunch = Date().timeIntervalSince(launchedAt) < 1.5
+        for url in urls {
+            guard let deepLink = GraphDeepLink.parse(url) else { continue }
+            switch deepLink {
+            case .quickCommit(let path):
+                if isColdLaunch {
+                    QuickCommitController.shared.markColdLaunchForQuickCommit()
+                }
+                QuickCommitController.shared.present(repoURL: path)
+            case .openRepo(let path):
+                WorkspaceStore.shared.openRepositoryReplacingNewTab(path)
+                QuickCommitController.shared.activateWorkspaceWindow()
+            }
+        }
     }
 }
 
@@ -106,6 +145,13 @@ struct GraphCommands: Commands {
                 openWindow(id: "workspace")
             }
             .keyboardShortcut("n", modifiers: [.command, .option])
+
+            Divider()
+
+            Button("Quick Commit…") {
+                QuickCommitController.shared.openWorkspaceAction = { openWindow(id: "workspace") }
+                QuickCommitController.shared.present(repoURL: (workspace ?? sharedWorkspace).activeTab?.url)
+            }
         }
         CommandGroup(after: .newItem) {
             Divider()

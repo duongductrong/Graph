@@ -146,12 +146,45 @@ final class WorkspaceStore {
     private var loadingTabIDs: Set<UUID> = []
     /// Toasts for repositories whose store is still being opened.
     @ObservationIgnored private var notices: [URL: Toast] = [:]
+    /// Pending navigation to Changes (with optional draft message) when handing off from Quick Commit.
+    @ObservationIgnored private var pendingQuickCommitHandoff: [String: String?] = [:]
 
     /// Shows `toast` in the repository's tab, now or as soon as it has opened.
     func notify(_ toast: Toast, for url: URL) {
         let url = url.standardizedFileURL
         if let store = tabs.first(where: { $0.url?.standardizedFileURL == url })?.store { store.toast = toast }
         else { notices[url] = toast }
+    }
+
+    /// Marks any open tab for `url` stale (or reloads immediately if visible) after an external Quick Commit action.
+    func repoDidMutateExternally(url: URL) {
+        let target = GitRepository.canonicalPath(url.path)
+        for tab in tabs {
+            guard let tabURL = tab.url,
+                  GitRepository.canonicalPath(tabURL.path) == target,
+                  let store = tab.store else { continue }
+            store.needsRefresh = true
+            if tab.id == activeTab?.id {
+                Task { await store.reload() }
+            }
+        }
+    }
+
+    /// Opens `url` directly on the Changes pane and carries over any commit message drafted in Quick Commit.
+    func openChangesFromQuickCommit(url: URL, draftMessage: String?) {
+        let canonical = GitRepository.canonicalPath(url.path)
+        if let existing = tabs.first(where: { $0.url.map { GitRepository.canonicalPath($0.path) } == canonical }),
+           let store = existing.store {
+            selectTab(existing.id)
+            store.sidebarSelection = .changes
+            if let draftMessage, !draftMessage.isEmpty {
+                store.restoredCommitMessage = draftMessage
+            }
+            Task { await store.reload() }
+            return
+        }
+        pendingQuickCommitHandoff[canonical] = draftMessage
+        openRepositoryReplacingNewTab(url)
     }
 
     init(defaults: UserDefaults = .standard,
@@ -529,6 +562,13 @@ final class WorkspaceStore {
                 let store = RepositoryStore(repo: repo)
                 store.workspace = self
                 store.toast = self?.notices.removeValue(forKey: url.standardizedFileURL)
+                let canonical = GitRepository.canonicalPath(url.path)
+                if let handoff = self?.pendingQuickCommitHandoff.removeValue(forKey: canonical) {
+                    store.sidebarSelection = .changes
+                    if let draft = handoff, !draft.isEmpty {
+                        store.restoredCommitMessage = draft
+                    }
+                }
                 tab.content = .repository(url: url, store: store, error: nil)
                 self?.syncWatchers()
                 // The visible tab loads now; background tabs load one after another behind it, so a later visit

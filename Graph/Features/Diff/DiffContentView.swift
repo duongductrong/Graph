@@ -93,7 +93,7 @@ struct DiffBody: View {
             }
         }
         .background(Palette.surface)
-        .task { model.start() }
+        .onAppear { model.start() }
         .onChange(of: syntaxEnabled) { _, _ in model.reload(keepPosition: true) }
     }
 

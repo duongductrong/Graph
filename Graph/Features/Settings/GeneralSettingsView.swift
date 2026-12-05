@@ -1,4 +1,5 @@
 import AppKit
+import ServiceManagement
 import SwiftUI
 
 extension AppTheme {
@@ -27,7 +28,18 @@ struct GeneralSettingsView: View {
     @AppStorage(WorkspaceSettings.showTabBarKey) private var showTabBar = WorkspaceSettings.showTabBarDefault
     @AppStorage(WorkspaceSettings.reopenTabsKey) private var reopenTabs = WorkspaceSettings.reopenTabsDefault
     @AppStorage(AvatarSettings.enabledKey) private var loadAvatars = true
+    @AppStorage(QuickCommitSettings.showMenuBarKey) private var showMenuBar = QuickCommitSettings.showMenuBarDefault
+    @AppStorage(QuickCommitSettings.hotKeyEnabledKey) private var hotKeyEnabled = QuickCommitSettings.hotKeyEnabledDefault
+    @AppStorage(QuickCommitSettings.autoGenerateAIKey) private var autoGenerateAI = QuickCommitSettings.autoGenerateAIDefault
+    @AppStorage(QuickCommitSettings.showAISummaryKey) private var showAISummary = QuickCommitSettings.showAISummaryDefault
+    @AppStorage(QuickCommitSettings.closeAfterCommitKey) private var closeAfterCommit = QuickCommitSettings.closeAfterCommitDefault
+    @State private var shortcut = QuickCommitSettings.shortcut()
+    @State private var launchAtLogin = SMAppService.mainApp.status == .enabled
+    @State private var launchAtLoginError: String?
+    @State private var cliStatus: CLIInstaller.Status = CLIInstaller().status()
+    @State private var cliMessage: (isError: Bool, text: String)?
     @State private var launcher = QuickLaunchStore.shared
+    @State private var quickCommit = QuickCommitController.shared
 
     var body: some View {
         Form {
@@ -50,6 +62,8 @@ struct GeneralSettingsView: View {
 
             openIn
 
+            quickCommitSection
+
             UpdatesSettingsSection()
 
             Section("Privacy") {
@@ -64,17 +78,190 @@ struct GeneralSettingsView: View {
                 reopenTabs = WorkspaceSettings.reopenTabsDefault
                 showTabBar = WorkspaceSettings.showTabBarDefault
                 loadAvatars = true
+                QuickCommitSettings.resetDefaults()
+                showMenuBar = QuickCommitSettings.showMenuBarDefault
+                hotKeyEnabled = QuickCommitSettings.hotKeyEnabledDefault
+                autoGenerateAI = QuickCommitSettings.autoGenerateAIDefault
+                showAISummary = QuickCommitSettings.showAISummaryDefault
+                closeAfterCommit = QuickCommitSettings.closeAfterCommitDefault
+                shortcut = .defaultQuickCommit
+                quickCommit.reloadHotKey()
+                quickCommit.reloadMenuBar()
             }
         }
         .settingsPane()
         .onChange(of: theme) { _, value in value.apply() }
         .onChange(of: loadAvatars) { AvatarStore.shared.settingsChanged() }
-        .onAppear { launcher.refreshInstalledApps() }
+        .onChange(of: showMenuBar) { quickCommit.reloadMenuBar() }
+        .onChange(of: hotKeyEnabled) { quickCommit.reloadHotKey() }
+        .onAppear {
+            launcher.refreshInstalledApps()
+            shortcut = QuickCommitSettings.shortcut()
+            launchAtLogin = SMAppService.mainApp.status == .enabled
+            cliStatus = CLIInstaller().status()
+        }
     }
 
     private var isDefault: Bool {
         theme == .system && reopenTabs == WorkspaceSettings.reopenTabsDefault
             && showTabBar == WorkspaceSettings.showTabBarDefault && loadAvatars
+            && showMenuBar == QuickCommitSettings.showMenuBarDefault
+            && hotKeyEnabled == QuickCommitSettings.hotKeyEnabledDefault
+            && autoGenerateAI == QuickCommitSettings.autoGenerateAIDefault
+            && showAISummary == QuickCommitSettings.showAISummaryDefault
+            && closeAfterCommit == QuickCommitSettings.closeAfterCommitDefault
+            && shortcut == .defaultQuickCommit
+    }
+
+    private var quickCommitSection: some View {
+        Section {
+            Toggle(isOn: $showMenuBar) {
+                SettingLabel("Show Graph in Menu Bar",
+                             detail: "Keeps a lightweight status item in the menu bar so you can review and commit without opening the main window.")
+            }
+            Toggle(isOn: Binding(
+                get: { launchAtLogin },
+                set: { setLaunchAtLogin($0) }
+            )) {
+                SettingLabel("Launch at login",
+                             detail: "Starts Graph in the background when you log in so Quick Commit is always ready.")
+            }
+            if let launchAtLoginError {
+                Label(launchAtLoginError, systemImage: "exclamationmark.triangle.fill")
+                    .appFont(.micro)
+                    .foregroundStyle(Palette.warning)
+            }
+            Toggle(isOn: $hotKeyEnabled) {
+                SettingLabel("Global Quick Commit shortcut",
+                             detail: "Opens the floating Quick Commit panel over any app (such as Antigravity or your editor).")
+            }
+            if hotKeyEnabled {
+                HStack {
+                    SettingLabel("Shortcut", detail: "Press from anywhere to review dirty changes and commit.")
+                    Spacer(minLength: Spacing.m)
+                    ShortcutRecorderView(shortcut: $shortcut) { updated in
+                        QuickCommitSettings.saveShortcut(updated)
+                        quickCommit.reloadHotKey()
+                    }
+                }
+                if quickCommit.hotKeyRegistrationFailed {
+                    Label("Couldn’t register \(shortcut.displayString). Another app may already be using it.",
+                          systemImage: "exclamationmark.triangle.fill")
+                        .appFont(.micro)
+                        .foregroundStyle(Palette.warning)
+                }
+            }
+            Toggle(isOn: $autoGenerateAI) {
+                SettingLabel("Auto-generate AI commit message on open",
+                             detail: "Starts writing a commit message in the background as soon as Quick Commit opens.")
+            }
+            Toggle(isOn: $showAISummary) {
+                SettingLabel("Show AI change summary & split suggestions",
+                             detail: "Displays a 1–2 line overview of what changed and proposes split commit groups when multiple tasks are detected.")
+            }
+            Toggle(isOn: $closeAfterCommit) {
+                SettingLabel("Close panel after committing",
+                             detail: "Returns focus directly to the app you were using.")
+            }
+
+            cliInstallerRow
+        } header: {
+            Text("Quick Commit")
+        } footer: {
+            Text("From any terminal or editor, run `graph quick` (or `graph commit`) to open Quick Commit for the current folder, or use graph://quick-commit?path=/path/to/repo.")
+        }
+    }
+
+    @ViewBuilder
+    private var cliInstallerRow: some View {
+        VStack(alignment: .leading, spacing: Spacing.xs) {
+            HStack(spacing: Spacing.m) {
+                SettingLabel("Command-line tool (`graph`)", detail: cliStatusDetail)
+                Spacer(minLength: Spacing.m)
+                switch cliStatus {
+                case .unavailable:
+                    EmptyView()
+                case .notInstalled:
+                    Button("Install CLI") { installCLI() }
+                        .glassButtonStyle()
+                        .controlSize(.small)
+                        .pointingHandCursor()
+                case .installed:
+                    Button("Uninstall") { uninstallCLI() }
+                        .glassButtonStyle()
+                        .controlSize(.small)
+                        .pointingHandCursor()
+                case .installedElsewhere:
+                    Button("Update Link") { installCLI() }
+                        .glassButtonStyle()
+                        .controlSize(.small)
+                        .pointingHandCursor()
+                }
+            }
+            if let cliMessage {
+                Label(cliMessage.text, systemImage: cliMessage.isError ? "exclamationmark.triangle.fill" : "checkmark.circle.fill")
+                    .appFont(.micro)
+                    .foregroundStyle(cliMessage.isError ? Palette.warning : Palette.positive)
+                    .textSelection(.enabled)
+            }
+        }
+    }
+
+    private var cliStatusDetail: String {
+        switch cliStatus {
+        case .unavailable:
+            return "Bundled `graph` CLI binary wasn’t found in this build."
+        case .notInstalled:
+            return "Installs a `graph` symlink so you can run `graph quick` or `graph open` from Terminal."
+        case .installed(let path):
+            return "Installed at \(path)."
+        case .installedElsewhere(let path, let pointsTo):
+            if let pointsTo {
+                return "Currently at \(path) → \(pointsTo). Update it to point to this Graph build."
+            }
+            return "A non-symlink file already exists at \(path)."
+        }
+    }
+
+    private func installCLI() {
+        cliMessage = nil
+        let installer = CLIInstaller()
+        do {
+            let path = try installer.install()
+            cliStatus = installer.status()
+            cliMessage = (false, "Installed at \(path). Try `graph quick` in any repository.")
+        } catch {
+            cliStatus = installer.status()
+            cliMessage = (true, error.localizedDescription)
+        }
+    }
+
+    private func uninstallCLI() {
+        cliMessage = nil
+        let installer = CLIInstaller()
+        do {
+            try installer.uninstall()
+            cliStatus = installer.status()
+            cliMessage = (false, "Removed `graph` command-line link.")
+        } catch {
+            cliStatus = installer.status()
+            cliMessage = (true, error.localizedDescription)
+        }
+    }
+
+    private func setLaunchAtLogin(_ enabled: Bool) {
+        launchAtLoginError = nil
+        do {
+            if enabled {
+                try SMAppService.mainApp.register()
+            } else {
+                try SMAppService.mainApp.unregister()
+            }
+            launchAtLogin = SMAppService.mainApp.status == .enabled
+        } catch {
+            launchAtLogin = SMAppService.mainApp.status == .enabled
+            launchAtLoginError = "Couldn’t update login item: \(error.localizedDescription)"
+        }
     }
 
     private var openIn: some View {

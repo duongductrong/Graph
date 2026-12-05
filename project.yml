@@ -43,6 +43,12 @@ targets:
         codeSign: true
         copy:
           destination: executables
+      # Bundled `graph` CLI helper (`graph quick`, `graph commit`, `graph open`).
+      - target: graph-cli
+        embed: true
+        codeSign: true
+        copy:
+          destination: sharedSupport
       - package: Sparkle
       - package: SwiftTreeSitter
       - package: TreeSitterSwift
@@ -77,6 +83,20 @@ targets:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.trongduong.graph.askpass
         PRODUCT_NAME: graph-askpass
+        ENABLE_HARDENED_RUNTIME: YES
+        SKIP_INSTALL: YES
+  graph-cli:
+    type: tool
+    platform: macOS
+    sources:
+      - GraphCLI
+      - Graph/Core/QuickCommit/GraphCLIParser.swift
+      - Graph/Core/QuickCommit/QuickCommitURL.swift
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.trongduong.graph.cli
+        PRODUCT_NAME: graph-cli
+        PRODUCT_MODULE_NAME: GraphCLI
         ENABLE_HARDENED_RUNTIME: YES
         SKIP_INSTALL: YES
   GraphTests:

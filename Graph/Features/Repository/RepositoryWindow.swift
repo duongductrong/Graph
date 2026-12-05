@@ -6,6 +6,8 @@ struct WorkspaceWindow: View {
     @Environment(AppState.self) private var appState
     @Environment(WorkspaceStore.self) private var workspace
     @Environment(\.controlActiveState) private var activeState
+    @Environment(\.openWindow) private var openWindow
+    @Environment(\.openSettings) private var openSettings
 
     var body: some View {
         @Bindable var workspace = workspace
@@ -18,6 +20,8 @@ struct WorkspaceWindow: View {
         .focusedSceneValue(\.repositoryStore, workspace.activeStore)
         .focusedSceneValue(\.workspaceStore, workspace)
         .onAppear {
+            QuickCommitController.shared.openWorkspaceAction = { openWindow(id: "workspace") }
+            QuickCommitController.shared.openSettingsAction = { openSettings() }
             if workspace.tabs.isEmpty {
                 workspace.presentOpenRepository()
             } else {
@@ -114,6 +118,9 @@ private struct WorkspaceWindowAccessor: NSViewRepresentable {
             removeKeyMonitor()
             guard let window else { return }
             workspace.window = window
+            if QuickCommitController.shared.consumeSuppressInitialWorkspaceWindow() {
+                window.orderOut(nil)
+            }
             keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [workspace] event in
                 MainActor.assumeIsolated {
                     workspace.shortcutHints.hide()

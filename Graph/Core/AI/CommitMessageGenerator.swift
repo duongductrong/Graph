@@ -144,6 +144,7 @@ struct CommitContext: Sendable {
     var untrackedPreview: String
     var recentSubjects: [String]
     var truncated: Bool
+    var selectedFileCount: Int? = nil
 
     static let maxDiffCharacters = 60_000
 
@@ -151,8 +152,14 @@ struct CommitContext: Sendable {
     var sourceNote: String {
         var note: String
         switch source {
-        case .staged: note = "Generated from staged changes"
-        case .unstaged: note = "Nothing is staged — generated from unstaged changes"
+        case .staged:
+            note = "Generated from staged changes"
+        case .unstaged:
+            if let count = selectedFileCount {
+                note = "Generated from \(count) selected file\(count == 1 ? "" : "s")"
+            } else {
+                note = "Nothing is staged — generated from unstaged changes"
+            }
         }
         if truncated { note += " (large diff shortened)" }
         return note
@@ -193,22 +200,44 @@ struct CommitContext: Sendable {
         recentSubjects: ["feat: add Greeter type", "chore: set up project"],
         truncated: false)
 
-    static func gather(repo: GitRepository, maxDiffCharacters: Int = maxDiffCharacters) async throws -> CommitContext {
+    static func gather(
+        repo: GitRepository,
+        onlyPaths: Set<String>? = nil,
+        maxDiffCharacters: Int = maxDiffCharacters
+    ) async throws -> CommitContext {
         let subjects = (try? await repo.raw(["log", "-10", "--format=%s"], allowedExitCodes: [0, 128])) ?? ""
         let recent = subjects.split(separator: "\n").map(String.init)
 
         var source = Source.staged
-        var diff = try await repo.raw(["diff", "--cached", "--no-ext-diff"])
-        var stat = try await repo.raw(["diff", "--cached", "--no-ext-diff", "--stat=120"])
+        var diff = ""
+        var stat = ""
         var untracked: [String] = []
-        if diff.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+        var selectedCount: Int? = nil
+
+        if let onlyPaths {
+            guard !onlyPaths.isEmpty else { throw CommitMessageError.nothingToDescribe }
             source = .unstaged
-            diff = try await repo.raw(["diff", "--no-ext-diff"])
-            stat = try await repo.raw(["diff", "--no-ext-diff", "--stat=120"])
+            selectedCount = onlyPaths.count
+            let sorted = onlyPaths.sorted()
+            diff = try await repo.raw(["diff", "--no-ext-diff", "--"] + sorted)
+            stat = try await repo.raw(["diff", "--no-ext-diff", "--stat=120", "--"] + sorted)
             let others = try await repo.raw(["ls-files", "--others", "--exclude-standard"])
-            untracked = others.split(separator: "\n").map(String.init)
+            untracked = others.split(separator: "\n").map(String.init).filter { onlyPaths.contains($0) }
             if diff.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && untracked.isEmpty {
                 throw CommitMessageError.nothingToDescribe
+            }
+        } else {
+            diff = try await repo.raw(["diff", "--cached", "--no-ext-diff"])
+            stat = try await repo.raw(["diff", "--cached", "--no-ext-diff", "--stat=120"])
+            if diff.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                source = .unstaged
+                diff = try await repo.raw(["diff", "--no-ext-diff"])
+                stat = try await repo.raw(["diff", "--no-ext-diff", "--stat=120"])
+                let others = try await repo.raw(["ls-files", "--others", "--exclude-standard"])
+                untracked = others.split(separator: "\n").map(String.init)
+                if diff.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && untracked.isEmpty {
+                    throw CommitMessageError.nothingToDescribe
+                }
             }
         }
 
@@ -225,7 +254,8 @@ struct CommitContext: Sendable {
 
         return CommitContext(source: source, stat: stat.trimmingCharacters(in: .whitespacesAndNewlines),
                              diff: shortened.text, untracked: list, untrackedPreview: preview,
-                             recentSubjects: recent, truncated: shortened.truncated)
+                             recentSubjects: recent, truncated: shortened.truncated,
+                             selectedFileCount: selectedCount)
     }
 
     /// First lines of a few small text files so brand-new files can be described too.
@@ -265,16 +295,26 @@ struct CommitMessageGenerator: Sendable {
         self.timeout = timeout
     }
 
-    func generate(repo: GitRepository) async throws -> GeneratedCommitMessage {
-        let context = try await CommitContext.gather(repo: repo)
+    func generate(repo: GitRepository, onlyPaths: Set<String>? = nil) async throws -> GeneratedCommitMessage {
+        let context = try await CommitContext.gather(repo: repo, onlyPaths: onlyPaths)
         try Task.checkCancellation()
         return try await generate(context: context, directory: repo.url)
     }
 
     func generate(context: CommitContext, directory: URL) async throws -> GeneratedCommitMessage {
-        let provider = settings.provider
         let prompt = Self.prompt(includeBody: settings.includeBody, extraInstructions: settings.extraInstructions)
-        let stdin = context.stdinPayload()
+        let out = try await runRaw(prompt: prompt, stdin: context.stdinPayload(), directory: directory)
+        let cleaned = AIOutputCleaner.clean(settings.provider.extractText(from: out.stdout))
+        let message = AIOutputCleaner.finalize(cleaned, includeBody: settings.includeBody)
+        guard !message.isEmpty else {
+            throw CommitMessageError.emptyOutput(provider: settings.provider, detail: Self.failureDetail(out))
+        }
+        return GeneratedCommitMessage(text: message, source: context.source, truncated: context.truncated, note: context.sourceNote)
+    }
+
+    /// Runs the configured provider CLI with an arbitrary prompt and stdin payload, returning raw output.
+    func runRaw(prompt: String, stdin: String, directory: URL) async throws -> ProcessOutput {
+        let provider = settings.provider
         let childPATH = await ExecutableLocator.shared.childPATH()
         var env = ProcessInfo.processInfo.environment
         env["PATH"] = childPATH
@@ -292,12 +332,7 @@ struct CommitMessageGenerator: Sendable {
         guard out.status == 0 else {
             throw CommitMessageError.failed(provider: provider, status: out.status, detail: Self.failureDetail(out))
         }
-        let cleaned = AIOutputCleaner.clean(provider.extractText(from: out.stdout))
-        let message = AIOutputCleaner.finalize(cleaned, includeBody: settings.includeBody)
-        guard !message.isEmpty else {
-            throw CommitMessageError.emptyOutput(provider: provider, detail: Self.failureDetail(out))
-        }
-        return GeneratedCommitMessage(text: message, source: context.source, truncated: context.truncated, note: context.sourceNote)
+        return out
     }
 
     // MARK: Launching
@@ -335,7 +370,7 @@ struct CommitMessageGenerator: Sendable {
         "'" + s.replacingOccurrences(of: "'", with: "'\\''") + "'"
     }
 
-    private static func failureDetail(_ out: ProcessOutput) -> String {
+    static func failureDetail(_ out: ProcessOutput) -> String {
         let parts = [out.stderr, out.stdout].map { AIOutputCleaner.stripANSI($0).trimmingCharacters(in: .whitespacesAndNewlines) }
             .filter { !$0.isEmpty }
         let joined = parts.joined(separator: "\n")
