@@ -1111,3 +1111,114 @@ final class RepositoryStoreShortcutTests: XCTestCase {
         XCTAssertEqual(store.toast?.kind, .info)
     }
 }
+
+// MARK: - Commit files
+
+final class CommitFilesTests: XCTestCase {
+    func testReportsStatusesAndLineCountsFromOneRun() async throws {
+        let t = try await TempRepo(initialFiles: ["keep.txt": "one\n", "gone.txt": "bye\n",
+                                                  "dir/old name.txt": "a\nb\nc\nd\ne\n"])
+        let root = try await t.repo.commitFiles("HEAD")
+        XCTAssertEqual(root.map(\.status), [.added, .added, .added])
+
+        try t.write("keep.txt", "one\ntwo\n")
+        try t.write("new.txt", "x\ny\n")
+        try await t.g("rm", "-q", "gone.txt")
+        try await t.g("mv", "dir/old name.txt", "dir/new name.txt")
+        try await t.commitAll("change")
+
+        let files = try await t.repo.commitFiles("HEAD")
+        let byPath = Dictionary(uniqueKeysWithValues: files.map { ($0.path, $0) })
+        XCTAssertEqual(byPath.count, 4)
+        XCTAssertEqual(byPath["keep.txt"]?.status, .modified)
+        XCTAssertEqual(byPath["keep.txt"]?.additions, 1)
+        XCTAssertEqual(byPath["new.txt"]?.status, .added)
+        XCTAssertEqual(byPath["new.txt"]?.additions, 2)
+        XCTAssertEqual(byPath["gone.txt"]?.status, .deleted)
+        XCTAssertEqual(byPath["gone.txt"]?.deletions, 1)
+        XCTAssertEqual(byPath["dir/new name.txt"]?.status, .renamed)
+        XCTAssertEqual(byPath["dir/new name.txt"]?.oldPath, "dir/old name.txt")
+    }
+
+    func testMergeCommitListsChangesAgainstItsFirstParent() async throws {
+        let t = try await TempRepo()
+        try await t.g("checkout", "-q", "-b", "side")
+        try t.write("side.txt", "s\n")
+        try await t.commitAll("side")
+        try await t.g("checkout", "-q", "main")
+        try t.write("main.txt", "m\n")
+        try await t.commitAll("main")
+        try await t.g("merge", "-q", "--no-ff", "--no-edit", "side")
+
+        let files = try await t.repo.commitFiles("HEAD")
+        XCTAssertEqual(files.map(\.path), ["side.txt"])
+        XCTAssertEqual(files.first?.additions, 1)
+    }
+
+    @MainActor
+    func testSkimmingCommitsStillLoadsTheOneItStopsOn() async throws {
+        let t = try await TempRepo()
+        for i in 0..<20 {
+            try t.write("file\(i).txt", "\(i)\n")
+            try await t.commitAll("commit \(i)")
+        }
+        let shas = try await t.g("rev-list", "HEAD").split(separator: "\n").map(String.init)
+        let store = RepositoryStore(repo: t.repo)
+
+        var tasks: [Task<[CommitFile], Error>] = []
+        for sha in shas {
+            tasks.last?.cancel()
+            tasks.append(Task { try await store.loadCommitFiles(for: sha) })
+            try await Task.sleep(for: .milliseconds(10))
+        }
+
+        let files = try await XCTUnwrap(tasks.last).value
+        XCTAssertEqual(files.map(\.path), ["a.txt"])
+        XCTAssertNil(store.cachedCommitFiles(for: shas[shas.count / 2]), "skimmed commits should not start git")
+    }
+}
+
+// MARK: - Process runner concurrency
+
+/// Holding an arrow key over the commit graph starts one `git show` per row. Both runners used to drain their
+/// pipes on the same GCD pool whose threads were blocked waiting for that drain, so a large enough burst
+/// deadlocked every git call in the app for good.
+final class GitRunnerConcurrencyTests: XCTestCase {
+    private static let burst = 200
+
+    func testBurstOfRunsDoesNotStarveTheDispatchPool() async throws {
+        let t = try await TempRepo()
+        let git = t.git
+        await assertBurstCompletes { _ = try await git.run(["rev-parse", "HEAD"]) }
+    }
+
+    func testLargeInputAndOutputDoNotBlockTheRun() async throws {
+        let t = try await TempRepo()
+        let text = String(repeating: "0123456789abcdef\n", count: 100_000)
+        let echoed = try await t.git.run(["stripspace"], stdin: text)
+        XCTAssertEqual(echoed.count, text.count)
+        let cancellable = try await t.git.runCancellable(["stripspace"], stdin: text)
+        XCTAssertEqual(cancellable.count, text.count)
+    }
+
+    func testBurstOfCancellableRunsDoesNotStarveTheDispatchPool() async throws {
+        let t = try await TempRepo()
+        let git = t.git
+        await assertBurstCompletes { _ = try await git.runCancellable(["rev-parse", "HEAD"]) }
+    }
+
+    private func assertBurstCompletes(_ operation: @escaping @Sendable () async throws -> Void) async {
+        let done = expectation(description: "every run returns")
+        Task.detached {
+            await withTaskGroup(of: Void.self) { group in
+                for _ in 0..<Self.burst {
+                    group.addTask {
+                        do { try await operation() } catch { XCTFail("\(error)") }
+                    }
+                }
+            }
+            done.fulfill()
+        }
+        await fulfillment(of: [done], timeout: 60)
+    }
+}

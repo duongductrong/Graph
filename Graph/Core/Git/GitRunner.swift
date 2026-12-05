@@ -186,17 +186,19 @@ struct GitRunner: Sendable {
                     return
                 }
 
-                // Read pipes concurrently to avoid deadlocks on large output.
-                var outData = Data(), errData = Data()
+                // Drain both pipes (and feed stdin) concurrently to avoid deadlocks on large input or output.
+                // This block holds a pool thread until they finish, so the helpers must not need one from the
+                // same pool: with enough concurrent runs every thread would wait for work that can never start.
+                var errData = Data()
                 let group = DispatchGroup()
-                group.enter()
-                DispatchQueue.global().async { outData = out.fileHandleForReading.readDataToEndOfFile(); group.leave() }
-                group.enter()
-                DispatchQueue.global().async { errData = err.fileHandleForReading.readDataToEndOfFile(); group.leave() }
+                group.spawnThread { errData = err.fileHandleForReading.readDataToEndOfFile() }
                 if let inPipe, let stdin {
-                    try? inPipe.fileHandleForWriting.write(contentsOf: stdin)
-                    try? inPipe.fileHandleForWriting.close()
+                    group.spawnThread {
+                        try? inPipe.fileHandleForWriting.write(contentsOf: stdin)
+                        try? inPipe.fileHandleForWriting.close()
+                    }
                 }
+                let outData = out.fileHandleForReading.readDataToEndOfFile()
                 process.waitUntilExit()
                 group.wait()
                 if allowedExitCodes.contains(process.terminationStatus) {

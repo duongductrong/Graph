@@ -258,6 +258,11 @@ final class RepositoryStore {
     @ObservationIgnored private var commitFilesCache: [String: [CommitFile]] = [:]
     @ObservationIgnored private var commitFilesOrder: [String] = []
     private static let commitFilesCacheLimit = 64
+    @ObservationIgnored private var lastCommitFilesRequest: ContinuousClock.Instant?
+    /// Requests closer together than this mean the selection is being skimmed (a held arrow key).
+    private static let commitFilesSkimInterval = Duration.milliseconds(150)
+    /// How long a skimmed commit must stay selected before git is started for it. Longer than a key repeat.
+    private static let commitFilesSkimDelay = Duration.milliseconds(100)
 
     init(repo: GitRepository) {
         self.repo = repo
@@ -267,12 +272,18 @@ final class RepositoryStore {
         commitFilesCache[sha]
     }
 
+    /// A single selection loads at once. While skimming, the caller is expected to cancel the previous request,
+    /// which then ends during the delay without ever starting git.
     func loadCommitFiles(for sha: String) async throws -> [CommitFile] {
+        let now = ContinuousClock.now
+        let isSkimming = lastCommitFilesRequest.map { now - $0 < Self.commitFilesSkimInterval } ?? false
+        lastCommitFilesRequest = now
         if let cached = commitFilesCache[sha] {
             return cached
         }
+        if isSkimming { try await Task.sleep(for: Self.commitFilesSkimDelay) }
         let result = try await repo.commitFiles(sha)
-        try Task.checkCancellation()
+        // Cached even if the caller has moved on: the work is done and the user may come back.
         if commitFilesCache[sha] == nil {
             commitFilesOrder.append(sha)
             if commitFilesOrder.count > Self.commitFilesCacheLimit {
@@ -281,6 +292,7 @@ final class RepositoryStore {
             }
         }
         commitFilesCache[sha] = result
+        try Task.checkCancellation()
         return result
     }
 

@@ -27,6 +27,18 @@ private final class DataBox: @unchecked Sendable {
     func append(_ chunk: Data) { lock.lock(); storage.append(chunk); lock.unlock() }
 }
 
+extension DispatchGroup {
+    /// Runs blocking work on its own thread, tracked by this group. For work that a blocked dispatch-pool thread
+    /// waits on: queued on the pool, it might never get a thread to run on.
+    func spawnThread(_ work: @escaping () -> Void) {
+        enter()
+        Thread.detachNewThread {
+            work()
+            self.leave()
+        }
+    }
+}
+
 /// Cancellation / timeout coordination for one child process.
 private final class ProcessControl: @unchecked Sendable {
     enum Outcome { case normal, cancelled, timedOut }
@@ -139,20 +151,18 @@ enum ProcessRunner {
                     // Drain both pipes concurrently so large output cannot deadlock the child.
                     let outBox = DataBox(), errBox = DataBox()
                     let group = DispatchGroup()
-                    group.enter()
-                    DispatchQueue.global().async { outBox.append(out.fileHandleForReading.readDataToEndOfFile()); group.leave() }
-                    group.enter()
-                    DispatchQueue.global().async {
+                    // Not on the dispatch pool: this block holds one of its threads while it waits for them.
+                    group.spawnThread { outBox.append(out.fileHandleForReading.readDataToEndOfFile()) }
+                    group.spawnThread {
                         while true {
                             let chunk = err.fileHandleForReading.availableData
                             if chunk.isEmpty { break }
                             errBox.append(chunk)
                             onErrorOutput?(String(decoding: chunk, as: UTF8.self))
                         }
-                        group.leave()
                     }
                     if let stdin {
-                        DispatchQueue.global().async {
+                        Thread.detachNewThread {
                             // EPIPE (child exited early) is ignored: SIGPIPE is disabled above.
                             try? inPipe.fileHandleForWriting.write(contentsOf: Data(stdin.utf8))
                             try? inPipe.fileHandleForWriting.close()

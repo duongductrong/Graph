@@ -147,11 +147,22 @@ struct GitRepository: Sendable {
     }
 
     /// Files changed by a commit (relative to its first parent; root commits vs empty tree).
+    /// Cancelling the calling task stops git, so skimming past commits leaves nothing running.
     func commitFiles(_ sha: String) async throws -> [CommitFile] {
-        async let ns = git.run(["show", "--format=", "--name-status", "-M", "--first-parent", sha])
-        async let num = git.run(["show", "--format=", "--numstat", "-M", "--first-parent", sha])
-        let (nameStatus, numstat) = try await (ns, num)
-        return Self.parseChangedFiles(nameStatus: nameStatus, numstat: numstat)
+        let out = try await git.runCancellable(["show", "--format=", "--raw", "--numstat", "-M", "--first-parent", sha])
+        return Self.parseRawNumstat(out)
+    }
+
+    /// Output of `--raw --numstat`: one run of git yields both the statuses and the line counts.
+    static func parseRawNumstat(_ out: String) -> [CommitFile] {
+        var nameStatus: [Substring] = [], numstat: [Substring] = []
+        for line in out.split(separator: "\n") {
+            guard line.hasPrefix(":") else { numstat.append(line); continue }
+            // `:100644 100644 1a2b3c 4d5e6f R087\told\tnew` → `R087\told\tnew`
+            guard let tab = line.firstIndex(of: "\t"), let space = line[..<tab].lastIndex(of: " ") else { continue }
+            nameStatus.append(line[line.index(after: space)...])
+        }
+        return parseChangedFiles(nameStatus: nameStatus.joined(separator: "\n"), numstat: numstat.joined(separator: "\n"))
     }
 
     /// Files changed between two refs (or between `base` and the working tree when `target` is empty).

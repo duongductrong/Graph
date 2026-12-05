@@ -232,14 +232,16 @@ struct CommitDetailView: View {
         files = []
         filesError = nil
         loadingFiles = true
-        defer { loadingFiles = false }
+        // A cancelled load must leave the state alone: it already belongs to the next commit's load.
         do {
             let result = try await store.loadCommitFiles(for: sha)
             guard !Task.isCancelled, sha == commit.id else { return }
             files = result
         } catch {
-            if !Task.isCancelled { filesError = error.localizedDescription }
+            guard !Task.isCancelled else { return }
+            filesError = error.localizedDescription
         }
+        loadingFiles = false
     }
 
     private func copySHA() {
