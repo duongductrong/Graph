@@ -31,22 +31,39 @@ struct ScrollRequest: Equatable, Sendable {
 struct CommitGraphProjection: Sendable {
     private(set) var historyVersion: Int = -1
     private(set) var query: String = ""
+    private(set) var isServerResult: Bool = false
+    private(set) var serverVersion: Int = -1
     private(set) var commits: [CommitRowModel] = []
     private(set) var indexByID: [String: Int] = [:]
     private(set) var commitsVersion: Int = 0
 
-    var isSearching: Bool { !query.isEmpty }
+    var isSearching: Bool { isServerResult || !query.isEmpty }
+
+    mutating func updateServerResults(history: HistoryModel, serverVersion: Int) {
+        if isServerResult && self.serverVersion == serverVersion {
+            return
+        }
+        self.isServerResult = true
+        self.serverVersion = serverVersion
+        self.historyVersion = -1
+        self.query = ""
+        self.commits = history.rows
+        self.indexByID = history.indexByID
+        self.commitsVersion &+= 1
+    }
 
     mutating func update(history: HistoryModel, historyVersion: Int, rawSearchText: String) {
         let normalized = rawSearchText.trimmingCharacters(in: .whitespaces).lowercased()
-        if self.historyVersion == historyVersion && self.query == normalized {
+        if !isServerResult && self.historyVersion == historyVersion && self.query == normalized {
             return
         }
 
-        let sameHistory = self.historyVersion == historyVersion
+        let sameHistory = !isServerResult && self.historyVersion == historyVersion
         let previousQuery = self.query
         let previousCommits = self.commits
 
+        self.isServerResult = false
+        self.serverVersion = -1
         self.historyVersion = historyVersion
         self.query = normalized
 

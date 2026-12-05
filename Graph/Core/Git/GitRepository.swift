@@ -85,6 +85,10 @@ struct GitRepository: Sendable {
         try await git.run(args, allowedExitCodes: allowedExitCodes)
     }
 
+    func rawCancellable(_ args: [String], timeout: TimeInterval? = nil) async throws -> String {
+        try await git.runCancellable(args, timeout: timeout)
+    }
+
     /// Resolves the canonical `.git` directory and shared common directory (differs for linked worktrees).
     func gitDirectories() async throws -> (gitDir: URL, commonDir: URL) {
         let out = try await git.run(["rev-parse", "--git-dir", "--git-common-dir"])

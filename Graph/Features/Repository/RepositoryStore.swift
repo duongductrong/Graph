@@ -158,7 +158,28 @@ final class RepositoryStore {
     var jumpToHeadToken = 0
     var showRemoteBranches = HistorySettings.showsRemoteBranches()
     var branchFilter: String? = nil        // nil = show all
-    var searchText = ""
+    var historySearch = HistorySearchQuery()
+    /// Convenience alias for `historySearch.text` used by search bindings and tests.
+    var searchText: String {
+        get { historySearch.text }
+        set {
+            guard historySearch.text != newValue else { return }
+            historySearch.text = newValue
+            if newValue.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                historySearch.fullHistoryInQuickMode = false
+            }
+            scheduleHistorySearch()
+        }
+    }
+    /// Non-nil when a server-side `git log` search is active.
+    private(set) var serverSearchHistory: HistoryModel? = nil
+    private(set) var serverSearchCommits: [Commit] = []
+    private(set) var serverSearchVersion = 0
+    private(set) var isSearchingHistory = false
+    private(set) var historySearchError: String? = nil
+    private(set) var activeServerQuery: HistorySearchQuery? = nil
+    @ObservationIgnored private var historySearchTask: Task<Void, Never>?
+    @ObservationIgnored private var historySearchGeneration = 0
 
     enum ToolbarAction: Hashable {
         case fetch, pull, push, stash, newBranch, refresh
@@ -265,6 +286,12 @@ final class RepositoryStore {
 
     var selectedCommit: Commit? {
         guard let id = selectedCommitID else { return nil }
+        if let search = serverSearchHistory,
+           let idx = search.indexByID[id],
+           serverSearchCommits.indices.contains(idx),
+           serverSearchCommits[idx].id == id {
+            return serverSearchCommits[idx]
+        }
         if let idx = history.indexByID[id], commits.indices.contains(idx), commits[idx].id == id {
             return commits[idx]
         }
@@ -309,6 +336,99 @@ final class RepositoryStore {
             sidebarSelection = .history
         }
         focusSearchToken += 1
+    }
+
+    func setHistorySearchMode(_ mode: HistorySearchMode) {
+        guard historySearch.mode != mode else { return }
+        historySearch.mode = mode
+        if mode != .quick { historySearch.fullHistoryInQuickMode = false }
+        scheduleHistorySearch(immediate: true)
+    }
+
+    func triggerFullHistorySearch() {
+        guard !historySearch.trimmedText.isEmpty || historySearch.hasAdvancedFilters else { return }
+        if historySearch.mode == .quick {
+            historySearch.fullHistoryInQuickMode = true
+        }
+        scheduleHistorySearch(immediate: true)
+    }
+
+    func clearHistorySearch() {
+        historySearchTask?.cancel()
+        historySearchTask = nil
+        historySearchGeneration &+= 1
+        historySearch = HistorySearchQuery()
+        serverSearchHistory = nil
+        serverSearchCommits = []
+        activeServerQuery = nil
+        historySearchError = nil
+        isSearchingHistory = false
+        serverSearchVersion &+= 1
+    }
+
+    /// Runs or cancels server-side `git log` search according to `historySearch`.
+    func scheduleHistorySearch(immediate: Bool = false) {
+        historySearchTask?.cancel()
+        historySearchTask = nil
+        historySearchGeneration &+= 1
+        let generation = historySearchGeneration
+        let query = historySearch
+
+        guard query.requiresServerSearch else {
+            if serverSearchHistory != nil || activeServerQuery != nil || historySearchError != nil || isSearchingHistory {
+                serverSearchHistory = nil
+                serverSearchCommits = []
+                activeServerQuery = nil
+                historySearchError = nil
+                isSearchingHistory = false
+                serverSearchVersion &+= 1
+            }
+            return
+        }
+
+        let repo = self.repo
+        let ref = self.branchFilter
+        let includeRemotes = self.showRemoteBranches
+        let refs = self.refs
+        let head = self.headSHA
+        let paletteSize = Palette.lanes.count
+
+        isSearchingHistory = true
+        historySearchError = nil
+
+        historySearchTask = Task { [weak self] in
+            if !immediate {
+                try? await Task.sleep(for: .milliseconds(260))
+                guard !Task.isCancelled else { return }
+            }
+            do {
+                let list = try await repo.searchLog(query, ref: ref, includeRemotes: includeRemotes)
+                guard !Task.isCancelled else { return }
+                let derived = await Task.detached(priority: .userInitiated) {
+                    Self.deriveHistory(list: list, refs: refs, showRemote: includeRemotes, head: head,
+                                       previous: [], previousHead: nil, paletteSize: paletteSize)
+                        ?? ([], .empty)
+                }.value
+                guard !Task.isCancelled, let self, generation == self.historySearchGeneration else { return }
+                AvatarStore.shared.register(commits: derived.commits, remotes: self.remotes)
+                self.serverSearchCommits = derived.commits
+                self.serverSearchHistory = derived.history
+                self.activeServerQuery = query
+                self.historySearchError = nil
+                self.isSearchingHistory = false
+                self.serverSearchVersion &+= 1
+            } catch is CancellationError {
+                return
+            } catch {
+                guard !Task.isCancelled, let self, generation == self.historySearchGeneration else { return }
+                self.serverSearchCommits = []
+                self.serverSearchHistory = .empty
+                self.activeServerQuery = query
+                self.historySearchError = error.localizedDescription
+                self.isSearchingHistory = false
+                self.serverSearchVersion &+= 1
+            }
+        }
     }
 
     func focusDiffFind() {
@@ -614,6 +734,9 @@ final class RepositoryStore {
             if commits != derived.commits { commits = derived.commits }
             history = derived.history
             historyVersion += 1
+            if historySearch.requiresServerSearch {
+                scheduleHistorySearch(immediate: true)
+            }
         } catch {
             show(error)
         }

@@ -104,8 +104,18 @@ struct HistoryModel: Sendable {
 private final class CommitGraphProjectionCache {
     private var projection = CommitGraphProjection()
 
-    func resolve(history: HistoryModel, historyVersion: Int, searchText: String) -> CommitGraphProjection {
-        projection.update(history: history, historyVersion: historyVersion, rawSearchText: searchText)
+    func resolve(
+        history: HistoryModel,
+        historyVersion: Int,
+        searchText: String,
+        serverHistory: HistoryModel?,
+        serverVersion: Int
+    ) -> CommitGraphProjection {
+        if let serverHistory {
+            projection.updateServerResults(history: serverHistory, serverVersion: serverVersion)
+        } else {
+            projection.update(history: history, historyVersion: historyVersion, rawSearchText: searchText)
+        }
         return projection
     }
 }
@@ -128,6 +138,7 @@ struct CommitGraphView: View {
     @State private var showHardReset = false
     @State private var detachTarget: Commit?
     @State private var showDetachConfirm = false
+    @State private var showSearchFilters = false
 
     /// Width tiers, updated only when a threshold is crossed (never per resize frame).
     @State private var listTier = ListTier.wide
@@ -149,15 +160,22 @@ struct CommitGraphView: View {
     private var indexByID: [String: Int] { store.history.indexByID }
 
     var body: some View {
+        let isServerMode = store.historySearch.requiresServerSearch
         let projection = projectionCache.resolve(
             history: store.history,
             historyVersion: store.historyVersion,
-            searchText: store.searchText
+            searchText: store.searchText,
+            serverHistory: isServerMode ? (store.serverSearchHistory ?? .empty) : nil,
+            serverVersion: store.serverSearchVersion
         )
-        let cols = columns(isSearching: projection.isSearching)
+        let cols = columns(isSearching: projection.isSearching || isServerMode)
 
         VStack(spacing: 0) {
-            headerBar(displayedCount: projection.commits.count, totalCount: rows.count, isSearching: projection.isSearching)
+            headerBar(displayedCount: projection.commits.count, totalCount: rows.count, isSearching: projection.isSearching || isServerMode)
+            if isServerMode || (!store.searchText.trimmingCharacters(in: .whitespaces).isEmpty && rows.count >= HistorySettings.limit()) {
+                Divider()
+                activeSearchBar(displayedCount: projection.commits.count, totalCount: rows.count, isServerMode: isServerMode)
+            }
             if let first = store.selectedCommitID, let second = store.secondarySelectedCommitID, first != second {
                 Divider()
                 compareSelectionBar(first: first, second: second)
@@ -278,7 +296,12 @@ struct CommitGraphView: View {
             if (store.isLoading || !store.hasLoadedOnce) && totalCount == 0 {
                 ProgressView().controlSize(.small)
             } else if showCount {
-                Text(verbatim: isSearching ? "\(displayedCount) of \(totalCount)" : "\(totalCount) commits")
+                let countText: String = if store.historySearch.requiresServerSearch {
+                    store.isSearchingHistory ? "Searching…" : "\(displayedCount) match\(displayedCount == 1 ? "" : "es")"
+                } else {
+                    isSearching ? "\(displayedCount) of \(totalCount)" : "\(totalCount) commits"
+                }
+                Text(verbatim: countText)
                     .appFont(.caption)
                     .monospacedDigit()
                     .foregroundStyle(.tertiary)
@@ -287,6 +310,8 @@ struct CommitGraphView: View {
             }
 
             searchField(width: searchWidth)
+
+            filterButton
 
             InspectorStyleToggle(styleRaw: $inspectorStyleRaw)
         }
@@ -340,33 +365,227 @@ struct CommitGraphView: View {
     }
 
     private func searchField(width: CGFloat?) -> some View {
-        HStack(spacing: Spacing.s) {
-            Image(systemName: "magnifyingglass").foregroundStyle(.secondary).appFont(.caption)
-            TextField("Search message, author, SHA", text: $store.searchText)
+        let mode = store.historySearch.mode
+        return HStack(spacing: Spacing.s) {
+            Menu {
+                ForEach(HistorySearchMode.allCases) { option in
+                    Button {
+                        store.setHistorySearchMode(option)
+                        searchFocused = true
+                    } label: {
+                        if option == mode {
+                            Label(option.title, systemImage: "checkmark")
+                        } else {
+                            Label(option.title, systemImage: option.symbol)
+                        }
+                    }
+                }
+            } label: {
+                HStack(spacing: 3) {
+                    Image(systemName: mode.symbol)
+                        .appFont(.caption)
+                        .foregroundStyle(mode.isServerOnly ? Palette.accent : .secondary)
+                    if mode.isServerOnly {
+                        Text(mode.shortBadge)
+                            .appFont(.micro, .semibold, design: mode == .content || mode == .regex ? .monospaced : .default)
+                            .foregroundStyle(Palette.accent)
+                            .fixedSize()
+                    }
+                    Image(systemName: "chevron.down")
+                        .appFont(.nano, .semibold)
+                        .foregroundStyle(.tertiary)
+                }
+                .contentShape(Rectangle())
+            }
+            .menuStyle(.button)
+            .buttonStyle(.plain)
+            .menuIndicator(.hidden)
+            .fixedSize()
+            .pointingHandCursor()
+            .help("Search Mode: \(mode.title)")
+
+            TextField(mode.placeholder, text: $store.searchText)
                 .textFieldStyle(.plain)
                 .appFont(.control)
                 .focused($searchFocused)
+                .onSubmit {
+                    store.triggerFullHistorySearch()
+                }
                 .onKeyPress(.escape) {
-                    if !store.searchText.isEmpty {
-                        store.searchText = ""
+                    if store.historySearch.isActive || store.historySearch.mode != .quick {
+                        store.clearHistorySearch()
                     } else {
                         searchFocused = false
                         focusListToken &+= 1
                     }
                     return .handled
                 }
-            if !store.searchText.isEmpty {
-                Button { store.searchText = "" } label: {
+
+            if store.isSearchingHistory {
+                ProgressView()
+                    .controlSize(.mini)
+                    .scaleEffect(0.75)
+            } else if !store.searchText.isEmpty || mode != .quick {
+                Button { store.clearHistorySearch() } label: {
                     Image(systemName: "xmark.circle.fill").foregroundStyle(.secondary)
                 }
                 .buttonStyle(.plain)
+                .pointingHandCursor()
             }
         }
         .padding(.horizontal, Spacing.l).padding(.vertical, 5)
-        .frame(width: width)
-        .frame(minWidth: width == nil ? 120 : nil)
+        .frame(width: width.map { $0 + (mode.isServerOnly ? 32 : 12) })
+        .frame(minWidth: width == nil ? 140 : nil)
         .glassCapsule()
-        .help("Search commits (⌘F)")
+        .help("Search commits (⌘F). Press Return to search full Git history.")
+    }
+
+    private var filterButton: some View {
+        let count = store.historySearch.activeFilterCount
+        return Button {
+            showSearchFilters.toggle()
+        } label: {
+            HStack(spacing: Spacing.xxs) {
+                Image(systemName: count > 0 ? "line.3.horizontal.decrease.circle.fill" : "line.3.horizontal.decrease.circle")
+                    .appFont(.control)
+                    .foregroundStyle(count > 0 ? Palette.accent : .secondary)
+                if count > 0 {
+                    Text("\(count)")
+                        .appFont(.micro, .semibold)
+                        .monospacedDigit()
+                        .foregroundStyle(Palette.accent)
+                }
+            }
+            .padding(.horizontal, Spacing.s)
+            .padding(.vertical, Spacing.xs + 1)
+            .background(count > 0 ? Palette.accent.opacity(0.14) : Color.primary.opacity(0.06), in: Capsule())
+            .overlay(Capsule().strokeBorder(count > 0 ? Palette.accent.opacity(0.32) : Color.primary.opacity(0.10), lineWidth: 0.5))
+            .contentShape(Capsule())
+        }
+        .buttonStyle(.plain)
+        .fixedSize()
+        .pointingHandCursor()
+        .help("History Search Filters (author, path, date range)")
+        .popover(isPresented: $showSearchFilters, arrowEdge: .bottom) {
+            HistorySearchFilterPopover(store: store, onDismiss: { showSearchFilters = false })
+        }
+    }
+
+    private func activeSearchBar(displayedCount: Int, totalCount: Int, isServerMode: Bool) -> some View {
+        let q = store.historySearch
+        return HStack(spacing: Spacing.m) {
+            if isServerMode {
+                ScrollView(.horizontal) {
+                    HStack(spacing: Spacing.s) {
+                        Label(q.mode == .quick ? "Full History" : q.mode.title, systemImage: q.mode.symbol)
+                            .appFont(.micro, .semibold)
+                            .foregroundStyle(Palette.accent)
+                            .padding(.horizontal, Spacing.m)
+                            .padding(.vertical, Spacing.xxs)
+                            .background(Palette.accent.opacity(0.14), in: Capsule())
+
+                        if !q.trimmedAuthor.isEmpty {
+                            removableFilterChip("Author: \(q.trimmedAuthor)") {
+                                store.historySearch.authorFilter = ""
+                                store.scheduleHistorySearch(immediate: true)
+                            }
+                        }
+                        if !q.trimmedPath.isEmpty {
+                            removableFilterChip("Path: \(q.trimmedPath)") {
+                                store.historySearch.pathFilter = ""
+                                store.scheduleHistorySearch(immediate: true)
+                            }
+                        }
+                        if let since = q.sinceDate {
+                            removableFilterChip("After: \(since.shortGraphDate)") {
+                                store.historySearch.sinceDate = nil
+                                store.scheduleHistorySearch(immediate: true)
+                            }
+                        }
+                        if let until = q.untilDate {
+                            removableFilterChip("Before: \(until.shortGraphDate)") {
+                                store.historySearch.untilDate = nil
+                                store.scheduleHistorySearch(immediate: true)
+                            }
+                        }
+                        if q.caseSensitive {
+                            removableFilterChip("Case Sensitive") {
+                                store.historySearch.caseSensitive = false
+                                store.scheduleHistorySearch(immediate: true)
+                            }
+                        }
+                    }
+                }
+                .scrollIndicators(.never)
+
+                Spacer(minLength: Spacing.s)
+
+                if let err = store.historySearchError {
+                    Text(err)
+                        .appFont(.caption)
+                        .foregroundStyle(Palette.critical)
+                        .lineLimit(1)
+                } else if store.isSearchingHistory {
+                    Text("Searching full repository history…")
+                        .appFont(.caption)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                } else {
+                    Text(displayedCount >= q.limit
+                         ? "Showing first \(displayedCount) matches"
+                         : "\(displayedCount) match\(displayedCount == 1 ? "" : "es") in full history")
+                        .appFont(.caption)
+                        .monospacedDigit()
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                        .fixedSize()
+                }
+
+                Button("Clear") {
+                    store.clearHistorySearch()
+                }
+                .glassButtonStyle()
+                .controlSize(.small)
+                .pointingHandCursor()
+            } else {
+                Text("Searching \(totalCount) loaded commits")
+                    .appFont(.caption)
+                    .foregroundStyle(.secondary)
+                Spacer()
+                Button {
+                    store.triggerFullHistorySearch()
+                } label: {
+                    Label("Search Full History (↵)", systemImage: "sparkle.magnifyingglass")
+                        .appFont(.caption, .medium)
+                }
+                .glassButtonStyle()
+                .controlSize(.small)
+                .pointingHandCursor()
+            }
+        }
+        .padding(.horizontal, Spacing.xl)
+        .padding(.vertical, Spacing.s)
+        .background(Palette.surface)
+        .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
+        .clipped()
+    }
+
+    private func removableFilterChip(_ label: String, onRemove: @escaping () -> Void) -> some View {
+        HStack(spacing: Spacing.xs) {
+            Text(label)
+                .appFont(.micro, .medium)
+                .lineLimit(1)
+            Button(action: onRemove) {
+                Image(systemName: "xmark")
+                    .appFont(.nano, .bold)
+                    .foregroundStyle(.secondary)
+            }
+            .buttonStyle(.plain)
+            .pointingHandCursor()
+        }
+        .padding(.horizontal, Spacing.m)
+        .padding(.vertical, Spacing.xxs)
+        .background(Color.primary.opacity(0.07), in: Capsule())
     }
 
     // MARK: Columns
@@ -411,8 +630,40 @@ struct CommitGraphView: View {
                 ContentUnavailableView("No Commits", systemImage: "point.topleft.down.to.point.bottomright.curvepath",
                                        description: Text("This repository has no commits yet."))
             }
+        } else if let error = store.historySearchError {
+            ContentUnavailableView("Search Failed", systemImage: "exclamationmark.triangle",
+                                   description: Text(error))
+        } else if store.isSearchingHistory && projection.commits.isEmpty {
+            VStack(spacing: Spacing.m) {
+                ProgressView()
+                Text("Searching repository history…")
+                    .appFont(.control)
+                    .foregroundStyle(.secondary)
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
         } else if projection.commits.isEmpty {
-            ContentUnavailableView.search(text: store.searchText)
+            ContentUnavailableView {
+                Label("No Matching Commits", systemImage: "magnifyingglass")
+            } description: {
+                if store.historySearch.requiresServerSearch {
+                    Text("No commits matched your search across the repository history.")
+                } else {
+                    Text("No matches for “\(store.searchText)” in the \(rows.count) loaded commits.")
+                }
+            } actions: {
+                if !store.historySearch.requiresServerSearch && !store.searchText.trimmingCharacters(in: .whitespaces).isEmpty {
+                    Button("Search Full History") {
+                        store.triggerFullHistorySearch()
+                    }
+                    .glassButtonStyle(prominent: true)
+                    .pointingHandCursor()
+                }
+                Button("Clear Search") {
+                    store.clearHistorySearch()
+                }
+                .glassButtonStyle()
+                .pointingHandCursor()
+            }
         } else {
             CommitGraphListHost(
                 store: store,
