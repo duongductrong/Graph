@@ -31,11 +31,11 @@ final class MenuBarCompanionController: NSObject, NSPopoverDelegate {
         guard statusItem == nil else { return }
         let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
         if let button = item.button {
-            let image = NSImage(
-                systemSymbolName: "point.3.connected.trianglepath.dotted",
-                accessibilityDescription: "Graph Quick Commit"
-            )
+            let image = NSImage(named: "MenuBarIcon")
+                ?? NSImage(systemSymbolName: "point.3.connected.trianglepath.dotted", accessibilityDescription: "Graph Quick Commit")
+            image?.size = NSSize(width: 18, height: 18)
             image?.isTemplate = true
+            image?.accessibilityDescription = "Graph Quick Commit"
             button.image = image
             button.toolTip = "Graph Quick Commit (\(QuickCommitSettings.shortcut().displayString))"
             button.target = self
@@ -130,12 +130,20 @@ struct MenuBarCompanionView: View {
 
     private var header: some View {
         HStack(spacing: Spacing.m) {
-            VStack(alignment: .leading, spacing: 2) {
-                Text("Graph")
-                    .appFont(.body, .semibold)
-                Text(subtitle)
-                    .appFont(.micro)
-                    .foregroundStyle(.secondary)
+            HStack(spacing: Spacing.s) {
+                Image("MenuBarIcon")
+                    .renderingMode(.template)
+                    .resizable()
+                    .scaledToFit()
+                    .frame(width: 16, height: 16)
+                    .foregroundStyle(.primary)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Graph")
+                        .appFont(.body, .semibold)
+                    Text(subtitle)
+                        .appFont(.micro)
+                        .foregroundStyle(.secondary)
+                }
             }
             Spacer()
             if isScanning {
