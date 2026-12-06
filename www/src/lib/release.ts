@@ -7,6 +7,7 @@ export interface ReleaseMeta {
   build: string
   minMacOS: string
   downloadUrl: string
+  comingSoon: boolean
   copyright: string
   changelogEntries: Array<{
     version: string
@@ -21,6 +22,7 @@ const FALLBACK_META: ReleaseMeta = {
   build: '1',
   minMacOS: 'macOS 14+',
   downloadUrl: '/changelog',
+  comingSoon: true,
   copyright: '© 2026 Trong Duong',
   changelogEntries: [
     {

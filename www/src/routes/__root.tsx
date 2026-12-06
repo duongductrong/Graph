@@ -6,6 +6,7 @@ import {
   createRootRoute,
   useRouterState,
 } from '@tanstack/react-router'
+import { DownloadModalProvider } from '~/components/DownloadModal'
 import appCss from '~/styles/app.css?url'
 
 export const Route = createRootRoute({
@@ -73,7 +74,9 @@ function RootComponent() {
 
   return (
     <RootDocument>
-      <Outlet />
+      <DownloadModalProvider>
+        <Outlet />
+      </DownloadModalProvider>
     </RootDocument>
   )
 }

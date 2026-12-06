@@ -469,7 +469,7 @@ export function BottomCta({ meta }: { meta: ReleaseMeta }) {
       </div>
 
       <div className="flex flex-wrap items-center gap-2.5 shrink-0">
-        <DownloadButton href={meta.downloadUrl} label="Download" />
+        <DownloadButton meta={meta} label="Download" />
       </div>
     </section>
   )

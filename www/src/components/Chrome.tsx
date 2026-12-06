@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react'
 import { Link } from '@tanstack/react-router'
+import { useDownloadModal } from '~/components/DownloadModal'
 import { ArrowDownIcon, GraphMark } from '~/components/Icons'
 import type { ReleaseMeta } from '~/lib/release'
 
@@ -94,17 +95,37 @@ export function useThemeToggle() {
 
 export function DownloadButton({
   href,
+  meta,
   label = 'Download',
   className = '',
 }: {
-  href: string
+  href?: string
+  meta?: ReleaseMeta
   label?: string
   className?: string
 }) {
-  const external = href.startsWith('http')
+  const { openDownloadModal } = useDownloadModal()
+
+  if (meta) {
+    return (
+      <button
+        type="button"
+        onClick={() => openDownloadModal(meta)}
+        className={`btn-download border-0 ${className}`}
+      >
+        <span className="dl-icon-wrap">
+          <ArrowDownIcon className="w-[17px] h-[17px]" />
+        </span>
+        <span>{label}</span>
+      </button>
+    )
+  }
+
+  const targetHref = href ?? '/changelog'
+  const external = targetHref.startsWith('http')
   return (
     <a
-      href={href}
+      href={targetHref}
       target={external ? '_blank' : undefined}
       rel={external ? 'noreferrer' : undefined}
       className={`btn-download ${className}`}
@@ -126,6 +147,7 @@ export function TopNav({
 }) {
   const [scrolledPastHero, setScrolledPastHero] = useState(alwaysVisible)
   const { preference, theme, toggle } = useThemeToggle()
+  const { openDownloadModal } = useDownloadModal()
 
   useEffect(() => {
     if (alwaysVisible) {
@@ -237,15 +259,14 @@ export function TopNav({
               </svg>
             )}
           </button>
-          <a
-            href={meta.downloadUrl}
-            target={meta.downloadUrl.startsWith('http') ? '_blank' : undefined}
-            rel={meta.downloadUrl.startsWith('http') ? 'noreferrer' : undefined}
-            className="btn-pill-nav"
+          <button
+            type="button"
+            onClick={() => openDownloadModal(meta)}
+            className="btn-pill-nav border-0 cursor-pointer"
           >
             <ArrowDownIcon className="w-3.5 h-3.5" />
             <span>Download</span>
-          </a>
+          </button>
         </div>
       </div>
     </header>

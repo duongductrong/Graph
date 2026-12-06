@@ -106,7 +106,7 @@ export function HeroSection({ meta }: { meta: ReleaseMeta }) {
           </h1>
 
           <div className="mt-8 flex items-center gap-2.5">
-            <DownloadButton href={meta.downloadUrl} label="Download" />
+            <DownloadButton meta={meta} label="Download" />
           </div>
 
           <div className="mt-8 flex items-center gap-x-3 text-[12px] text-[var(--ink-faint)] whitespace-nowrap">
