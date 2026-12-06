@@ -1,6 +1,7 @@
 import { createServerFn } from '@tanstack/react-start'
 import fs from 'node:fs/promises'
 import path from 'node:path'
+import { withBase } from '~/lib/base'
 
 export interface ReleaseMeta {
   version: string
@@ -21,7 +22,7 @@ const FALLBACK_META: ReleaseMeta = {
   version: '1.0.0',
   build: '1',
   minMacOS: 'macOS 14+',
-  downloadUrl: '/changelog',
+  downloadUrl: withBase('/changelog'),
   comingSoon: true,
   copyright: '© 2026 Trong Duong',
   changelogEntries: [

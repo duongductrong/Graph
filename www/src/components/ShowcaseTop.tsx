@@ -1,6 +1,7 @@
 import { useState } from 'react'
 import { Link } from '@tanstack/react-router'
 import { MonoIcon } from '~/components/Icons'
+import { withBase } from '~/lib/base'
 
 /* ============================================================================
    SECTION 2 — Midnight Slate Editorial Intro Card (#12151e, matched to Graph.app)
@@ -44,7 +45,7 @@ export function IntroCard() {
           }}
         >
           <img
-            src="/screenshots/history.png"
+            src={withBase('/screenshots/history.png')}
             alt=""
             className="w-full h-auto block"
           />
@@ -82,7 +83,7 @@ export function SwitcherStoryRow() {
       >
         <div className="w-full max-w-[660px] rounded-[14px] overflow-hidden shadow-[0_34px_76px_-20px_rgba(0,0,0,0.22),0_0_0_0.5px_rgba(0,0,0,0.1)]">
           <img
-            src="/screenshots/switcher.png"
+            src={withBase('/screenshots/switcher.png')}
             alt="Graph light theme showing the live Repository Switcher popover over the commit graph"
             className="w-full h-auto block"
           />
@@ -166,7 +167,7 @@ const WORKFLOW_STEPS: WorkflowStep[] = [
     description:
       'Commit rows render inside an AppKit NSTableView with CoreGraphics cells and O(1) row-height math. Search full history by message, author, SHA, path, dates, or pickaxe (-S/-G), and ⌘-click any two commits to compare.',
     codeHint: 'CommitGraphTableView · Full-History Search',
-    image: '/screenshots/history.png',
+    image: withBase('/screenshots/history.png'),
     alt: 'Real Graph.app screenshot showing multi-lane colored commit graph',
   },
   {
@@ -175,7 +176,7 @@ const WORKFLOW_STEPS: WorkflowStep[] = [
     description:
       'Switch between Side by Side, Blocks, and Unified modes with Tree-sitter syntax, inline blame gutters and prior-commit navigation, find-in-diff, visual image diffs, and dedicated gitlink cards for submodules.',
     codeHint: 'DiffParser + Blame + Tree-sitter',
-    image: '/screenshots/diff-window.png',
+    image: withBase('/screenshots/diff-window.png'),
     alt: 'Real Graph.app screenshot showing standalone side-by-side diff window with file history',
   },
   {
@@ -184,7 +185,7 @@ const WORKFLOW_STEPS: WorkflowStep[] = [
     description:
       'Hover any hunk or line for glass actions that never shift layout height, discard or delete unstaged files with ⌘⌫, craft scoped stashes, and reorder history with an interactive rebase sheet.',
     codeHint: 'HunkPatch + InteractiveRebasePlan',
-    image: '/screenshots/changes.png',
+    image: withBase('/screenshots/changes.png'),
     alt: 'Real Graph.app screenshot showing Working Copy changes with inline hunk actions',
   },
   {
@@ -193,7 +194,7 @@ const WORKFLOW_STEPS: WorkflowStep[] = [
     description:
       'Inspect Current HEAD (blue A) and Incoming (purple B) beside the live merged result and Base. Recover lost commits with a virtualized 500-row paged Reflog, dangling detection, and one-click undo.',
     codeHint: 'ConflictParser + Reflog Recovery',
-    image: '/screenshots/merge.png',
+    image: withBase('/screenshots/merge.png'),
     alt: 'Real Graph.app screenshot showing three-way merge conflict resolver',
   },
   {
@@ -202,7 +203,7 @@ const WORKFLOW_STEPS: WorkflowStep[] = [
     description:
       'Pipe staged diffs to OpenCode, Claude Code, Codex, Gemini CLI, or custom commands. Summon the floating Quick Commit panel via global shortcut, menu bar companion, or the bundled graph CLI with split commit groups.',
     codeHint: 'AIProvider + QuickCommit + graph CLI',
-    image: '/screenshots/settings-ai.png',
+    image: withBase('/screenshots/settings-ai.png'),
     alt: 'Real Graph.app screenshot showing AI Commit Message Writer settings',
     compact: true,
   },

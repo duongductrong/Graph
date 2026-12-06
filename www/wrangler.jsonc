@@ -6,9 +6,25 @@
   "compatibility_flags": ["nodejs_compat"],
   "main": "dist/server/server.js",
   "assets": {
-    "directory": "dist/client"
+    "directory": "dist/cf-assets"
   },
   "routes": [
+    {
+      "pattern": "atcharm.com/graph",
+      "zone_name": "atcharm.com"
+    },
+    {
+      "pattern": "atcharm.com/graph/*",
+      "zone_name": "atcharm.com"
+    },
+    {
+      "pattern": "www.atcharm.com/graph",
+      "zone_name": "atcharm.com"
+    },
+    {
+      "pattern": "www.atcharm.com/graph/*",
+      "zone_name": "atcharm.com"
+    },
     {
       "pattern": "graph.atcharm.com",
       "custom_domain": true

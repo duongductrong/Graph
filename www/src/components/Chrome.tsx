@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react'
 import { Link } from '@tanstack/react-router'
 import { useDownloadModal } from '~/components/DownloadModal'
 import { ArrowDownIcon, GraphMark } from '~/components/Icons'
+import { withBase } from '~/lib/base'
 import type { ReleaseMeta } from '~/lib/release'
 
 export type ThemePreference = 'system' | 'light' | 'dark'
@@ -121,7 +122,7 @@ export function DownloadButton({
     )
   }
 
-  const targetHref = href ?? '/changelog'
+  const targetHref = href ?? withBase('/changelog')
   const external = targetHref.startsWith('http')
   return (
     <a

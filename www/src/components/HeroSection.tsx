@@ -5,6 +5,7 @@ import {
   type ThemePreference,
 } from '~/components/Chrome'
 import { GraphAppIcon } from '~/components/Icons'
+import { withBase } from '~/lib/base'
 import type { ReleaseMeta } from '~/lib/release'
 
 type HeroView = 'history' | 'diff' | 'changes' | 'merge'
@@ -31,26 +32,30 @@ export function HeroSection({ meta }: { meta: ReleaseMeta }) {
     switch (view) {
       case 'history':
         return {
-          src: isDark
-            ? '/screenshots/history.png'
-            : '/screenshots/history-light.png',
+          src: withBase(
+            isDark
+              ? '/screenshots/history.png'
+              : '/screenshots/history-light.png',
+          ),
           alt: 'Graph native macOS Git client showing multi-lane Commit Graph and Liquid Glass toolbar',
         }
       case 'diff':
         return {
-          src: isDark
-            ? '/screenshots/diff-window.png'
-            : '/screenshots/diff-window-light.png',
+          src: withBase(
+            isDark
+              ? '/screenshots/diff-window.png'
+              : '/screenshots/diff-window-light.png',
+          ),
           alt: 'Graph Side-by-Side Diff Window with curved connector ribbons and File History',
         }
       case 'changes':
         return {
-          src: '/screenshots/changes.png',
+          src: withBase('/screenshots/changes.png'),
           alt: 'Graph Working Copy staging view with inline hunk controls and AI commit composer',
         }
       case 'merge':
         return {
-          src: '/screenshots/merge.png',
+          src: withBase('/screenshots/merge.png'),
           alt: 'Graph Three-Way Merge Conflict Resolver with Ours, Result, and Theirs panes',
         }
     }
@@ -207,7 +212,7 @@ export function HeroSection({ meta }: { meta: ReleaseMeta }) {
           <div className="mac-dock" aria-hidden="true">
             <div className="dock-item">
               <img
-                src={isDark ? '/dock/finder-dark.png' : '/dock/finder-light.png'}
+                src={withBase(isDark ? '/dock/finder-dark.png' : '/dock/finder-light.png')}
                 alt=""
                 width={44}
                 height={44}
@@ -218,7 +223,7 @@ export function HeroSection({ meta }: { meta: ReleaseMeta }) {
 
             <div className="dock-item">
               <img
-                src={isDark ? '/dock/safari-dark.png' : '/dock/safari-light.png'}
+                src={withBase(isDark ? '/dock/safari-dark.png' : '/dock/safari-light.png')}
                 alt=""
                 width={44}
                 height={44}
@@ -234,7 +239,7 @@ export function HeroSection({ meta }: { meta: ReleaseMeta }) {
 
             <div className="dock-item">
               <img
-                src={isDark ? '/dock/settings-dark.png' : '/dock/settings-light.png'}
+                src={withBase(isDark ? '/dock/settings-dark.png' : '/dock/settings-light.png')}
                 alt=""
                 width={44}
                 height={44}
@@ -246,7 +251,7 @@ export function HeroSection({ meta }: { meta: ReleaseMeta }) {
 
             <div className="dock-item">
               <img
-                src="/dock/trash.png"
+                src={withBase('/dock/trash.png')}
                 alt=""
                 width={42}
                 height={42}

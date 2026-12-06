@@ -7,6 +7,7 @@ import {
   useRouterState,
 } from '@tanstack/react-router'
 import { DownloadModalProvider } from '~/components/DownloadModal'
+import { withBase } from '~/lib/base'
 import appCss from '~/styles/app.css?url'
 
 export const Route = createRootRoute({
@@ -29,7 +30,7 @@ export const Route = createRootRoute({
           '120 Hz commit graphs, side-by-side diffs with blame & Tree-sitter, reflog recovery, submodules, 3-way merge, Quick Commit, and local AI. Built natively in SwiftUI and AppKit.',
       },
       { property: 'og:type', content: 'website' },
-      { property: 'og:image', content: '/og-image.png' },
+      { property: 'og:image', content: 'https://atcharm.com/graph/og-image.png' },
       { property: 'og:image:type', content: 'image/png' },
       { property: 'og:image:width', content: '1200' },
       { property: 'og:image:height', content: '630' },
@@ -45,10 +46,10 @@ export const Route = createRootRoute({
         content:
           '120 Hz commit graphs, side-by-side diffs with blame & Tree-sitter, reflog recovery, submodules, 3-way merge, Quick Commit, and local AI.',
       },
-      { name: 'twitter:image', content: '/og-image.png' },
+      { name: 'twitter:image', content: 'https://atcharm.com/graph/og-image.png' },
     ],
     links: [
-      { rel: 'icon', type: 'image/svg+xml', href: '/favicon.svg' },
+      { rel: 'icon', type: 'image/svg+xml', href: withBase('/favicon.svg') },
       { rel: 'preconnect', href: 'https://fonts.googleapis.com' },
       {
         rel: 'preconnect',

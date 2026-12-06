@@ -1,6 +1,7 @@
 import { useState } from 'react'
 import { DownloadButton } from '~/components/Chrome'
 import { GraphAppIcon, GraphMark, MonoIcon } from '~/components/Icons'
+import { withBase } from '~/lib/base'
 import type { ReleaseMeta } from '~/lib/release'
 
 /* ============================================================================
@@ -13,19 +14,19 @@ const SURFACE_SHOTS: Record<
   { src: string; alt: string; compact?: boolean }
 > = {
   graph: {
-    src: '/screenshots/history-light.png',
+    src: withBase('/screenshots/history-light.png'),
     alt: 'Graph Commit Graph in Light theme on macOS 26',
   },
   diff: {
-    src: '/screenshots/diff-window.png',
+    src: withBase('/screenshots/diff-window.png'),
     alt: 'Graph Side-by-Side Diff Window with Tree-sitter syntax and File History',
   },
   merge: {
-    src: '/screenshots/merge.png',
+    src: withBase('/screenshots/merge.png'),
     alt: 'Graph Three-Way Merge Conflict Resolver',
   },
   settings: {
-    src: '/screenshots/settings-diff.png',
+    src: withBase('/screenshots/settings-diff.png'),
     alt: 'Graph native macOS Diff Settings pane',
     compact: true,
   },
@@ -150,7 +151,7 @@ export function StagingHistoryPair() {
         <div className="p-6 sm:p-9 pb-2 flex items-center justify-center min-h-[390px]">
           <div className="w-full max-w-[590px]">
             <img
-              src="/screenshots/changes.png"
+              src={withBase('/screenshots/changes.png')}
               alt="Graph Working Copy staging view showing staged/unstaged files, inline hunk actions, and commit composer with AI sparkle"
               className="real-shot"
             />
@@ -174,7 +175,7 @@ export function StagingHistoryPair() {
         <div className="p-6 sm:p-9 pb-2 flex items-center justify-center min-h-[390px]">
           <div className="w-full max-w-[590px]">
             <img
-              src="/screenshots/diff-window.png"
+              src={withBase('/screenshots/diff-window.png')}
               alt="Graph standalone Diff Window showing Side by Side Swift diff and History of Surface.swift A/B selector"
               className="real-shot"
             />
@@ -217,24 +218,24 @@ interface ToolWallSlot {
  */
 const TOOL_WALL_SLOTS: ToolWallSlot[] = [
   // Row 1 (uppermost sweep)
-  { id: 'slot-0', name: 'Cursor', src: '/tools/cursor.png', glow: 'rgba(210, 220, 240, 0.24)', lift: 18 },
-  { id: 'slot-1', name: 'Claude Code', src: '/tools/claude.png', glow: 'rgba(232, 118, 72, 0.34)', lift: 24 },
-  { id: 'slot-2', name: 'Ghostty', src: '/tools/ghostty.png', glow: 'rgba(72, 128, 255, 0.34)', lift: 20 },
-  { id: 'slot-3', name: 'VS Code', src: '/tools/vscode.png', glow: 'rgba(42, 162, 248, 0.32)', lift: 16 },
+  { id: 'slot-0', name: 'Cursor', src: withBase('/tools/cursor.png'), glow: 'rgba(210, 220, 240, 0.24)', lift: 18 },
+  { id: 'slot-1', name: 'Claude Code', src: withBase('/tools/claude.png'), glow: 'rgba(232, 118, 72, 0.34)', lift: 24 },
+  { id: 'slot-2', name: 'Ghostty', src: withBase('/tools/ghostty.png'), glow: 'rgba(72, 128, 255, 0.34)', lift: 20 },
+  { id: 'slot-3', name: 'VS Code', src: withBase('/tools/vscode.png'), glow: 'rgba(42, 162, 248, 0.32)', lift: 16 },
   // Row 2
-  { id: 'slot-4', name: 'Zed', src: '/tools/zed.png', glow: 'rgba(220, 228, 244, 0.24)', lift: 22 },
-  { id: 'slot-5', name: 'OpenCode', src: '/tools/opencode.png', glow: 'rgba(224, 220, 210, 0.24)', lift: 28 },
-  { id: 'slot-6', name: 'Xcode', src: '/tools/xcode.png', glow: 'rgba(48, 152, 255, 0.34)', lift: 22 },
-  { id: 'slot-7', name: 'iTerm2', src: '/tools/iterm.png', glow: 'rgba(54, 214, 110, 0.3)', lift: 16 },
+  { id: 'slot-4', name: 'Zed', src: withBase('/tools/zed.png'), glow: 'rgba(220, 228, 244, 0.24)', lift: 22 },
+  { id: 'slot-5', name: 'OpenCode', src: withBase('/tools/opencode.png'), glow: 'rgba(224, 220, 210, 0.24)', lift: 28 },
+  { id: 'slot-6', name: 'Xcode', src: withBase('/tools/xcode.png'), glow: 'rgba(48, 152, 255, 0.34)', lift: 22 },
+  { id: 'slot-7', name: 'iTerm2', src: withBase('/tools/iterm.png'), glow: 'rgba(54, 214, 110, 0.3)', lift: 16 },
   // Row 3 (diagonal edge hugging the right side)
   { id: 'slot-8' },
-  { id: 'slot-9', name: 'Codex', src: '/tools/chatgpt.png', glow: 'rgba(228, 232, 240, 0.26)', lift: 22 },
-  { id: 'slot-10', name: 'Antigravity', src: '/tools/antigravity.png', glow: 'rgba(92, 164, 255, 0.32)', lift: 26 },
-  { id: 'slot-11', name: 'Terminal', src: '/tools/terminal.png', glow: 'rgba(210, 216, 224, 0.22)', lift: 18 },
+  { id: 'slot-9', name: 'Codex', src: withBase('/tools/chatgpt.png'), glow: 'rgba(228, 232, 240, 0.26)', lift: 22 },
+  { id: 'slot-10', name: 'Antigravity', src: withBase('/tools/antigravity.png'), glow: 'rgba(92, 164, 255, 0.32)', lift: 26 },
+  { id: 'slot-11', name: 'Terminal', src: withBase('/tools/terminal.png'), glow: 'rgba(210, 216, 224, 0.22)', lift: 18 },
   // Row 4 (quiet architectural fade-out sockets along the lower diagonal)
   { id: 'slot-12' },
   { id: 'slot-13' },
-  { id: 'slot-14', name: 'Graph', src: '/icon-dark.png', glow: 'rgba(56, 112, 255, 0.34)', lift: 20 },
+  { id: 'slot-14', name: 'Graph', src: withBase('/icon-dark.png'), glow: 'rgba(56, 112, 255, 0.34)', lift: 20 },
   { id: 'slot-15' },
 ]
 

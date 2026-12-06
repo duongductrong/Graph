@@ -1,4 +1,5 @@
 import type { SVGProps } from 'react'
+import { withBase } from '~/lib/base'
 
 /**
  * Official Graph silhouette mark from Graph/Resources/AppIcon.icon/Assets/logo.svg
@@ -41,7 +42,7 @@ export function GraphAppIcon({
   if (variant === 'light') {
     return (
       <img
-        src="/icon-light.png"
+        src={withBase('/icon-light.png')}
         alt="Graph app icon"
         width={size}
         height={size}
@@ -54,7 +55,7 @@ export function GraphAppIcon({
   if (variant === 'dark') {
     return (
       <img
-        src="/icon-dark.png"
+        src={withBase('/icon-dark.png')}
         alt="Graph app icon"
         width={size}
         height={size}
@@ -70,14 +71,14 @@ export function GraphAppIcon({
       style={{ width: size, height: size }}
     >
       <img
-        src="/icon-light.png"
+        src={withBase('/icon-light.png')}
         alt="Graph app icon"
         width={size}
         height={size}
         className="app-icon-light w-full h-full drop-shadow-[0_12px_24px_rgba(0,22,120,0.14)]"
       />
       <img
-        src="/icon-dark.png"
+        src={withBase('/icon-dark.png')}
         alt="Graph app icon"
         width={size}
         height={size}

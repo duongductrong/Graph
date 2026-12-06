@@ -9,6 +9,7 @@ import {
 } from 'react'
 import { Link } from '@tanstack/react-router'
 import { useThemeToggle } from '~/components/Chrome'
+import { withBase } from '~/lib/base'
 import { GraphAppIcon } from '~/components/Icons'
 import type { ReleaseMeta } from '~/lib/release'
 
@@ -351,7 +352,7 @@ function DownloadModal({
                 <MiniWindowChrome title="Applications" />
                 <div className="px-4 py-4 flex items-center justify-center gap-3.5">
                   <img
-                    src={isDark ? '/dock/safari-dark.png' : '/dock/safari-light.png'}
+                    src={withBase(isDark ? '/dock/safari-dark.png' : '/dock/safari-light.png')}
                     alt=""
                     width={36}
                     height={36}
@@ -369,7 +370,7 @@ function DownloadModal({
                   </div>
 
                   <img
-                    src={isDark ? '/dock/settings-dark.png' : '/dock/settings-light.png'}
+                    src={withBase(isDark ? '/dock/settings-dark.png' : '/dock/settings-light.png')}
                     alt=""
                     width={36}
                     height={36}

@@ -4,7 +4,7 @@
   "type": "module",
   "scripts": {
     "dev": "vite dev --port 3000",
-    "build": "vite build",
+    "build": "vite build && rm -rf dist/cf-assets && mkdir -p dist/cf-assets/graph && cp -R dist/client/. dist/cf-assets/graph/",
     "deploy": "./deploy.sh",
     "preview": "vite preview --port 3000",
     "typecheck": "tsc --noEmit"

@@ -1,4 +1,4 @@
-import { createRouter } from '@tanstack/react-router'
+import { Link, createRouter } from '@tanstack/react-router'
 import { routeTree } from './routeTree.gen'
 
 export function getRouter() {
@@ -14,9 +14,9 @@ export function getRouter() {
         <h1 className="text-3xl tracking-[-0.03em] text-[var(--ink)]">
           Page not found.
         </h1>
-        <a href="/" className="btn-pill btn-pill-secondary mt-2">
+        <Link to="/" className="btn-pill btn-pill-secondary mt-2">
           Back to Graph
-        </a>
+        </Link>
       </main>
     ),
   })
