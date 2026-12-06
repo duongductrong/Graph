@@ -300,6 +300,18 @@ export function Footer({ meta }: { meta: ReleaseMeta }) {
         >
           Changelog
         </Link>
+        <a
+          href="https://atcharm.com/terms"
+          className="hover:text-[var(--ink)] transition-colors no-underline"
+        >
+          Terms
+        </a>
+        <a
+          href="https://atcharm.com/privacy"
+          className="hover:text-[var(--ink)] transition-colors no-underline"
+        >
+          Privacy
+        </a>
         <span className="text-[var(--ink-faint)]">{meta.copyright}</span>
       </div>
     </footer>
