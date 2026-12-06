@@ -125,7 +125,7 @@ enum QuickCommitSettings {
     static let hotKeyEnabledDefault = true
     static let hotKeyDataKey = "graph.quickCommit.hotKeyData"
     static let autoGenerateAIKey = "graph.quickCommit.autoGenerateAI"
-    static let autoGenerateAIDefault = true
+    static let autoGenerateAIDefault = false
     static let showAISummaryKey = "graph.quickCommit.showAISummary"
     static let showAISummaryDefault = true
     static let closeAfterCommitKey = "graph.quickCommit.closeAfterCommit"

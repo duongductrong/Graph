@@ -28,15 +28,19 @@ final class GlobalShortcutTests: XCTestCase {
         defer { defaults.removePersistentDomain(forName: suite) }
 
         XCTAssertEqual(QuickCommitSettings.shortcut(defaults), .defaultQuickCommit)
+        XCTAssertFalse(QuickCommitSettings.autoGeneratesAI(defaults))
         let custom = GlobalShortcut(
             keyCode: 8,
             carbonModifiers: GlobalShortcut.CarbonModifier.option | GlobalShortcut.CarbonModifier.shift
         )
         QuickCommitSettings.saveShortcut(custom, defaults: defaults)
+        defaults.set(true, forKey: QuickCommitSettings.autoGenerateAIKey)
         XCTAssertEqual(QuickCommitSettings.shortcut(defaults), custom)
+        XCTAssertTrue(QuickCommitSettings.autoGeneratesAI(defaults))
 
         QuickCommitSettings.resetDefaults(defaults)
         XCTAssertEqual(QuickCommitSettings.shortcut(defaults), .defaultQuickCommit)
+        XCTAssertFalse(QuickCommitSettings.autoGeneratesAI(defaults))
     }
 }
 
