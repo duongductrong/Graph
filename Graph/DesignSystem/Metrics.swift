@@ -73,7 +73,8 @@ enum Sizing {
     /// Every form sheet has the same width.
     static let sheetWidth: CGFloat = 460
     /// Every Settings pane has the same size, so switching panes never makes the window jump; longer panes scroll.
-    static let settingsSize = CGSize(width: 600, height: 560)
+    /// Wide enough for all toolbar tabs (including License & Open Source) without overflowing into `>>`.
+    static let settingsSize = CGSize(width: 680, height: 560)
     /// The reader for a full licence text; sized for 80-column text at the label size.
     static let licenseSheetSize = CGSize(width: 600, height: 500)
     /// The app icon where Graph introduces itself in Settings.

@@ -3,7 +3,7 @@ import SwiftUI
 
 /// The panes of the Settings window, in toolbar order.
 enum SettingsPane: String, CaseIterable, Identifiable {
-    case general, appearance, history, diff, git, accounts, ai, licenses
+    case general, appearance, history, diff, git, accounts, ai, license, licenses
 
     static let storageKey = "graph.settings.pane"
 
@@ -18,7 +18,8 @@ enum SettingsPane: String, CaseIterable, Identifiable {
         case .git: "Git"
         case .accounts: "Accounts"
         case .ai: "AI"
-        case .licenses: "Licenses"
+        case .license: "License"
+        case .licenses: "Open Source"
         }
     }
 
@@ -31,6 +32,7 @@ enum SettingsPane: String, CaseIterable, Identifiable {
         case .git: "arrow.triangle.branch"
         case .accounts: "person.crop.circle"
         case .ai: "sparkles"
+        case .license: "key.fill"
         case .licenses: "doc.text"
         }
     }
@@ -60,6 +62,7 @@ struct SettingsView: View {
         case .git: GitSettingsView()
         case .accounts: AccountsSettingsView()
         case .ai: AISettingsView()
+        case .license: LicenseSettingsView()
         case .licenses: LicensesSettingsView()
         }
     }

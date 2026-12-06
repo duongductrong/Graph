@@ -22,9 +22,14 @@ final class ThirdPartyComponentsTests: XCTestCase {
         XCTAssertFalse(pins.isEmpty)
         for pin in pins {
             let location = try XCTUnwrap(pin["repositoryURL"] as? String ?? pin["location"] as? String)
+            let normalizedURL = location.replacingOccurrences(of: ".git", with: "")
+            // First-party proprietary packages owned by the same author are not third-party OSS.
+            if normalizedURL.caseInsensitiveCompare("https://github.com/atcharm/LicenseKit") == .orderedSame {
+                continue
+            }
             let version = try XCTUnwrap((pin["state"] as? [String: Any])?["version"] as? String)
             let component = ThirdPartyComponent.all.first {
-                $0.url.absoluteString.caseInsensitiveCompare(location.replacingOccurrences(of: ".git", with: "")) == .orderedSame
+                $0.url.absoluteString.caseInsensitiveCompare(normalizedURL) == .orderedSame
             }
             XCTAssertNotNil(component, "\(location) is missing from ThirdPartyComponent.all")
             XCTAssertEqual(component?.version, version, "version of \(location)")

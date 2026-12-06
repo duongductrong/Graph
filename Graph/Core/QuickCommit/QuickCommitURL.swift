@@ -6,6 +6,8 @@ enum GraphDeepLink: Equatable, Sendable {
     case quickCommit(path: URL?)
     /// Opens a repository in the main workspace window.
     case openRepo(path: URL)
+    /// Opens the license activation confirmation flow (optionally pre-filled with a key).
+    case activateLicense(key: String?)
 
     /// Parses URLs such as:
     /// - `graph://quick-commit`
@@ -42,6 +44,12 @@ enum GraphDeepLink: Equatable, Sendable {
         case "open", "open-repo":
             guard let resolvedURL else { return nil }
             return .openRepo(path: resolvedURL)
+        case "activate", "license":
+            let keyParam = components.queryItems?
+                .first(where: { $0.name == "key" || $0.name == "license" })?
+                .value?
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            return .activateLicense(key: keyParam?.isEmpty == true ? nil : keyParam)
         default:
             return nil
         }

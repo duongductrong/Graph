@@ -66,6 +66,12 @@ final class QuickCommitController: NSObject, NSWindowDelegate {
     }
 
     func present(repoURL: URL? = nil) {
+        guard LicenseStore.shared.isEntitled(to: .quickCommit) else {
+            activateWorkspaceWindow()
+            LicenseStore.shared.paywallRequest = .quickCommit
+            return
+        }
+
         if !isPresented {
             let front = NSWorkspace.shared.frontmostApplication
             if front?.bundleIdentifier != Bundle.main.bundleIdentifier {

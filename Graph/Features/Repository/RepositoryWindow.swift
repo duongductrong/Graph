@@ -5,16 +5,23 @@ import SwiftUI
 struct WorkspaceWindow: View {
     @Environment(AppState.self) private var appState
     @Environment(WorkspaceStore.self) private var workspace
+    @Environment(LicenseStore.self) private var licensing
     @Environment(\.controlActiveState) private var activeState
     @Environment(\.openWindow) private var openWindow
     @Environment(\.openSettings) private var openSettings
 
     var body: some View {
         @Bindable var workspace = workspace
+        @Bindable var licensing = licensing
 
         // One view for every state, so the split view, toolbar and tab strip stay alive across tab switches.
         RepositoryContentView(store: workspace.activeStore, workspace: workspace)
             .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .safeAreaInset(edge: .top, spacing: 0) {
+                if let banner = licensing.statusBanner {
+                    LicenseStatusBanner(banner: banner)
+                }
+            }
             .openDesignSystemOnLaunch()
         .background(WorkspaceWindowAccessor(workspace: workspace))
         .focusedSceneValue(\.repositoryStore, workspace.activeStore)
@@ -22,6 +29,7 @@ struct WorkspaceWindow: View {
         .onAppear {
             QuickCommitController.shared.openWorkspaceAction = { openWindow(id: "workspace") }
             QuickCommitController.shared.openSettingsAction = { openSettings() }
+            licensing.openSettingsAction = { openSettings() }
             if workspace.tabs.isEmpty {
                 workspace.presentOpenRepository()
             } else {
@@ -50,6 +58,25 @@ struct WorkspaceWindow: View {
         }
         // On a view of its own, so it doesn't compete with the sheets below.
         .background(Color.clear.askpassPrompts(.window))
+        .background(
+            Color.clear
+                .sheet(item: $licensing.paywallRequest) { feature in
+                    ProUpgradeSheet(feature: feature)
+                        .environment(licensing)
+                }
+        )
+        .background(
+            Color.clear
+                .sheet(isPresented: Binding(
+                    get: { licensing.pendingDeepLinkKey != nil },
+                    set: { if !$0 { licensing.pendingDeepLinkKey = nil } }
+                )) {
+                    if let key = licensing.pendingDeepLinkKey {
+                        DeepLinkActivationSheet(key: key)
+                            .environment(licensing)
+                    }
+                }
+        )
         .sheet(item: $workspace.activeSheet) { sheet in
             let defaultParent = workspace.activeStore?.repo.url.deletingLastPathComponent()
                 ?? appState.recentRepositories.first?.deletingLastPathComponent()
@@ -301,7 +328,15 @@ struct RepositoryContentView: View {
         case .changes:
             ChangesView(store: store)
         case .conflicts:
-            MergeConflictView(store: store)
+            if LicenseStore.shared.isEntitled(to: .mergeResolver) {
+                MergeConflictView(store: store)
+            } else {
+                ProFeatureGateView(
+                    feature: .mergeResolver,
+                    secondaryActionTitle: "View in Changes",
+                    secondaryAction: { store.sidebarSelection = .changes }
+                )
+            }
         case .reflog:
             ReflogView(store: store)
         case .branch, .tag, .history, .none:
@@ -356,7 +391,12 @@ private struct RepositoryPrompts: View {
                 AccountSheet(store: store, request: request)
             }
             .sheet(item: $store.worktreeEditor) { mode in
-                WorktreeEditorSheet(store: store, mode: mode)
+                if LicenseStore.shared.isEntitled(to: .worktrees) {
+                    WorktreeEditorSheet(store: store, mode: mode)
+                } else {
+                    ProUpgradeSheet(feature: .worktrees)
+                        .environment(LicenseStore.shared)
+                }
             }
             .sheet(item: $store.submoduleEditor) { mode in
                 SubmoduleEditorSheet(store: store, mode: mode)
@@ -365,7 +405,12 @@ private struct RepositoryPrompts: View {
                 StashSheet(store: store, request: request)
             }
             .sheet(item: $store.interactiveRebaseRequest) { request in
-                InteractiveRebaseSheet(store: store, request: request)
+                if LicenseStore.shared.isEntitled(to: .interactiveRebase) {
+                    InteractiveRebaseSheet(store: store, request: request)
+                } else {
+                    ProUpgradeSheet(feature: .interactiveRebase)
+                        .environment(LicenseStore.shared)
+                }
             }
             .onChange(of: store.diffRequest) { _, source in
                 guard let source else { return }
@@ -376,8 +421,9 @@ private struct RepositoryPrompts: View {
             }
             .onChange(of: store.compareRequest) { _, request in
                 guard let request else { return }
-                openWindow(id: "compare", value: request)
                 store.compareRequest = nil
+                guard LicenseStore.shared.require(.compare) else { return }
+                openWindow(id: "compare", value: request)
             }
     }
 

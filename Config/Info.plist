@@ -7,6 +7,19 @@
 	<string>$(GRAPH_UPDATE_FEED_URL)</string>
 	<key>SUPublicEDKey</key>
 	<string>$(SPARKLE_PUBLIC_ED_KEY)</string>
+	<!-- Polar licensing (public identifiers; set via `./release setup` or CI vars.GRAPH_POLAR_*). -->
+	<key>GraphPolarOrganizationID</key>
+	<string>$(GRAPH_POLAR_ORG_ID)</string>
+	<key>GraphPolarBenefitPersonalID</key>
+	<string>$(GRAPH_POLAR_BENEFIT_PERSONAL_ID)</string>
+	<key>GraphPolarBenefitLifetimeID</key>
+	<string>$(GRAPH_POLAR_BENEFIT_LIFETIME_ID)</string>
+	<key>GraphPolarBenefitTeamID</key>
+	<string>$(GRAPH_POLAR_BENEFIT_TEAM_ID)</string>
+	<key>GraphPolarCheckoutURL</key>
+	<string>$(GRAPH_POLAR_CHECKOUT_URL)</string>
+	<key>GraphPolarPortalURL</key>
+	<string>$(GRAPH_POLAR_PORTAL_URL)</string>
 	<key>CFBundleURLTypes</key>
 	<array>
 		<dict>

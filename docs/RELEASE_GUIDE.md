@@ -66,6 +66,10 @@ Lệnh tạo `.env.release` (đã gitignore). Mở file đó và điền:
 | `R2_ACCOUNT_ID`, `R2_ACCESS_KEY_ID`, `R2_SECRET_ACCESS_KEY` | Từ bước A2 |
 | `R2_BUCKET` | `graph-updates` |
 | `GRAPH_UPDATES_BASE_URL` | `https://graph-updates.<domain-của-bạn>` (không có `/` cuối) |
+| `GRAPH_POLAR_ORG_ID` | Organization UUID trên Polar (`polar.sh`) — public, nhúng vào `Info.plist` |
+| `GRAPH_POLAR_BENEFIT_PERSONAL_ID` / `_LIFETIME_ID` / `_TEAM_ID` | Benefit UUID từng gói trên Polar |
+| `GRAPH_POLAR_CHECKOUT_URL` / `GRAPH_POLAR_PORTAL_URL` | Link mua license và Customer Portal trên Polar |
+| `POLAR_SANDBOX_ORG_ID` / `POLAR_SANDBOX_BENEFIT_ID` / `POLAR_SANDBOX_KEY` | *(Chỉ dùng local)* Chạy `./release smoke-polar` test API Polar Sandbox thật, không nhúng vào bản Release |
 
 Xem danh sách chứng chỉ:
 
@@ -156,6 +160,7 @@ git add release-notes && git commit -m "docs: release notes 1.0.0" && git push
 | `./release verify` | Kiểm tra bản mới nhất: feed, DMG, Gatekeeper, staple, GitHub Release |
 | `./release github-release <version>` | Tạo lại GitHub Release nếu bước cuối lỗi |
 | `./release sync` | Đẩy `appcast.xml` đã commit lên R2 |
+| `./release smoke-polar` | Chạy smoke test thật với Polar Sandbox dùng biến `POLAR_SANDBOX_*` trong `.env.release` |
 | `./release test` | Unit test của tooling |
 
 Lần dry run đầu, `create-dmg` điều khiển Finder để dàn cửa sổ DMG; nếu macOS hỏi quyền
@@ -228,6 +233,17 @@ gh variable set GRAPH_UPDATES_BASE_URL --body https://graph-updates.<domain-củ
 
 ```bash
 gh variable set GRAPH_SIGN_IDENTITY --body AF10AF9C57A53470D88DEDF53196A0927B3E7CEF
+```
+
+**Variables cho Polar licensing** *(tuỳ chọn nếu đã chạy `./release setup` và commit vào `project.yml`; đặt trên GitHub Variables sẽ tự động override khi CI build)*:
+
+```bash
+gh variable set GRAPH_POLAR_ORG_ID --body "<polar-org-uuid>"
+gh variable set GRAPH_POLAR_BENEFIT_PERSONAL_ID --body "<benefit-personal-uuid>"
+gh variable set GRAPH_POLAR_BENEFIT_LIFETIME_ID --body "<benefit-lifetime-uuid>"
+gh variable set GRAPH_POLAR_BENEFIT_TEAM_ID --body "<benefit-team-uuid>"
+gh variable set GRAPH_POLAR_CHECKOUT_URL --body "https://..."
+gh variable set GRAPH_POLAR_PORTAL_URL --body "https://polar.sh/<org>/portal"
 ```
 
 `XCODE_VERSION` là variable tuỳ chọn (mặc định `26.4`).

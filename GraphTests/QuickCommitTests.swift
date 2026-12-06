@@ -230,6 +230,10 @@ final class QuickCommitModelTests: XCTestCase {
     }
 
     func testPanelPresentationAndLayoutDoesNotCrash() async throws {
+        let previousOverride = LicenseStore.shared.debugOverride
+        LicenseStore.shared.debugOverride = .pro
+        defer { LicenseStore.shared.debugOverride = previousOverride }
+
         let temp = try await TempRepo(initialFiles: ["a.txt": "one\n"])
         try temp.write("a.txt", "two\n")
 
