@@ -72,9 +72,12 @@ enum Sizing {
     static let progressBarWidth: CGFloat = 110
     /// Every form sheet has the same width.
     static let sheetWidth: CGFloat = 460
-    /// Every Settings pane has the same size, so switching panes never makes the window jump; longer panes scroll.
-    /// Wide enough for all toolbar tabs (including License & Open Source) without overflowing into `>>`.
-    static let settingsSize = CGSize(width: 680, height: 560)
+    /// Settings window default size: wide enough for the fixed sidebar and grouped form cards.
+    static let settingsSize = CGSize(width: 800, height: 620)
+    /// Minimum Settings window size to prevent label truncation.
+    static let settingsMinSize = CGSize(width: 700, height: 520)
+    /// Fixed sidebar width in Settings (matches Snapzy / System Settings).
+    static let settingsSidebarWidth: CGFloat = 220
     /// The reader for a full licence text; sized for 80-column text at the label size.
     static let licenseSheetSize = CGSize(width: 600, height: 500)
     /// The app icon where Graph introduces itself in Settings.

@@ -99,4 +99,43 @@ final class PreferencesTests: XCTestCase {
         let pruned = try await repo.raw(["branch", "-r"])
         XCTAssertFalse(pruned.contains("origin/gone"))
     }
+
+    func testSettingsSidebarNavigationHistoryAndPersistence() {
+        let nav = SettingsNavigationState(defaults: defaults)
+        XCTAssertEqual(nav.selectedPane, .general)
+        XCTAssertFalse(nav.canGoBack)
+        XCTAssertFalse(nav.canGoForward)
+
+        nav.select(.appearance)
+        nav.select(.git)
+        XCTAssertEqual(nav.selectedPane, .git)
+        XCTAssertEqual(defaults.string(forKey: SettingsPane.storageKey), SettingsPane.git.rawValue)
+        XCTAssertTrue(nav.canGoBack)
+        XCTAssertFalse(nav.canGoForward)
+
+        nav.goBack()
+        XCTAssertEqual(nav.selectedPane, .appearance)
+        XCTAssertTrue(nav.canGoForward)
+
+        nav.goForward()
+        XCTAssertEqual(nav.selectedPane, .git)
+        XCTAssertFalse(nav.canGoForward)
+
+        // New selection clears forward history and ignores duplicate selection.
+        nav.goBack()
+        nav.select(.appearance)
+        XCTAssertTrue(nav.canGoForward)
+        nav.select(.ai)
+        XCTAssertFalse(nav.canGoForward)
+        XCTAssertEqual(SettingsPane.lastSelected(defaults), .ai)
+    }
+
+    func testSettingsSidebarCoversEveryPaneAndMatchesKeywords() {
+        XCTAssertEqual(Set(SettingsPane.sidebarOrder), Set(SettingsPane.allCases))
+        XCTAssertEqual(SettingsPane.sidebarOrder.count, SettingsPane.allCases.count)
+        XCTAssertTrue(SettingsPane.appearance.matches("font"))
+        XCTAssertTrue(SettingsPane.git.matches("rebase"))
+        XCTAssertTrue(SettingsPane.license.matches("polar"))
+        XCTAssertFalse(SettingsPane.diff.matches("sparkle"))
+    }
 }

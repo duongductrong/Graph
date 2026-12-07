@@ -346,12 +346,12 @@ final class LicenseStore {
     }
 
     func openLicenseSettings() {
-        UserDefaults.standard.set(SettingsPane.license.rawValue, forKey: SettingsPane.storageKey)
-        NSApp.activate(ignoringOtherApps: true)
         if let openSettingsAction {
+            SettingsNavigationState.shared.select(.license)
+            NSApp.activate(ignoringOtherApps: true)
             openSettingsAction()
         } else {
-            NSApp.sendAction(Selector(("showSettingsWindow:")), to: nil, from: nil)
+            SettingsWindowController.shared.show(pane: .license)
         }
     }
 }

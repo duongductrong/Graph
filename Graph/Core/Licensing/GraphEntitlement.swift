@@ -35,17 +35,17 @@ enum GraphEntitlement: String, CaseIterable, Identifiable, Hashable, Sendable {
     var summary: String {
         switch self {
         case .aiCommit:
-            "Generate commit messages, change summaries, and split suggestions with Claude Code, Codex, Gemini CLI, OpenCode, or custom local CLIs."
+            "Commit messages and split suggestions from Claude Code, Codex, and other local CLIs."
         case .quickCommit:
-            "Summon the floating Quick Commit panel via global shortcut, menu bar companion, or `graph quick` / `graph commit`."
+            "Commit from anywhere with a global shortcut, the menu bar, or the graph CLI."
         case .mergeResolver:
-            "Resolve merge conflicts visually across Current (A), Live Result, and Incoming (B) with Base comparison."
+            "Resolve conflicts side by side across current, incoming, and base."
         case .interactiveRebase:
-            "Reorder, squash, fixup, reword, and drop commits visually without wrestling with editor scripts."
+            "Reorder, squash, reword, and drop commits without editing a todo file."
         case .worktrees:
-            "Create, switch, and manage parallel Git worktrees for multi-branch and multi-agent workflows."
+            "Work on several branches at once in parallel checkouts."
         case .compare:
-            "Compare any two branches, tags, or commits side by side in a dedicated multi-file window."
+            "Compare any two branches, tags, or commits in one window."
         case .pullRequests:
             "Inspect pull requests and review diffs natively inside Graph."
         }

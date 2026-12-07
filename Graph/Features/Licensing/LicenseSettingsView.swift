@@ -108,22 +108,32 @@ struct LicenseSettingsView: View {
                         .accessibilityHidden(true)
                 }
 
-                VStack(spacing: Spacing.xs) {
-                    HStack(spacing: Spacing.s) {
-                        Text(crestTitle)
-                            .appFont(.title, .bold)
+                // Title stands alone so it sits on the true center axis; the
+                // badges get their own centered row instead of pushing the
+                // title off-center.
+                VStack(spacing: Spacing.s) {
+                    Text(crestTitle)
+                        .appFont(.title, .bold)
+                        .multilineTextAlignment(.center)
+
+                    HStack(spacing: Spacing.xs) {
                         PlanBadge(text: planBadgeText, tint: planBadgeTint)
                         if licensing.isSandbox {
                             PlanBadge(text: "Sandbox", tint: Palette.warning)
                         }
                     }
 
-                    Text(crestSubtitle)
-                        .appFont(.control)
-                        .foregroundStyle(.secondary)
-                        .multilineTextAlignment(.center)
-                        .fixedSize(horizontal: false, vertical: true)
-                        .frame(maxWidth: 420)
+                    VStack(spacing: Spacing.xxs) {
+                        ForEach(crestSubtitleLines, id: \.self) { line in
+                            Text(line)
+                                .appFont(.control)
+                                .foregroundStyle(.secondary)
+                                .multilineTextAlignment(.center)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                    }
+                    .frame(maxWidth: 380)
+                    .padding(.top, Spacing.xxs)
                 }
 
                 if let record = paidRecord {
@@ -226,6 +236,38 @@ struct LicenseSettingsView: View {
         return nil
     }
 
+    /// Subtitle split into sentences, one per line, so wrapping never strands
+    /// a word or two on a ragged centered line.
+    private var crestSubtitleLines: [String] {
+        if licensing.isTrial {
+            if let expiry = licensing.state.effectiveExpiry {
+                return [
+                    "All Graph Pro workflows are unlocked through \(LicenseSummary.dateFormatter.string(from: expiry)).",
+                    "Core Git stays free after the trial."
+                ]
+            }
+            return ["All Graph Pro workflows are unlocked during your 14-day evaluation."]
+        }
+        if case .invalid(let record, _) = licensing.state, record.license.policy.kind == .trial {
+            return [
+                "Your 14-day Pro trial has ended.",
+                "Core Git stays free forever. Activate a license key anytime to restore Pro."
+            ]
+        }
+        if !licensing.hasProAccess, !isInvalidState {
+            return [
+                "Core Git is free forever.",
+                "Start a 14-day Pro trial or enter a Polar license key to unlock AI commits, Quick Commit, 3-way merge, rebase, worktrees, and compare."
+            ]
+        }
+        return [crestSubtitle]
+    }
+
+    private var isInvalidState: Bool {
+        if case .invalid = licensing.state { return true }
+        return false
+    }
+
     private var crestSubtitle: String {
         if licensing.isTrial {
             if let expiry = licensing.state.effectiveExpiry {
@@ -253,34 +295,45 @@ struct LicenseSettingsView: View {
         return "Core Git is free forever. Start a 14-day Pro trial or enter a Polar license key to unlock AI commits, Quick Commit, 3-way merge, rebase, worktrees, and compare."
     }
 
+    /// Shared minimum width so the crest's buttons read as a matched pair.
+    private static let crestButtonMinWidth: CGFloat = 150
+
     @ViewBuilder
     private var crestActions: some View {
-        GlassGroup(spacing: Spacing.m) {
-            HStack(spacing: Spacing.m) {
+        GlassGroup(spacing: Spacing.s) {
+            HStack(spacing: Spacing.s) {
                 if !licensing.hasProAccess, licensing.trialEligibility == .eligible {
-                    Button("Start 14-Day Free Trial") {
+                    Button {
                         Task {
                             statusBanner = nil
                             if await licensing.startTrial(dismissPresentedSheets: false) {
                                 activeSheet = .trialStarted
                             }
                         }
+                    } label: {
+                        Text("Start 14-Day Free Trial")
+                            .frame(minWidth: Self.crestButtonMinWidth)
                     }
                     .glassButtonStyle(prominent: true)
                     .pointingHandCursor()
                 }
 
                 if !licensing.hasProAccess || licensing.isTrial {
-                    Button("Activate License Key…") {
+                    Button {
                         statusBanner = nil
                         activeSheet = .activate
+                    } label: {
+                        Text("Activate License Key…")
+                            .frame(minWidth: Self.crestButtonMinWidth)
                     }
                     .glassButtonStyle(prominent: licensing.trialEligibility != .eligible)
                     .pointingHandCursor()
 
                     if licensing.checkoutURL != nil {
-                        Button("Buy Graph Pro") {
+                        Button {
                             licensing.openCheckout()
+                        } label: {
+                            Text("Buy Graph Pro").frame(minWidth: Self.crestButtonMinWidth)
                         }
                         .glassButtonStyle()
                         .pointingHandCursor()
@@ -329,7 +382,7 @@ struct LicenseSettingsView: View {
                     .pointingHandCursor()
                 }
             }
-            .controlSize(.regular)
+            .controlSize(.large)
         }
     }
 
@@ -419,31 +472,22 @@ struct LicenseSettingsView: View {
     // MARK: - Pro Capabilities
 
     private var entitlementsSection: some View {
-        Section {
-            ForEach(GraphEntitlement.shippedProFeatures) { feature in
-                let unlocked = licensing.isEntitled(to: feature)
-                HStack(spacing: Spacing.l) {
-                    ZStack {
-                        RoundedRectangle(cornerRadius: Radius.control, style: .continuous)
-                            .fill((unlocked ? Palette.accent : Color.primary).opacity(unlocked ? 0.12 : 0.05))
-                            .frame(width: 28, height: 28)
-                        Image(systemName: feature.symbol)
-                            .appFont(.control, .medium)
-                            .foregroundStyle(unlocked ? Palette.accent : .secondary)
-                    }
+        let features = GraphEntitlement.shippedProFeatures
+        let allUnlocked = features.allSatisfy { licensing.isEntitled(to: $0) }
 
-                    SettingLabel(feature.title, detail: feature.summary)
-
-                    Spacer(minLength: Spacing.m)
-
-                    Image(systemName: unlocked ? "checkmark.circle.fill" : "lock.fill")
-                        .appFont(.control)
-                        .foregroundStyle(unlocked ? AnyShapeStyle(Palette.positive) : AnyShapeStyle(.tertiary))
-                        .accessibilityLabel(unlocked ? "Unlocked" : "Pro feature")
-                }
+        return Section {
+            ForEach(features) { feature in
+                CapabilityRow(feature: feature, unlocked: licensing.isEntitled(to: feature))
             }
         } header: {
-            Text("Graph Pro Capabilities")
+            HStack(alignment: .firstTextBaseline) {
+                Text("Graph Pro Capabilities")
+                Spacer()
+                Label(allUnlocked ? "All Unlocked" : "Requires Pro",
+                      systemImage: allUnlocked ? "checkmark" : "lock.fill")
+                    .appFont(.caption, .medium)
+                    .foregroundStyle(.secondary)
+            }
         } footer: {
             Text(licensing.isPolarConfigured
                  ? "Core Git (commit graph, diff, staging, branches, stashes, blame, reflog, submodules, multi-tab workspace) is always free."
@@ -483,4 +527,46 @@ struct LicenseSettingsView: View {
         }
     }
     #endif
+}
+
+// MARK: - Capability Row
+
+/// One Pro capability, laid out like a System Settings row: a monochrome
+/// glyph on a small Liquid Glass tile, a title over a one-line caption, and a lock only
+/// when the capability is unavailable (the section header carries the
+/// "all unlocked" state, so unlocked rows stay quiet).
+private struct CapabilityRow: View {
+    let feature: GraphEntitlement
+    let unlocked: Bool
+
+    var body: some View {
+        HStack(spacing: Spacing.m) {
+            Image(systemName: feature.symbol)
+                .font(.system(size: 13, weight: .medium))
+                .symbolRenderingMode(.hierarchical)
+                .foregroundStyle(unlocked ? AnyShapeStyle(.primary) : AnyShapeStyle(.tertiary))
+                .frame(width: 28, height: 28)
+                .glassSquare(cornerRadius: 7)
+                .accessibilityHidden(true)
+
+            VStack(alignment: .leading, spacing: 1) {
+                Text(feature.title)
+                Text(feature.summary)
+                    .appFont(.caption)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(2)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+
+            Spacer(minLength: Spacing.m)
+
+            if !unlocked {
+                Image(systemName: "lock.fill")
+                    .appFont(.caption)
+                    .foregroundStyle(.tertiary)
+            }
+        }
+        .accessibilityElement(children: .combine)
+        .accessibilityValue(unlocked ? "Unlocked" : "Requires Graph Pro")
+    }
 }

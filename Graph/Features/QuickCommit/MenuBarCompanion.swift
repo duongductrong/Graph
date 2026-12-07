@@ -83,11 +83,11 @@ final class MenuBarCompanionController: NSObject, NSPopoverDelegate {
     }
 
     private func openSettings() {
-        NSApp.activate(ignoringOtherApps: true)
         if let openSettingsAction {
+            NSApp.activate(ignoringOtherApps: true)
             openSettingsAction()
         } else {
-            NSApp.sendAction(Selector(("showSettingsWindow:")), to: nil, from: nil)
+            SettingsWindowController.shared.show()
         }
     }
 

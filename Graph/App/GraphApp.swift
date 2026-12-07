@@ -71,12 +71,6 @@ struct GraphApp: App {
         }
             .defaultSize(width: 900, height: 700)
         #endif
-
-        Settings {
-            SettingsView()
-                .environment(licensing)
-                .environment(\.appearance, appearance.snapshot)
-        }
     }
 }
 
@@ -141,6 +135,12 @@ struct GraphCommands: Commands {
         CommandGroup(after: .appInfo) {
             CheckForUpdatesButton()
             LicenseMenuButton()
+        }
+        CommandGroup(replacing: .appSettings) {
+            Button("Settings…") {
+                SettingsWindowController.shared.show()
+            }
+            .keyboardShortcut(",")
         }
         CommandGroup(replacing: .newItem) {
             Button("New Tab…") {
@@ -300,11 +300,8 @@ private struct CheckForUpdatesButton: View {
 
 /// "License…" in the app menu; opens Settings directly on the License pane.
 private struct LicenseMenuButton: View {
-    @Environment(\.openSettings) private var openSettings
-
     var body: some View {
         Button(LicenseStore.shared.hasProAccess ? "Manage License…" : "License & Upgrade…") {
-            LicenseStore.shared.openSettingsAction = { openSettings() }
             LicenseStore.shared.openLicenseSettings()
         }
     }

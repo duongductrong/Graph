@@ -101,9 +101,9 @@ extension Bundle {
 }
 
 extension View {
-    /// The shared look and size of a pane.
+    /// The shared look of a pane inside the Settings split view detail column.
     func settingsPane() -> some View {
         formStyle(.grouped)
-            .frame(width: Sizing.settingsSize.width, height: Sizing.settingsSize.height)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 }

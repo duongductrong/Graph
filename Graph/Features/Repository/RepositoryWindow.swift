@@ -8,7 +8,6 @@ struct WorkspaceWindow: View {
     @Environment(LicenseStore.self) private var licensing
     @Environment(\.controlActiveState) private var activeState
     @Environment(\.openWindow) private var openWindow
-    @Environment(\.openSettings) private var openSettings
 
     var body: some View {
         @Bindable var workspace = workspace
@@ -28,8 +27,8 @@ struct WorkspaceWindow: View {
         .focusedSceneValue(\.workspaceStore, workspace)
         .onAppear {
             QuickCommitController.shared.openWorkspaceAction = { openWindow(id: "workspace") }
-            QuickCommitController.shared.openSettingsAction = { openSettings() }
-            licensing.openSettingsAction = { openSettings() }
+            QuickCommitController.shared.openSettingsAction = { SettingsWindowController.shared.show() }
+            licensing.openSettingsAction = { SettingsWindowController.shared.show(pane: .license) }
             if workspace.tabs.isEmpty {
                 workspace.presentOpenRepository()
             } else {

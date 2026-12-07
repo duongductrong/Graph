@@ -41,11 +41,12 @@ extension View {
     }
 
     /// Capsule glass button style on macOS 26, capsule bordered elsewhere.
+    /// Prominent buttons use `GlassProminentButtonStyle` so their label stays white.
     @ViewBuilder
     func glassButtonStyle(prominent: Bool = false) -> some View {
         if #available(macOS 26.0, *) {
             Group {
-                if prominent { self.buttonStyle(.glassProminent) } else { self.buttonStyle(.glass) }
+                if prominent { self.buttonStyle(GlassProminentButtonStyle()) } else { self.buttonStyle(.glass) }
             }
             .buttonBorderShape(.capsule)
         } else {
@@ -163,6 +164,21 @@ private struct NSCursorHoverModifier: ViewModifier {
 }
 
 /// Groups glass shapes so they blend/morph together on macOS 26.
+/// `.glassProminent` with a white label. On macOS 26 the system style draws its
+/// label in a vibrant light cyan over the accent fill, and a `foregroundStyle`
+/// set on the button never reaches it: only one set on the label itself does.
+/// This wraps the system style and pins the label, keeping its metrics, glass
+/// and role intact.
+@available(macOS 26.0, *)
+struct GlassProminentButtonStyle: PrimitiveButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        Button(role: configuration.role, action: configuration.trigger) {
+            configuration.label.foregroundStyle(.white)
+        }
+        .buttonStyle(.glassProminent)
+    }
+}
+
 struct GlassGroup<Content: View>: View {
     var spacing: CGFloat = 8
     @ViewBuilder var content: Content
