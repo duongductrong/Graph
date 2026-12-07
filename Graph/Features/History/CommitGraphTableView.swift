@@ -319,9 +319,16 @@ struct CommitGraphTableView: NSViewRepresentable {
         tableView.onCommandRowClick = { [weak coordinator] row, point, width, clickCount in
             coordinator?.handleRowClick(row, at: point, rowWidth: width, clickCount: clickCount, isCommand: true)
         }
-        tableView.onArrowMove = { [weak coordinator] delta in coordinator?.handleArrowMove(delta) }
-        tableView.onReturnOrSpace = { [weak coordinator] in coordinator?.actions.onToggleInspectorOrSelectFirst() }
-        tableView.onEscape = { [weak coordinator] in coordinator?.actions.onEscape() ?? false }
+        tableView.onArrowMove = { [weak coordinator] delta, isRepeat in coordinator?.handleArrowMove(delta, isRepeat: isRepeat) }
+        tableView.onArrowEnd = { [weak coordinator] in coordinator?.flushLocalSelection() }
+        tableView.onReturnOrSpace = { [weak coordinator] in
+            coordinator?.flushLocalSelection()
+            coordinator?.actions.onToggleInspectorOrSelectFirst()
+        }
+        tableView.onEscape = { [weak coordinator] in
+            coordinator?.flushLocalSelection()
+            return coordinator?.actions.onEscape() ?? false
+        }
         tableView.onBuildContextMenu = { [weak coordinator] row in coordinator?.buildContextMenu(forTableRow: row) }
         tableView.onToolTip = { [weak coordinator] row, point, width in
             coordinator?.toolTip(forTableRow: row, at: point, rowWidth: width) ?? ""
@@ -363,6 +370,23 @@ struct CommitGraphTableView: NSViewRepresentable {
         private var inlineFilesState: InlineCommitFilesState = .loading
         private var inlineFilesTask: Task<Void, Never>?
 
+        // Keyboard skimming. Arrow keys move the highlight here, in AppKit, at once; the store (and with it every
+        // SwiftUI view that depends on the selection) is told once the keys pause or are released. Pushing each step
+        // through SwiftUI cost a full view-graph update per key repeat.
+        /// Selection shown ahead of the store while the user is skimming.
+        private var localSelectionID: String?
+        /// Ids already handed to the store whose snapshot has not arrived yet. A late snapshot for one of them is stale.
+        private var flushedSelectionIDs: Set<String> = []
+        private var pendingFlush: Timer?
+        /// Selection currently drawn as selected, to diff against when it changes.
+        private var drawnSelection: Set<String> = []
+        /// Quiet time after a single key press before the store follows.
+        private static let tapCommitDelay: TimeInterval = 0.08
+        /// While a key is held (auto-repeat) the store follows when the key is released. This is only the fallback for
+        /// a release that is never seen (focus moved away mid-hold). A delay tied to the repeat interval would hand
+        /// every step over as soon as one repeat ran late.
+        private static let heldCommitFallback: TimeInterval = 0.6
+
         init(snapshot: CommitGraphTableSnapshot, actions: CommitGraphTableActions) {
             self.snapshot = snapshot
             self.actions = actions
@@ -371,6 +395,7 @@ struct CommitGraphTableView: NSViewRepresentable {
 
         deinit {
             inlineFilesTask?.cancel()
+            pendingFlush?.invalidate()
         }
 
         func attach(scrollView: NSScrollView, tableView: GraphTableView) {
@@ -391,6 +416,8 @@ struct CommitGraphTableView: NSViewRepresentable {
         func detach() {
             inlineFilesTask?.cancel()
             inlineFilesTask = nil
+            pendingFlush?.invalidate()
+            pendingFlush = nil
             if let boundsObserver {
                 NotificationCenter.default.removeObserver(boundsObserver)
                 self.boundsObserver = nil
@@ -404,6 +431,7 @@ struct CommitGraphTableView: NSViewRepresentable {
 
             self.snapshot = newSnapshot
             self.actions = newActions
+            reconcileLocalSelection(with: newSnapshot)
 
             guard let tableView else { return }
 
@@ -414,6 +442,7 @@ struct CommitGraphTableView: NSViewRepresentable {
 
             if structureChanged {
                 tableView.reloadData()
+                drawnSelection = desiredSelection()
                 tableView.refreshHoverFromMouseLocation()
             } else {
                 // O(1) incremental updates without rebuilding the table.
@@ -451,17 +480,7 @@ struct CommitGraphTableView: NSViewRepresentable {
                     configureInlineCell(inlineCell)
                 }
 
-                if old.selectedCommitID != newSnapshot.selectedCommitID
-                    || old.secondarySelectedCommitID != newSnapshot.secondarySelectedCommitID {
-                    let oldSelected = Set([old.selectedCommitID, old.secondarySelectedCommitID].compactMap { $0 })
-                    let newSelected = Set([newSnapshot.selectedCommitID, newSnapshot.secondarySelectedCommitID].compactMap { $0 })
-                    for id in oldSelected.subtracting(newSelected) {
-                        if let r = newSnapshot.tableRow(forCommitID: id) { cellView(at: r)?.setRowSelected(false) }
-                    }
-                    for id in newSelected.subtracting(oldSelected) {
-                        if let r = newSnapshot.tableRow(forCommitID: id) { cellView(at: r)?.setRowSelected(true) }
-                    }
-                }
+                refreshSelectionHighlight()
 
                 // When expanding a commit near the bottom of the viewport, nudge scroll just enough to reveal
                 // the unified card (unless an explicit scrollRequest is already taking over).
@@ -568,8 +587,7 @@ struct CommitGraphTableView: NSViewRepresentable {
             if snapshot.hasUncommitted && row == 0, let info = snapshot.uncommitted {
                 cell.configureUncommitted(info, columns: snapshot.columns, isHovered: highlighted)
             } else if let commitRow = snapshot.commit(atTableRow: row) {
-                let isSelected = snapshot.selectedCommitID == commitRow.id
-                    || snapshot.secondarySelectedCommitID == commitRow.id
+                let isSelected = isDrawnSelected(commitRow.id)
                 cell.configureCommit(commitRow, columns: snapshot.columns, isSelected: isSelected, isHovered: highlighted)
             }
         }
@@ -647,6 +665,8 @@ struct CommitGraphTableView: NSViewRepresentable {
         /// Ref badges are their own target: a single click on one does nothing (so the inspector stays as it is) and a
         /// double click checks the ref out. A click anywhere else on the row selects the commit.
         func handleRowClick(_ row: Int, at pointInRow: CGPoint, rowWidth: CGFloat, clickCount: Int, isCommand: Bool = false) {
+            flushLocalSelection()
+            discardLocalSelection()
             if snapshot.hasUncommitted && row == 0 {
                 actions.onSelectUncommitted()
                 return
@@ -668,15 +688,100 @@ struct CommitGraphTableView: NSViewRepresentable {
             }
         }
 
-        func handleArrowMove(_ delta: Int) {
+        func handleArrowMove(_ delta: Int, isRepeat: Bool = false) {
             let commits = snapshot.commits
             guard !commits.isEmpty else { return }
-            let currentIdx = snapshot.selectedCommitID.flatMap { snapshot.indexByID[$0] }
+            let currentID = localSelectionID ?? snapshot.selectedCommitID
+            let currentIdx = currentID.flatMap { snapshot.indexByID[$0] }
             let nextIdx = currentIdx.map { min(max($0 + delta, 0), commits.count - 1) } ?? 0
             let nextID = commits[nextIdx].id
-            actions.onMoveSelection(nextID)
-            if let targetRow = snapshot.tableRow(forCommitID: nextID) {
-                scrollRowIntoView(targetRow, centered: false, animated: false)
+
+            if nextID != currentID || localSelectionID == nil && snapshot.secondarySelectedCommitID != nil {
+                localSelectionID = nextID
+                refreshSelectionHighlight()
+                if let targetRow = snapshot.tableRow(forCommitID: nextID) {
+                    scrollRowIntoView(targetRow, centered: false, animated: false)
+                }
+            }
+            if localSelectionID != nil { scheduleFlush(after: isRepeat ? Self.heldCommitFallback : Self.tapCommitDelay) }
+        }
+
+        // MARK: Skimming selection
+
+        /// The ids that should be drawn as selected: the skimmed-to commit while skimming, else the store's selection.
+        private func desiredSelection() -> Set<String> {
+            if let localSelectionID { return [localSelectionID] }
+            return Set([snapshot.selectedCommitID, snapshot.secondarySelectedCommitID].compactMap { $0 })
+        }
+
+        private func isDrawnSelected(_ id: String) -> Bool {
+            if let localSelectionID { return id == localSelectionID }
+            return id == snapshot.selectedCommitID || id == snapshot.secondarySelectedCommitID
+        }
+
+        /// Draws `desiredSelection()` on the visible rows, touching only rows whose state changed.
+        private func refreshSelectionHighlight() {
+            let desired = desiredSelection()
+            guard desired != drawnSelection else { return }
+            for id in drawnSelection.subtracting(desired) {
+                if let r = snapshot.tableRow(forCommitID: id) { cellView(at: r)?.setRowSelected(false) }
+            }
+            for id in desired.subtracting(drawnSelection) {
+                if let r = snapshot.tableRow(forCommitID: id) { cellView(at: r)?.setRowSelected(true) }
+            }
+            drawnSelection = desired
+        }
+
+        private func scheduleFlush(after delay: TimeInterval) {
+            pendingFlush?.invalidate()
+            // A run-loop timer in the common modes: it still fires while a menu or a scroll tracks events.
+            let timer = Timer(timeInterval: delay, repeats: false) { [weak self] _ in
+                MainActor.assumeIsolated { self?.flushLocalSelection() }
+            }
+            RunLoop.main.add(timer, forMode: .common)
+            pendingFlush = timer
+        }
+
+        /// Hands the skimmed-to commit to the store. The local selection stays until the store's snapshot catches up,
+        /// so the highlight does not jump back in between.
+        func flushLocalSelection() {
+            pendingFlush?.invalidate()
+            pendingFlush = nil
+            guard let id = localSelectionID, !flushedSelectionIDs.contains(id) else { return }
+            flushedSelectionIDs.insert(id)
+            actions.onMoveSelection(id)
+        }
+
+        /// Forgets the skimmed-to commit without telling the store (the selection is being cleared or replaced).
+        func discardLocalSelection() {
+            pendingFlush?.invalidate()
+            pendingFlush = nil
+            localSelectionID = nil
+            flushedSelectionIDs.removeAll()
+            refreshSelectionHighlight()
+        }
+
+        /// Called with every new snapshot: decides whether the store has caught up with the local selection, is
+        /// still behind it, or was changed by someone else.
+        private func reconcileLocalSelection(with new: CommitGraphTableSnapshot) {
+            guard let local = localSelectionID else { return }
+            // The commit is gone (search, reload): the store's view wins.
+            guard new.indexByID[local] != nil else {
+                discardLocalSelection()
+                return
+            }
+            if pendingFlush != nil { return }   // still skimming; the store is behind on purpose
+            if new.selectedCommitID == local {
+                localSelectionID = nil
+                flushedSelectionIDs.removeAll()
+            } else if let selected = new.selectedCommitID, flushedSelectionIDs.contains(selected) {
+                return                          // a snapshot from before our last flush
+            } else if flushedSelectionIDs.isEmpty {
+                return                          // nothing handed over yet, keep showing it
+            } else {
+                // Selection changed from somewhere else (sidebar, inline detail, command-click).
+                localSelectionID = nil
+                flushedSelectionIDs.removeAll()
             }
         }
 
@@ -934,7 +1039,9 @@ final class GraphTableView: NSTableView, NSViewToolTipOwner {
     var onCommandRowClick: ((Int, CGPoint, CGFloat, Int) -> Void)?
     /// Returns true for the commit row currently expanded inline (header behaves like a row, body hosts AppKit controls).
     var onIsExpandedRow: ((Int) -> Bool)?
-    var onArrowMove: ((Int) -> Void)?
+    var onArrowMove: ((Int, Bool) -> Void)?
+    /// An arrow key was released: the keyboard skim is over.
+    var onArrowEnd: (() -> Void)?
     var onReturnOrSpace: (() -> Void)?
     var onEscape: (() -> Bool)?
     var onBuildContextMenu: ((Int) -> NSMenu?)?
@@ -1059,9 +1166,9 @@ final class GraphTableView: NSTableView, NSViewToolTipOwner {
         }
         switch event.keyCode {
         case 125: // Down arrow
-            onArrowMove?(1)
+            onArrowMove?(1, event.isARepeat)
         case 126: // Up arrow
-            onArrowMove?(-1)
+            onArrowMove?(-1, event.isARepeat)
         case 36, 76, 49: // Return, Numpad Enter, Space
             onReturnOrSpace?()
         case 53: // Escape
@@ -1070,6 +1177,14 @@ final class GraphTableView: NSTableView, NSViewToolTipOwner {
             }
         default:
             super.keyDown(with: event)
+        }
+    }
+
+    override func keyUp(with event: NSEvent) {
+        if event.keyCode == 125 || event.keyCode == 126 {
+            onArrowEnd?()
+        } else {
+            super.keyUp(with: event)
         }
     }
 

@@ -127,7 +127,9 @@ struct CommitGraphView: View {
 
     @State private var projectionCache = CommitGraphProjectionCache()
     @State private var scrollRequest: ScrollRequest?
-    @State private var internalSelection: String?
+    /// Which selection this view itself made. A plain reference, not `@State`: it is written on every selection change
+    /// and nothing renders it, so it must not invalidate `body`.
+    @State private var selectionMemo = SelectionMemo()
     @State private var pendingTarget: String?
     @State private var focusListToken = 0
 
@@ -155,6 +157,10 @@ struct CommitGraphView: View {
     private var filesViewMode: CommitFilesViewMode {
         CommitFilesViewMode(rawValue: filesViewModeRaw) ?? .tree
     }
+    private var internalSelection: String? {
+        get { selectionMemo.id }
+        nonmutating set { selectionMemo.id = newValue }
+    }
     private var rows: [CommitRowModel] { store.history.rows }
     private var maxLanes: Int { store.history.maxLanes }
     private var indexByID: [String: Int] { store.history.indexByID }
@@ -176,7 +182,7 @@ struct CommitGraphView: View {
                 Divider()
                 activeSearchBar(displayedCount: projection.commits.count, totalCount: rows.count, isServerMode: isServerMode)
             }
-            if let first = store.selectedCommitID, let second = store.secondarySelectedCommitID, first != second {
+            SelectedPairHost(store: store) { first, second in
                 Divider()
                 compareSelectionBar(first: first, second: second)
             }
@@ -204,11 +210,15 @@ struct CommitGraphView: View {
             handleSidebar(store.sidebarSelection)
         }
         .onChange(of: store.historyVersion) { _, _ in historyDidChange() }
-        .onChange(of: store.selectedCommitID) { _, id in
-            syncInspectorAccent()
-            guard let id else { return }
-            if id == internalSelection { return }
-            scrollRequest = ScrollRequest(id: id)
+        .background {
+            // `onChange(of: store.selectedCommitID)` would make this whole view depend on the selection, so it
+            // lives in a view of its own.
+            SelectionWatcher(store: store) { id in
+                syncInspectorAccent()
+                guard let id else { return }
+                if id == internalSelection { return }
+                scrollRequest = ScrollRequest(id: id)
+            }
         }
         .onChange(of: store.sidebarSelection) { _, sel in handleSidebar(sel) }
         .onChange(of: store.branchFilter) { _, _ in Task { await store.reloadCommits() } }
@@ -970,6 +980,35 @@ struct CommitGraphView: View {
     private func copy(_ string: String) {
         NSPasteboard.general.clearContents()
         NSPasteboard.general.setString(string, forType: .string)
+    }
+}
+
+private final class SelectionMemo {
+    var id: String?
+}
+
+/// Reports selection changes without making the view that hosts it depend on the selection.
+private struct SelectionWatcher: View {
+    let store: RepositoryStore
+    let onChange: (String?) -> Void
+
+    var body: some View {
+        Color.clear
+            .frame(width: 0, height: 0)
+            .onChange(of: store.selectedCommitID) { _, id in onChange(id) }
+    }
+}
+
+/// The compare bar: shown while two different commits are selected. Reads both selections itself so that moving a
+/// single selection does not re-evaluate the history header.
+private struct SelectedPairHost<Content: View>: View {
+    let store: RepositoryStore
+    @ViewBuilder let content: (String, String) -> Content
+
+    var body: some View {
+        if let first = store.selectedCommitID, let second = store.secondarySelectedCommitID, first != second {
+            content(first, second)
+        }
     }
 }
 

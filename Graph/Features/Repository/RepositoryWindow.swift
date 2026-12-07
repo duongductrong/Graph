@@ -226,8 +226,9 @@ struct RepositoryContentView: View {
             // Attached to the whole detail column (tab strip included) so the panel runs up to the toolbar
             // and the tab strip only spans the content beside it.
             .inspector(isPresented: inspectorBinding) {
-                if let store, let commit = store.selectedCommit {
-                    CommitDetailView(store: store, commit: commit, accent: store.selectedCommitAccent)
+                if let store {
+                    // Reads the selection itself, so moving it re-evaluates this panel and not the whole split view.
+                    CommitInspectorHost(store: store)
                         .inspectorColumnWidth(
                             min: Sizing.commitInspectorWidth.min,
                             ideal: Sizing.commitInspectorWidth.ideal,
@@ -287,7 +288,7 @@ struct RepositoryContentView: View {
                 return inspectorStyle == .rightPanel
                     && store.isShowingHistory
                     && store.showCommitInspector
-                    && store.selectedCommit != nil
+                    && store.hasSelectedCommit
             },
             set: { newValue in
                 if inspectorStyle == .rightPanel {
@@ -343,6 +344,21 @@ struct RepositoryContentView: View {
             CommitGraphView(store: store)
         case .stash(let stash):
             StashDetailView(store: store, stash: stash)
+        }
+    }
+}
+
+/// Inspector content for the selected commit. A view of its own so that `selectedCommit` is read here and the window's
+/// body (split view, toolbar, tab strip) does not depend on which commit is selected.
+private struct CommitInspectorHost: View {
+    let store: RepositoryStore
+    @AppStorage(CommitInspectorStyle.storageKey) private var inspectorStyleRaw = CommitInspectorStyle.rightPanel.rawValue
+
+    var body: some View {
+        // The split view builds inspector content even while the panel is closed (inline style); don't build the
+        // detail then. Only the style is checked: the panel's own presentation state decides when it slides shut.
+        if inspectorStyleRaw == CommitInspectorStyle.rightPanel.rawValue, let commit = store.selectedCommit {
+            CommitDetailView(store: store, commit: commit, accent: store.selectedCommitAccent)
         }
     }
 }

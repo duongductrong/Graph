@@ -363,6 +363,118 @@ final class CommitGraphVirtualizationTests: XCTestCase {
         XCTAssertEqual(lanes.map(\.colorIndex), [1, 3])
     }
 
+    /// Holding an arrow key moves the highlight inside the table at once and tells the store only when the keys
+    /// pause or are released. Each step through the store used to cost a full SwiftUI update.
+    func testArrowSkimMovesHighlightAtOnceAndHandsOverOnce() {
+        let history = makeLinearHistory(count: 200)
+        let cols = ColumnLayout(showGraph: true, graphWidth: 70, showDate: true, showAuthor: true)
+        var moves: [String] = []
+        let actions = CommitGraphTableActions(
+            onSelectUncommitted: {},
+            onClickCommit: { _ in },
+            onMoveSelection: { moves.append($0) },
+            onToggleInspectorOrSelectFirst: {},
+            onEscape: { false },
+            onCheckoutDetached: { _ in },
+            onCheckoutBadge: { _, _ in },
+            onCreateBranch: { _ in },
+            onCreateTag: { _ in },
+            onCherryPick: { _ in },
+            onRevert: { _ in },
+            onReset: { _, _ in },
+            onHardReset: { _ in },
+            onUndoLastCommit: {},
+            onCopy: { _ in }
+        )
+        func snapshot(selected: String?) -> CommitGraphTableSnapshot {
+            CommitGraphTableSnapshot(
+                commits: history.rows, commitsVersion: 1, indexByID: history.indexByID, uncommitted: nil, columns: cols,
+                selectedCommitID: selected, headSHA: history.head, scrollRequest: nil, focusListToken: 0)
+        }
+        let hv = NSHostingView(rootView: CommitGraphTableView(snapshot: snapshot(selected: history.rows[0].id), actions: actions))
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1000, height: 650), styleMask: [.titled, .resizable],
+                              backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.animationBehavior = .none
+        window.contentView = hv
+        window.orderBack(nil)
+        defer { window.close() }
+        func settle(_ seconds: TimeInterval = 0.02) {
+            // `run(mode:before:)` returns after handling a single source, so spin until the deadline.
+            let end = Date().addingTimeInterval(seconds)
+            repeat {
+                RunLoop.main.run(mode: .default, before: min(end, Date().addingTimeInterval(0.005)))
+            } while Date() < end
+            hv.layoutSubtreeIfNeeded()
+            hv.displayIfNeeded()
+        }
+        // The debounce timer of a background test host can be coalesced for a while: wait for it, don't assume a delay.
+        func waitUntil(timeout: TimeInterval = 3, _ condition: () -> Bool) {
+            let end = Date().addingTimeInterval(timeout)
+            while !condition(), Date() < end { settle(0.02) }
+        }
+        settle()
+
+        func table(in view: NSView) -> GraphTableView? {
+            if let t = view as? GraphTableView { return t }
+            for sub in view.subviews { if let t = table(in: sub) { return t } }
+            return nil
+        }
+        guard let table = table(in: hv) else { return XCTFail("no table") }
+        window.makeFirstResponder(table)
+
+        func isSelected(_ index: Int) -> Bool? {
+            (table.view(atColumn: 0, row: index, makeIfNecessary: false) as? CommitGraphCellView)?.isAccessibilitySelected()
+        }
+        func key(_ code: UInt16, down: Bool = true, isRepeat: Bool = true) {
+            let e = NSEvent.keyEvent(
+                with: down ? .keyDown : .keyUp, location: .zero, modifierFlags: [],
+                timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber, context: nil,
+                characters: "", charactersIgnoringModifiers: "", isARepeat: down && isRepeat, keyCode: code)!
+            if down { table.keyDown(with: e) } else { table.keyUp(with: e) }
+        }
+
+        XCTAssertEqual(isSelected(0), true)
+        for _ in 0..<12 { key(125) }
+        XCTAssertTrue(moves.isEmpty, "the store must not be told per key press")
+        XCTAssertEqual(isSelected(12), true, "the highlight follows the keys immediately")
+        XCTAssertEqual(isSelected(0), false)
+
+        settle(0.3)
+        XCTAssertTrue(moves.isEmpty, "a held key must not hand over on a pause shorter than the fallback")
+        key(125, down: false)
+        XCTAssertEqual(moves, [history.rows[12].id], "releasing the key hands the final commit over, once")
+
+        // The store catches up: nothing moves, nothing is handed over again.
+        hv.rootView = CommitGraphTableView(snapshot: snapshot(selected: history.rows[12].id), actions: actions)
+        settle()
+        XCTAssertEqual(isSelected(12), true)
+        XCTAssertEqual(moves.count, 1)
+
+        // A pause hands over without a key-up; a snapshot from before the hand-over must not pull the highlight back.
+        for _ in 0..<3 { key(125, isRepeat: false) }
+        waitUntil { moves.count == 2 }
+        XCTAssertEqual(moves, [history.rows[12].id, history.rows[15].id])
+        hv.rootView = CommitGraphTableView(snapshot: snapshot(selected: history.rows[12].id), actions: actions)
+        settle()
+        XCTAssertEqual(isSelected(15), true, "a stale snapshot is ignored")
+        XCTAssertEqual(isSelected(12), false)
+        hv.rootView = CommitGraphTableView(snapshot: snapshot(selected: history.rows[15].id), actions: actions)
+        settle()
+        XCTAssertEqual(isSelected(15), true)
+
+        // Someone else moves the selection (sidebar, parent link): the table follows it.
+        for _ in 0..<2 { key(126, isRepeat: false) }
+        waitUntil { moves.count == 3 }
+        hv.rootView = CommitGraphTableView(snapshot: snapshot(selected: history.rows[14].id), actions: actions)
+        settle()
+        XCTAssertEqual(moves.last, history.rows[13].id)
+        hv.rootView = CommitGraphTableView(snapshot: snapshot(selected: history.rows[3].id), actions: actions)
+        settle()
+        XCTAssertEqual(isSelected(3), true, "an outside change wins over the skimmed selection")
+        XCTAssertEqual(isSelected(13), false)
+    }
+
     func testInlineDetailExpandSwitchCollapseAndBoundedPool() {
         let history = makeLinearHistory(count: 2000)
         let cols = ColumnLayout(showGraph: true, graphWidth: 70, showDate: true, showAuthor: true)

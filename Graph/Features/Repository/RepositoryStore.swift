@@ -85,10 +85,14 @@ enum RemoteEditorMode: Identifiable, Equatable {
 final class RepositoryStore {
     let repo: GitRepository
 
-    var commits: [Commit] = []
+    var commits: [Commit] = [] {
+        didSet { refreshHasSelectedCommit() }
+    }
     /// Row models for `commits`, derived off the main thread by `reloadCommits()`. Lives here, not in the view,
     /// so switching tabs never recomputes lane layout or date strings.
-    private(set) var history = HistoryModel.empty
+    private(set) var history = HistoryModel.empty {
+        didSet { refreshHasSelectedCommit() }
+    }
     /// Bumped whenever `history` is replaced; views key `onChange` on it instead of comparing the model.
     private(set) var historyVersion = 0
     private var commitsReloadGeneration = 0
@@ -137,7 +141,13 @@ final class RepositoryStore {
     @ObservationIgnored weak var workspace: WorkspaceStore?
 
     var sidebarSelection: SidebarItem? = .history
-    var selectedCommitID: String?
+    var selectedCommitID: String? {
+        didSet { refreshHasSelectedCommit() }
+    }
+    /// Whether `selectedCommit` resolves. Views that only need to know *whether* something is selected (the inspector
+    /// presentation, menu enablement) read this instead of `selectedCommitID`: it changes on nil ↔ commit only, so
+    /// moving the selection from one commit to the next does not re-evaluate them.
+    private(set) var hasSelectedCommit = false
     /// Optional second commit chosen via ⌘-click in the graph for comparing two commits.
     var secondarySelectedCommitID: String?
     var showCommitInspector = false
@@ -178,8 +188,12 @@ final class RepositoryStore {
         }
     }
     /// Non-nil when a server-side `git log` search is active.
-    private(set) var serverSearchHistory: HistoryModel? = nil
-    private(set) var serverSearchCommits: [Commit] = []
+    private(set) var serverSearchHistory: HistoryModel? = nil {
+        didSet { refreshHasSelectedCommit() }
+    }
+    private(set) var serverSearchCommits: [Commit] = [] {
+        didSet { refreshHasSelectedCommit() }
+    }
     private(set) var serverSearchVersion = 0
     private(set) var isSearchingHistory = false
     private(set) var historySearchError: String? = nil
@@ -266,6 +280,11 @@ final class RepositoryStore {
 
     init(repo: GitRepository) {
         self.repo = repo
+    }
+
+    private func refreshHasSelectedCommit() {
+        let resolved = selectedCommit != nil
+        if resolved != hasSelectedCommit { hasSelectedCommit = resolved }
     }
 
     func cachedCommitFiles(for sha: String) -> [CommitFile]? {

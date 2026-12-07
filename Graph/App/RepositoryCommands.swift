@@ -310,7 +310,7 @@ struct ViewCommands: Commands {
 
             Button("Copy Commit SHA") { store?.copySelectedCommitSHA() }
                 .keyboardShortcut("c", modifiers: [.command, .shift])
-                .disabled(!(store?.isShowingHistory ?? false) || store?.selectedCommitID == nil)
+                .disabled(!(store?.isShowingHistory ?? false) || !(store?.hasSelectedCommit ?? false))
 
             Button("Comparison Info") { diffActions?.toggleInfo() }
                 .keyboardShortcut("i")
