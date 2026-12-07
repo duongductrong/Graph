@@ -754,7 +754,7 @@ final class UIPerfTests: XCTestCase {
     }
 
     /// Settings window tab switching: hosts `SettingsView` in an offscreen window matching
-    /// `SettingsWindowController` and measures both cold (first visit) and warm (repeat) switches across all 9 panes.
+    /// `SettingsWindowController` and measures both cold (first visit) and warm (repeat) switches across all panes.
     func testSettingsTabSwitch() async throws {
         try requirePerfRun()
         let nav = SettingsNavigationState.shared
@@ -869,7 +869,7 @@ final class UIPerfTests: XCTestCase {
                      allWarmFirst.filter { $0 > 16 }.count, allWarmFirst.count,
                      q(allWarmBusy, 0.5), q(allWarmBusy, 1.0)))
 
-        // Measure window resize with all 9 panes retained.
+        // Measure window resize with all panes retained.
         var resizeTimes: [Double] = []
         for k in 0..<30 {
             let width = Sizing.settingsSize.width + CGFloat(k % 15) * 12
@@ -883,7 +883,7 @@ final class UIPerfTests: XCTestCase {
         if let dir = ProcessInfo.processInfo.environment["GRAPH_UI_SNAPSHOT"] {
             w.setContentSize(Sizing.settingsSize)
             w.appearance = NSAppearance(named: .darkAqua)
-            for pane in [SettingsPane.general, .appearance, .license] {
+            for pane in [SettingsPane.general, .quickCommit, .about, .license] {
                 nav.select(pane)
                 await settleAsync(hv, passes: 6)
                 if let frameView = w.contentView?.superview,
@@ -893,6 +893,16 @@ final class UIPerfTests: XCTestCase {
                         to: URL(fileURLWithPath: "\(dir)/settings-\(pane.rawValue).png")
                     )
                 }
+            }
+            w.appearance = NSAppearance(named: .aqua)
+            nav.select(.about)
+            await settleAsync(hv, passes: 6)
+            if let frameView = w.contentView?.superview,
+               let rep = frameView.bitmapImageRepForCachingDisplay(in: frameView.bounds) {
+                frameView.cacheDisplay(in: frameView.bounds, to: rep)
+                try? rep.representation(using: .png, properties: [:])?.write(
+                    to: URL(fileURLWithPath: "\(dir)/settings-about-light.png")
+                )
             }
         }
     }

@@ -135,8 +135,16 @@ final class PreferencesTests: XCTestCase {
         XCTAssertEqual(SettingsPane.sidebarOrder.count, SettingsPane.allCases.count)
         XCTAssertTrue(SettingsPane.appearance.matches("font"))
         XCTAssertTrue(SettingsPane.git.matches("rebase"))
+        XCTAssertTrue(SettingsPane.quickCommit.matches("hotkey"))
         XCTAssertTrue(SettingsPane.license.matches("polar"))
+        XCTAssertTrue(SettingsPane.about.matches("sparkle"))
+        XCTAssertTrue(SettingsPane.about.matches("open source"))
+        XCTAssertTrue(SettingsPane.about.matches("updates"))
         XCTAssertFalse(SettingsPane.diff.matches("sparkle"))
+
+        // Legacy persisted "licenses" pane maps cleanly onto About.
+        defaults.set("licenses", forKey: SettingsPane.storageKey)
+        XCTAssertEqual(SettingsPane.lastSelected(defaults), .about)
     }
 
     func testSettingsNavigationPersistsWithoutGlobalUserDefaultsBroadcast() {

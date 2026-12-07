@@ -4,7 +4,7 @@ import SwiftUI
 
 /// The panes of the Settings window.
 enum SettingsPane: String, CaseIterable, Identifiable {
-    case general, appearance, history, diff, git, accounts, ai, license, licenses
+    case general, appearance, history, diff, git, quickCommit, ai, accounts, license, about
 
     static let storageKey = "graph.settings.pane"
 
@@ -17,10 +17,11 @@ enum SettingsPane: String, CaseIterable, Identifiable {
         case .history: "Commit Graph"
         case .diff: "Diff"
         case .git: "Git"
-        case .accounts: "Accounts"
+        case .quickCommit: "Quick Commit"
         case .ai: "AI"
+        case .accounts: "Accounts"
         case .license: "License"
-        case .licenses: "Open Source"
+        case .about: "About"
         }
     }
 
@@ -32,10 +33,11 @@ enum SettingsPane: String, CaseIterable, Identifiable {
         case .history: "point.3.connected.trianglepath.dotted"
         case .diff: "plusminus"
         case .git: "arrow.triangle.branch"
-        case .accounts: "person.fill"
+        case .quickCommit: "bolt.fill"
         case .ai: "sparkles"
+        case .accounts: "person.fill"
         case .license: "key.fill"
-        case .licenses: "doc.text.fill"
+        case .about: "info.circle.fill"
         }
     }
 
@@ -46,10 +48,11 @@ enum SettingsPane: String, CaseIterable, Identifiable {
         case .history: SettingsIconTint(hue: 212, saturation: 0.68)
         case .diff: SettingsIconTint(hue: 164, saturation: 0.64)
         case .git: SettingsIconTint(hue: 28, saturation: 0.78)
-        case .accounts: SettingsIconTint(hue: 238, saturation: 0.66)
+        case .quickCommit: SettingsIconTint(hue: 50, saturation: 0.78)
         case .ai: SettingsIconTint(hue: 282, saturation: 0.66)
-        case .license: SettingsIconTint(hue: 44, saturation: 0.78)
-        case .licenses: SettingsIconTint(hue: 196, saturation: 0.64)
+        case .accounts: SettingsIconTint(hue: 238, saturation: 0.66)
+        case .license: SettingsIconTint(hue: 38, saturation: 0.78)
+        case .about: SettingsIconTint(hue: 214, saturation: 0.64)
         }
     }
 
@@ -57,8 +60,8 @@ enum SettingsPane: String, CaseIterable, Identifiable {
     static let groups: [[SettingsPane]] = [
         [.general, .appearance],
         [.history, .diff, .git],
-        [.accounts, .ai],
-        [.license, .licenses],
+        [.quickCommit, .ai, .accounts],
+        [.license, .about],
     ]
 
     /// Every pane in sidebar reading order.
@@ -68,7 +71,7 @@ enum SettingsPane: String, CaseIterable, Identifiable {
     var searchKeywords: [String] {
         switch self {
         case .general:
-            ["tabs", "reopen", "open in", "terminal", "quick commit", "menu bar", "login", "shortcut", "hotkey", "cli", "updates", "channel", "privacy", "avatar"]
+            ["startup", "login", "menu bar", "tabs", "reopen", "open in", "terminal", "cli", "command line", "privacy", "avatar"]
         case .appearance:
             ["theme", "dark", "light", "system", "font", "typography", "code", "ligatures", "tab width", "line height", "scale", "zoom", "size"]
         case .history:
@@ -77,14 +80,16 @@ enum SettingsPane: String, CaseIterable, Identifiable {
             ["side by side", "unified", "wrap", "whitespace", "syntax", "highlight", "language"]
         case .git:
             ["pull", "merge", "rebase", "fast-forward", "fetch", "prune", "auto-fetch", "notifications"]
+        case .quickCommit:
+            ["shortcut", "hotkey", "global", "floating", "panel", "split", "summary", "auto-generate", "close after commit"]
+        case .ai:
+            ["commit message", "assistant", "provider", "model", "opencode", "claude", "codex", "gemini", "prompt", "instructions"]
         case .accounts:
             ["github", "gh", "ssh", "key", "token", "https", "credentials"]
-        case .ai:
-            ["commit message", "assistant", "provider", "model", "opencode", "claude", "codex", "prompt", "instructions"]
         case .license:
             ["pro", "polar", "trial", "activate", "key", "upgrade", "subscription", "portal", "deactivate"]
-        case .licenses:
-            ["about", "version", "open source", "third party", "credits", "sparkle", "tree-sitter"]
+        case .about:
+            ["version", "updates", "channel", "stable", "beta", "open source", "licenses", "third party", "credits", "sparkle", "tree-sitter", "website", "changelog", "github", "bug", "terms", "privacy"]
         }
     }
 
@@ -96,7 +101,9 @@ enum SettingsPane: String, CaseIterable, Identifiable {
     }
 
     static func lastSelected(_ defaults: UserDefaults = .standard) -> SettingsPane {
-        defaults.string(forKey: storageKey).flatMap(SettingsPane.init(rawValue:)) ?? .general
+        guard let raw = defaults.string(forKey: storageKey) else { return .general }
+        if raw == "licenses" { return .about }
+        return SettingsPane(rawValue: raw) ?? .general
     }
 }
 
@@ -367,7 +374,7 @@ private struct SettingsPaneDeck: NSViewRepresentable {
         /// Panes that mount pure UI without spawning external CLI probes (`gh`, `ssh-add`, login shell),
         /// safe to pre-warm quietly in idle slices after the Settings window opens.
         private static let prewarmOrder: [SettingsPane] = [
-            .general, .appearance, .history, .diff, .git, .license, .licenses,
+            .general, .appearance, .history, .diff, .git, .quickCommit, .license, .about,
         ]
 
         private var slots: [SettingsPane: PaneSlotView] = [:]
@@ -495,10 +502,11 @@ private struct SettingsPaneHostRoot: View {
         case .history: HistorySettingsView()
         case .diff: DiffSettingsView()
         case .git: GitSettingsView()
-        case .accounts: AccountsSettingsView()
+        case .quickCommit: QuickCommitSettingsView()
         case .ai: AISettingsView()
+        case .accounts: AccountsSettingsView()
         case .license: LicenseSettingsView()
-        case .licenses: LicensesSettingsView()
+        case .about: AboutSettingsView()
         }
     }
 }

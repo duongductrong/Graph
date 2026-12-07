@@ -28,11 +28,6 @@ struct GeneralSettingsView: View {
     @AppStorage(WorkspaceSettings.reopenTabsKey) private var reopenTabs = WorkspaceSettings.reopenTabsDefault
     @AppStorage(AvatarSettings.enabledKey) private var loadAvatars = true
     @AppStorage(QuickCommitSettings.showMenuBarKey) private var showMenuBar = QuickCommitSettings.showMenuBarDefault
-    @AppStorage(QuickCommitSettings.hotKeyEnabledKey) private var hotKeyEnabled = QuickCommitSettings.hotKeyEnabledDefault
-    @AppStorage(QuickCommitSettings.autoGenerateAIKey) private var autoGenerateAI = QuickCommitSettings.autoGenerateAIDefault
-    @AppStorage(QuickCommitSettings.showAISummaryKey) private var showAISummary = QuickCommitSettings.showAISummaryDefault
-    @AppStorage(QuickCommitSettings.closeAfterCommitKey) private var closeAfterCommit = QuickCommitSettings.closeAfterCommitDefault
-    @State private var shortcut = QuickCommitSettings.shortcut()
     @State private var launchAtLogin = false
     @State private var launchAtLoginError: String?
     @State private var cliStatus: CLIInstaller.Status = .unavailable
@@ -42,49 +37,70 @@ struct GeneralSettingsView: View {
 
     var body: some View {
         Form {
+            Section("Startup & Menu Bar") {
+                Toggle(isOn: Binding(
+                    get: { launchAtLogin },
+                    set: { setLaunchAtLogin($0) }
+                )) {
+                    SettingLabel(
+                        "Launch at login",
+                        detail: "Starts Graph in the background when you log in so the menu bar and Quick Commit are always ready."
+                    )
+                }
+
+                if let launchAtLoginError {
+                    Label(launchAtLoginError, systemImage: "exclamationmark.triangle.fill")
+                        .appFont(.micro)
+                        .foregroundStyle(Palette.warning)
+                }
+
+                Toggle(isOn: $showMenuBar) {
+                    SettingLabel(
+                        "Show Graph in Menu Bar",
+                        detail: "Keeps a lightweight status item in the menu bar so you can review and commit without opening the main window."
+                    )
+                }
+            }
+
             Section("Tabs") {
                 Toggle(isOn: $reopenTabs) {
-                    SettingLabel("Reopen tabs when Graph starts",
-                                 detail: "Brings back the repositories you had open. Pinned tabs always come back.")
+                    SettingLabel(
+                        "Reopen tabs when Graph starts",
+                        detail: "Brings back the repositories you had open. Pinned tabs always come back."
+                    )
                 }
                 Toggle(isOn: $showTabBar) {
-                    SettingLabel("Always show the tab bar",
-                                 detail: "When off, the bar appears only once two or more tabs are open.")
+                    SettingLabel(
+                        "Always show the tab bar",
+                        detail: "When off, the bar appears only once two or more tabs are open."
+                    )
                 }
             }
 
             openIn
 
-            quickCommitSection
-
-            UpdatesSettingsSection()
+            commandLineSection
 
             Section("Privacy") {
                 Toggle(isOn: $loadAvatars) {
-                    SettingLabel("Show author profile pictures",
-                                 detail: "Asks GitHub (using the gh tool if installed) and Gravatar, sending the repository name, commit IDs and a scrambled form (hash) of author emails. When off, you see initials and nothing is sent.")
+                    SettingLabel(
+                        "Show author profile pictures",
+                        detail: "Asks GitHub (using the gh tool if installed) and Gravatar, sending the repository name, commit IDs and a scrambled form (hash) of author emails. When off, you see initials and nothing is sent."
+                    )
                 }
             }
 
             RestoreDefaultsSection(isDefault: isDefault) {
                 reopenTabs = WorkspaceSettings.reopenTabsDefault
                 showTabBar = WorkspaceSettings.showTabBarDefault
-                loadAvatars = true
-                QuickCommitSettings.resetDefaults()
                 showMenuBar = QuickCommitSettings.showMenuBarDefault
-                hotKeyEnabled = QuickCommitSettings.hotKeyEnabledDefault
-                autoGenerateAI = QuickCommitSettings.autoGenerateAIDefault
-                showAISummary = QuickCommitSettings.showAISummaryDefault
-                closeAfterCommit = QuickCommitSettings.closeAfterCommitDefault
-                shortcut = .defaultQuickCommit
-                quickCommit.reloadHotKey()
+                loadAvatars = true
                 quickCommit.reloadMenuBar()
             }
         }
         .settingsPane()
         .onChange(of: loadAvatars) { AvatarStore.shared.settingsChanged() }
         .onChange(of: showMenuBar) { quickCommit.reloadMenuBar() }
-        .onChange(of: hotKeyEnabled) { quickCommit.reloadHotKey() }
         .task {
             await refreshSystemState()
         }
@@ -94,9 +110,6 @@ struct GeneralSettingsView: View {
     }
 
     private func refreshSystemState() async {
-        let updatedShortcut = QuickCommitSettings.shortcut()
-        if shortcut != updatedShortcut { shortcut = updatedShortcut }
-
         async let appsRefresh: Void = launcher.refreshInstalledAppsInBackground()
         async let systemProbe: (Bool, CLIInstaller.Status) = Task.detached(priority: .utility) {
             let loginEnabled = SMAppService.mainApp.status == .enabled
@@ -113,71 +126,18 @@ struct GeneralSettingsView: View {
 
     private var isDefault: Bool {
         reopenTabs == WorkspaceSettings.reopenTabsDefault
-            && showTabBar == WorkspaceSettings.showTabBarDefault && loadAvatars
+            && showTabBar == WorkspaceSettings.showTabBarDefault
             && showMenuBar == QuickCommitSettings.showMenuBarDefault
-            && hotKeyEnabled == QuickCommitSettings.hotKeyEnabledDefault
-            && autoGenerateAI == QuickCommitSettings.autoGenerateAIDefault
-            && showAISummary == QuickCommitSettings.showAISummaryDefault
-            && closeAfterCommit == QuickCommitSettings.closeAfterCommitDefault
-            && shortcut == .defaultQuickCommit
+            && loadAvatars
     }
 
-    private var quickCommitSection: some View {
+    private var commandLineSection: some View {
         Section {
-            Toggle(isOn: $showMenuBar) {
-                SettingLabel("Show Graph in Menu Bar",
-                             detail: "Keeps a lightweight status item in the menu bar so you can review and commit without opening the main window.")
-            }
-            Toggle(isOn: Binding(
-                get: { launchAtLogin },
-                set: { setLaunchAtLogin($0) }
-            )) {
-                SettingLabel("Launch at login",
-                             detail: "Starts Graph in the background when you log in so Quick Commit is always ready.")
-            }
-            if let launchAtLoginError {
-                Label(launchAtLoginError, systemImage: "exclamationmark.triangle.fill")
-                    .appFont(.micro)
-                    .foregroundStyle(Palette.warning)
-            }
-            Toggle(isOn: $hotKeyEnabled) {
-                SettingLabel("Global Quick Commit shortcut",
-                             detail: "Opens the floating Quick Commit panel over any app (such as Antigravity or your editor).")
-            }
-            if hotKeyEnabled {
-                HStack {
-                    SettingLabel("Shortcut", detail: "Press from anywhere to review dirty changes and commit.")
-                    Spacer(minLength: Spacing.m)
-                    ShortcutRecorderView(shortcut: $shortcut) { updated in
-                        QuickCommitSettings.saveShortcut(updated)
-                        quickCommit.reloadHotKey()
-                    }
-                }
-                if quickCommit.hotKeyRegistrationFailed {
-                    Label("Couldn’t register \(shortcut.displayString). Another app may already be using it.",
-                          systemImage: "exclamationmark.triangle.fill")
-                        .appFont(.micro)
-                        .foregroundStyle(Palette.warning)
-                }
-            }
-            Toggle(isOn: $autoGenerateAI) {
-                SettingLabel("Auto-generate AI commit message on open",
-                             detail: "Starts writing a commit message in the background as soon as Quick Commit opens.")
-            }
-            Toggle(isOn: $showAISummary) {
-                SettingLabel("Show AI change summary & split suggestions",
-                             detail: "Displays a 1–2 line overview of what changed and proposes split commit groups when multiple tasks are detected.")
-            }
-            Toggle(isOn: $closeAfterCommit) {
-                SettingLabel("Close panel after committing",
-                             detail: "Returns focus directly to the app you were using.")
-            }
-
             cliInstallerRow
         } header: {
-            Text("Quick Commit")
+            Text("Command Line")
         } footer: {
-            Text("From any terminal or editor, run `graph quick` (or `graph commit`) to open Quick Commit for the current folder, or use graph://quick-commit?path=/path/to/repo.")
+            Text("Run `graph open` to open a repository in Graph, or `graph quick` (`graph commit`) to summon Quick Commit from any terminal.")
         }
     }
 
@@ -221,7 +181,7 @@ struct GeneralSettingsView: View {
         case .unavailable:
             return "Bundled `graph` CLI binary wasn’t found in this build."
         case .notInstalled:
-            return "Installs a `graph` symlink so you can run `graph quick` or `graph open` from Terminal."
+            return "Installs a `graph` symlink so you can run `graph open` or `graph quick` from Terminal."
         case .installed(let path):
             return "Installed at \(path)."
         case .installedElsewhere(let path, let pointsTo):
@@ -238,7 +198,7 @@ struct GeneralSettingsView: View {
         do {
             let path = try installer.install()
             cliStatus = installer.status()
-            cliMessage = (false, "Installed at \(path). Try `graph quick` in any repository.")
+            cliMessage = (false, "Installed at \(path). Try `graph open` or `graph quick` in any repository.")
         } catch {
             cliStatus = installer.status()
             cliMessage = (true, error.localizedDescription)

@@ -132,6 +132,11 @@ struct GraphCommands: Commands {
     @FocusedValue(\.workspaceStore) private var workspace
 
     var body: some Commands {
+        CommandGroup(replacing: .appInfo) {
+            Button("About Graph") {
+                SettingsWindowController.shared.show(pane: .about)
+            }
+        }
         CommandGroup(after: .appInfo) {
             CheckForUpdatesButton()
             LicenseMenuButton()

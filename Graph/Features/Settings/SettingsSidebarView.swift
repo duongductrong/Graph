@@ -106,9 +106,7 @@ struct SettingsSidebarView: View {
 
     private var browseContent: some View {
         VStack(alignment: .leading, spacing: Spacing.xxl) {
-            SettingsSidebarProfileHeader {
-                navigation.select(.licenses)
-            }
+            SettingsSidebarProfileHeader(navigation: navigation)
 
             ForEach(Array(SettingsPane.groups.enumerated()), id: \.offset) { _, group in
                 VStack(spacing: Spacing.xxs) {
@@ -145,9 +143,9 @@ struct SettingsSidebarView: View {
 // MARK: - Profile Header
 
 /// Top sidebar card matching Snapzy / System Settings: app icon, name, version and update channel.
-/// Clicking opens About & Open Source; right-clicking checks for updates or switches channel.
+/// Clicking opens About; right-clicking checks for updates or switches channel.
 private struct SettingsSidebarProfileHeader: View {
-    let action: () -> Void
+    let navigation: SettingsNavigationState
 
     @AppStorage(UpdateChannel.storageKey) private var channel = UpdateChannel.stable
     @State private var isHovering = false
@@ -161,8 +159,11 @@ private struct SettingsSidebarProfileHeader: View {
     }
 
     var body: some View {
+        let isSelected = navigation.selectedPane == .about
         let shape = RoundedRectangle(cornerRadius: Radius.card, style: .continuous)
-        Button(action: action) {
+        Button {
+            navigation.select(.about)
+        } label: {
             HStack(spacing: Spacing.l) {
                 Image(nsImage: NSApp.applicationIconImage)
                     .resizable()
@@ -192,13 +193,19 @@ private struct SettingsSidebarProfileHeader: View {
             }
             .padding(.horizontal, Spacing.s)
             .frame(height: Self.height)
-            .background(shape.fill(Color.primary.opacity(isHovering ? 0.05 : 0)))
+            .background(shape.fill(Color.primary.opacity(isSelected ? 0.10 : (isHovering ? 0.05 : 0))))
+            .overlay(
+                shape
+                    .strokeBorder(Color.primary, lineWidth: 0.5)
+                    .opacity(isSelected ? 0.08 : 0)
+            )
             .contentShape(shape)
         }
         .buttonStyle(.plain)
         .pointingHandCursor()
         .onHover { isHovering = $0 }
-        .help("Open Source & About")
+        .help("About Graph")
+        .accessibilityAddTraits(isSelected ? .isSelected : [])
         .contextMenu {
             Button("Check for Updates…") {
                 AppUpdater.shared.checkForUpdates()
