@@ -291,11 +291,42 @@ enum CodeFontCatalog {
         FontStyleOption(styleName: "Bold", postScriptName: nil, cssWeight: 700, appKitWeight: 9),
     ]
 
+    private static let cacheLock = NSLock()
+    private static var cachedMonospaceFamilies: [String]?
+    private static var cachedStylesByFamily: [String: [FontStyleOption]] = [:]
+    private static var cachedResolvedFonts: [ResolvedFontKey: NSFont] = [:]
+
+    private struct ResolvedFontKey: Hashable {
+        let family: String
+        let styleName: String
+        let cssWeight: Int
+        let sizeTenths: Int
+    }
+
+    /// Clears cached font discovery & resolution entries (for tests or after system font changes).
+    static func clearCache() {
+        cacheLock.lock()
+        cachedMonospaceFamilies = nil
+        cachedStylesByFamily.removeAll()
+        cachedResolvedFonts.removeAll()
+        cacheLock.unlock()
+    }
+
     /// Returns all installed monospace font families on the current Mac (excluding hidden `.` system fonts).
+    /// Uses `NSFontManager` trait masks without instantiating proportional fonts, and caches the result.
     static func installedMonospaceFamilies() -> [String] {
+        cacheLock.lock()
+        if let cached = cachedMonospaceFamilies {
+            cacheLock.unlock()
+            return cached
+        }
+        cacheLock.unlock()
+
         let manager = NSFontManager.shared
-        var families: [String] = []
-        for family in manager.availableFontFamilies {
+        let allFamilies = manager.availableFontFamilies
+        var families = Set<String>()
+
+        for family in allFamilies {
             guard !family.hasPrefix(".") else { continue }
             guard let members = manager.availableMembers(ofFontFamily: family), !members.isEmpty else { continue }
             let isMono = members.contains { member in
@@ -303,23 +334,46 @@ enum CodeFontCatalog {
                    NSFontTraitMask(rawValue: traitsRaw).contains(.fixedPitchFontMask) {
                     return true
                 }
-                if let psName = member[0] as? String,
-                   let font = NSFont(name: psName, size: 12),
-                   font.isFixedPitch {
-                    return true
-                }
                 return false
             }
             if isMono {
-                families.append(family)
+                families.insert(family)
             }
         }
-        return families.sorted { $0.localizedCaseInsensitiveCompare($1) == .orderedAscending }
+
+        // Fallback check limited to well-known developer fonts whose metadata may omit `.fixedPitchFontMask`.
+        let allFamilySet = Set(allFamilies)
+        for preferred in preferredFamilies where !families.contains(preferred) && allFamilySet.contains(preferred) {
+            if let members = manager.availableMembers(ofFontFamily: preferred),
+               members.contains(where: { ($0[0] as? String).flatMap({ NSFont(name: $0, size: 12) })?.isFixedPitch == true }) {
+                families.insert(preferred)
+            }
+        }
+
+        let sorted = families.sorted { $0.localizedCaseInsensitiveCompare($1) == .orderedAscending }
+        cacheLock.lock()
+        cachedMonospaceFamilies = sorted
+        cacheLock.unlock()
+        return sorted
+    }
+
+    /// Returns cached monospace families if already discovered, or `nil` without blocking.
+    static func cachedInstalledMonospaceFamilies() -> [String]? {
+        cacheLock.lock()
+        defer { cacheLock.unlock() }
+        return cachedMonospaceFamilies
     }
 
     /// Returns selectable non-italic styles for `family` (or `systemMonoStyles` when `family` is empty).
     static func availableStyles(forFamily family: String) -> [FontStyleOption] {
         guard !family.isEmpty else { return systemMonoStyles }
+        cacheLock.lock()
+        if let cached = cachedStylesByFamily[family] {
+            cacheLock.unlock()
+            return cached
+        }
+        cacheLock.unlock()
+
         guard let members = NSFontManager.shared.availableMembers(ofFontFamily: family) else {
             return systemMonoStyles
         }
@@ -351,27 +405,51 @@ enum CodeFontCatalog {
             if lhs.cssWeight != rhs.cssWeight { return lhs.cssWeight < rhs.cssWeight }
             return lhs.styleName.localizedCaseInsensitiveCompare(rhs.styleName) == .orderedAscending
         }
-        return sorted.isEmpty ? systemMonoStyles : sorted
+        let final = sorted.isEmpty ? systemMonoStyles : sorted
+        cacheLock.lock()
+        cachedStylesByFamily[family] = final
+        cacheLock.unlock()
+        return final
     }
 
     static func resolveFont(family: String, styleName: String, cssWeight: Int, size: CGFloat) -> NSFont? {
+        let key = ResolvedFontKey(
+            family: family,
+            styleName: styleName.lowercased(),
+            cssWeight: cssWeight,
+            sizeTenths: Int((size * 10).rounded())
+        )
+        cacheLock.lock()
+        if let cached = cachedResolvedFonts[key] {
+            cacheLock.unlock()
+            return cached
+        }
+        cacheLock.unlock()
+
         let styles = availableStyles(forFamily: family)
+        var resolved: NSFont?
         if let exact = styles.first(where: { $0.styleName.caseInsensitiveCompare(styleName) == .orderedSame }),
            let ps = exact.postScriptName,
            let font = NSFont(name: ps, size: size) {
-            return font
+            resolved = font
+        } else if let closest = styles.min(by: { abs($0.cssWeight - cssWeight) < abs($1.cssWeight - cssWeight) }),
+                  let ps = closest.postScriptName,
+                  let font = NSFont(name: ps, size: size) {
+            resolved = font
+        } else {
+            resolved = NSFontManager.shared.font(
+                withFamily: family,
+                traits: [],
+                weight: AppearanceSnapshot.appKitWeight(forCSSWeight: cssWeight),
+                size: size
+            )
         }
-        if let closest = styles.min(by: { abs($0.cssWeight - cssWeight) < abs($1.cssWeight - cssWeight) }),
-           let ps = closest.postScriptName,
-           let font = NSFont(name: ps, size: size) {
-            return font
+        if let resolved {
+            cacheLock.lock()
+            cachedResolvedFonts[key] = resolved
+            cacheLock.unlock()
         }
-        return NSFontManager.shared.font(
-            withFamily: family,
-            traits: [],
-            weight: AppearanceSnapshot.appKitWeight(forCSSWeight: cssWeight),
-            size: size
-        )
+        return resolved
     }
 }
 

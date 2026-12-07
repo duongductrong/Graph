@@ -33,9 +33,9 @@ struct GeneralSettingsView: View {
     @AppStorage(QuickCommitSettings.showAISummaryKey) private var showAISummary = QuickCommitSettings.showAISummaryDefault
     @AppStorage(QuickCommitSettings.closeAfterCommitKey) private var closeAfterCommit = QuickCommitSettings.closeAfterCommitDefault
     @State private var shortcut = QuickCommitSettings.shortcut()
-    @State private var launchAtLogin = SMAppService.mainApp.status == .enabled
+    @State private var launchAtLogin = false
     @State private var launchAtLoginError: String?
-    @State private var cliStatus: CLIInstaller.Status = CLIInstaller().status()
+    @State private var cliStatus: CLIInstaller.Status = .unavailable
     @State private var cliMessage: (isError: Bool, text: String)?
     @State private var launcher = QuickLaunchStore.shared
     @State private var quickCommit = QuickCommitController.shared
@@ -85,12 +85,30 @@ struct GeneralSettingsView: View {
         .onChange(of: loadAvatars) { AvatarStore.shared.settingsChanged() }
         .onChange(of: showMenuBar) { quickCommit.reloadMenuBar() }
         .onChange(of: hotKeyEnabled) { quickCommit.reloadHotKey() }
-        .onAppear {
-            launcher.refreshInstalledApps()
-            shortcut = QuickCommitSettings.shortcut()
-            launchAtLogin = SMAppService.mainApp.status == .enabled
-            cliStatus = CLIInstaller().status()
+        .task {
+            await refreshSystemState()
         }
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+            Task { await refreshSystemState() }
+        }
+    }
+
+    private func refreshSystemState() async {
+        let updatedShortcut = QuickCommitSettings.shortcut()
+        if shortcut != updatedShortcut { shortcut = updatedShortcut }
+
+        async let appsRefresh: Void = launcher.refreshInstalledAppsInBackground()
+        async let systemProbe: (Bool, CLIInstaller.Status) = Task.detached(priority: .utility) {
+            let loginEnabled = SMAppService.mainApp.status == .enabled
+            let status = CLIInstaller().status()
+            return (loginEnabled, status)
+        }.value
+
+        let (loginEnabled, status) = await systemProbe
+        _ = await appsRefresh
+        guard !Task.isCancelled else { return }
+        if launchAtLogin != loginEnabled { launchAtLogin = loginEnabled }
+        if cliStatus != status { cliStatus = status }
     }
 
     private var isDefault: Bool {

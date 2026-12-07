@@ -41,20 +41,21 @@ final class NotificationService: NSObject, UNUserNotificationCenterDelegate {
 
     func refreshAuthorizationStatus() async {
         guard Self.canUseUserNotifications else {
-            permissionState = .unavailable
+            if permissionState != .unavailable { permissionState = .unavailable }
             return
         }
         let settings = await UNUserNotificationCenter.current().notificationSettings()
-        switch settings.authorizationStatus {
+        let next: PermissionState = switch settings.authorizationStatus {
         case .authorized, .provisional, .ephemeral:
-            permissionState = .authorized
+            .authorized
         case .denied:
-            permissionState = .denied
+            .denied
         case .notDetermined:
-            permissionState = .notDetermined
+            .notDetermined
         @unknown default:
-            permissionState = .notDetermined
+            .notDetermined
         }
+        if permissionState != next { permissionState = next }
     }
 
     @discardableResult

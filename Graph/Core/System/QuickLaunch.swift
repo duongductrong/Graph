@@ -163,10 +163,55 @@ final class QuickLaunchStore {
     }
 
     func refreshInstalledApps() {
+        let result = Self.discoverApps(
+            storedCustomPaths: defaults.stringArray(forKey: Keys.customAppPaths) ?? [],
+            resolveBundleID: resolveBundleID,
+            fileExists: fileExists
+        )
+        applyDiscovery(result)
+    }
+
+    /// Scans installed terminals, editors, and custom apps off the main thread and only updates observable state
+    /// when the discovered list actually changed.
+    func refreshInstalledAppsInBackground() async {
+        let storedCustomPaths = defaults.stringArray(forKey: Keys.customAppPaths) ?? []
+        let result = await Task.detached(priority: .utility) {
+            Self.discoverApps(
+                storedCustomPaths: storedCustomPaths,
+                resolveBundleID: { NSWorkspace.shared.urlForApplication(withBundleIdentifier: $0) },
+                fileExists: { FileManager.default.fileExists(atPath: $0) }
+            )
+        }.value
+        guard !Task.isCancelled else { return }
+        applyDiscovery(result)
+    }
+
+    private struct DiscoveryResult: Sendable {
+        let terminals: [QuickLaunchApp]
+        let editors: [QuickLaunchApp]
+        let customApps: [QuickLaunchApp]
+        let storedCustomPaths: [String]
+        let validCustomPaths: [String]
+    }
+
+    private nonisolated static func discoverApps(
+        storedCustomPaths: [String],
+        resolveBundleID: (String) -> URL?,
+        fileExists: (String) -> Bool
+    ) -> DiscoveryResult {
+        func firstExistingBundleURL(for bundleIDs: [String]) -> URL? {
+            for bundleID in bundleIDs {
+                if let url = resolveBundleID(bundleID), fileExists(url.path) {
+                    return url
+                }
+            }
+            return nil
+        }
+
         var seenPaths = Set<String>()
 
         var discoveredTerminals: [QuickLaunchApp] = []
-        for descriptor in Self.knownTerminals {
+        for descriptor in knownTerminals {
             if let url = firstExistingBundleURL(for: descriptor.bundleIDs) {
                 let path = url.standardizedFileURL.path
                 if seenPaths.insert(path).inserted {
@@ -178,7 +223,7 @@ final class QuickLaunchStore {
         }
 
         var discoveredEditors: [QuickLaunchApp] = []
-        for descriptor in Self.knownEditors {
+        for descriptor in knownEditors {
             if let url = firstExistingBundleURL(for: descriptor.bundleIDs) {
                 let path = url.standardizedFileURL.path
                 if seenPaths.insert(path).inserted {
@@ -189,7 +234,6 @@ final class QuickLaunchStore {
             }
         }
 
-        let storedCustomPaths = defaults.stringArray(forKey: Keys.customAppPaths) ?? []
         var validCustomPaths: [String] = []
         var discoveredCustomApps: [QuickLaunchApp] = []
 
@@ -205,13 +249,22 @@ final class QuickLaunchStore {
             )
         }
 
-        if validCustomPaths != storedCustomPaths {
-            defaults.set(validCustomPaths, forKey: Keys.customAppPaths)
-        }
+        return DiscoveryResult(
+            terminals: discoveredTerminals,
+            editors: discoveredEditors,
+            customApps: discoveredCustomApps,
+            storedCustomPaths: storedCustomPaths,
+            validCustomPaths: validCustomPaths
+        )
+    }
 
-        terminals = discoveredTerminals
-        editors = discoveredEditors
-        customApps = discoveredCustomApps
+    private func applyDiscovery(_ result: DiscoveryResult) {
+        if result.validCustomPaths != result.storedCustomPaths {
+            defaults.set(result.validCustomPaths, forKey: Keys.customAppPaths)
+        }
+        if terminals != result.terminals { terminals = result.terminals }
+        if editors != result.editors { editors = result.editors }
+        if customApps != result.customApps { customApps = result.customApps }
     }
 
     @discardableResult

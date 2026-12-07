@@ -752,6 +752,150 @@ final class UIPerfTests: XCTestCase {
         print("PERF graph[large] status+render \(stat(statusTimes))")
         print("PERF graph[large] resize+render \(stat(resizeTimes))")
     }
+
+    /// Settings window tab switching: hosts `SettingsView` in an offscreen window matching
+    /// `SettingsWindowController` and measures both cold (first visit) and warm (repeat) switches across all 9 panes.
+    func testSettingsTabSwitch() async throws {
+        try requirePerfRun()
+        let nav = SettingsNavigationState.shared
+        let originalPane = nav.selectedPane
+        let previousStored = UserDefaults.standard.string(forKey: SettingsPane.storageKey)
+        defer {
+            nav.selectedPane = originalPane
+            nav.flushPersistence()
+            if let previousStored {
+                CFPreferencesSetAppValue(SettingsPane.storageKey as CFString, previousStored as CFString, kCFPreferencesCurrentApplication)
+            } else {
+                CFPreferencesSetAppValue(SettingsPane.storageKey as CFString, nil, kCFPreferencesCurrentApplication)
+            }
+        }
+
+        // Microbenchmark cached/fast helper paths.
+        func micro(_ label: String, _ block: () -> Void) {
+            let t = CFAbsoluteTimeGetCurrent()
+            block()
+            print(String(format: "PERF settings-micro %-36s %.2fms", (label as NSString).utf8String!, ms(t)))
+        }
+        CodeFontCatalog.clearCache()
+        micro("installedMonospaceFamilies(cold)") { _ = CodeFontCatalog.installedMonospaceFamilies() }
+        micro("installedMonospaceFamilies(cached)") { _ = CodeFontCatalog.installedMonospaceFamilies() }
+        micro("QuickLaunchStore.refreshInstalled") { QuickLaunchStore.shared.refreshInstalledApps() }
+        micro("CLIInstaller.status()") { _ = CLIInstaller().status() }
+        micro("availableStyles(Menlo)") { _ = CodeFontCatalog.availableStyles(forFamily: "Menlo") }
+
+        nav.selectedPane = .general
+        let rootView = SettingsView()
+            .environment(LicenseStore.shared)
+            .environment(\.appearance, AppearanceStore.shared.snapshot)
+
+        let tWindow = CFAbsoluteTimeGetCurrent()
+        let (w, hv) = host(rootView, size: Sizing.settingsSize)
+        defer { w.close() }
+        w.title = ""
+        w.titleVisibility = .hidden
+        w.toolbarStyle = .unified
+        w.titlebarAppearsTransparent = true
+        await settleAsync(hv, passes: 8)
+        print(String(format: "PERF settings-open %.1fms", ms(tWindow)))
+
+        let panes = SettingsPane.sidebarOrder
+
+        func measureSwitch(to pane: SettingsPane, settleWindow: TimeInterval = 0.25) async -> (first: Double, totalBusy: Double, maxSlice: Double) {
+            let t0 = CFAbsoluteTimeGetCurrent()
+            nav.select(pane)
+            RunLoop.main.run(mode: .default, before: Date().addingTimeInterval(0.001))
+            hv.layoutSubtreeIfNeeded()
+            hv.displayIfNeeded()
+            let first = ms(t0)
+            await Task.yield()
+
+            var totalBusy = first
+            var maxSlice = first
+            let end = Date().addingTimeInterval(settleWindow)
+            while Date() < end {
+                let t = CFAbsoluteTimeGetCurrent()
+                RunLoop.main.run(mode: .default, before: Date().addingTimeInterval(0.004))
+                await Task.yield()
+                hv.layoutSubtreeIfNeeded()
+                hv.displayIfNeeded()
+                let busy = max(0, ms(t) - 4)
+                if busy > 1 { totalBusy += busy }
+                if busy > maxSlice { maxSlice = busy }
+            }
+            return (first, totalBusy, maxSlice)
+        }
+
+        // Round 0: first visit to each pane.
+        var coldFirst: [SettingsPane: Double] = [:]
+        for pane in panes.dropFirst() + [.general] {
+            let r = await measureSwitch(to: pane, settleWindow: 0.3)
+            coldFirst[pane] = r.first
+            print(String(format: "PERF settings-cold %-12s first=%.1fms busy=%.1fms maxSlice=%.1fms",
+                         (pane.rawValue as NSString).utf8String!, r.first, r.totalBusy, r.maxSlice))
+        }
+
+        // Rounds 1..3: warm repeat switches across every pane, with optional CPU sampling.
+        startSampling("settings-tab-switch", seconds: 6)
+        var warmByPane: [SettingsPane: [Double]] = [:]
+        var warmBusyByPane: [SettingsPane: [Double]] = [:]
+        var allWarmFirst: [Double] = []
+        var allWarmBusy: [Double] = []
+
+        for _ in 0..<3 {
+            for pane in panes where pane != nav.selectedPane {
+                let r = await measureSwitch(to: pane, settleWindow: 0.18)
+                warmByPane[pane, default: []].append(r.first)
+                warmBusyByPane[pane, default: []].append(r.totalBusy)
+                allWarmFirst.append(r.first)
+                allWarmBusy.append(r.totalBusy)
+            }
+        }
+
+        func q(_ a: [Double], _ p: Double) -> Double {
+            guard !a.isEmpty else { return 0 }
+            let s = a.sorted()
+            return s[min(s.count - 1, Int(Double(s.count) * p))]
+        }
+
+        for pane in panes {
+            let f = warmByPane[pane] ?? []
+            let b = warmBusyByPane[pane] ?? []
+            print(String(format: "PERF settings-warm %-12s first-p50=%.1fms first-max=%.1fms busy-p50=%.1fms",
+                         (pane.rawValue as NSString).utf8String!, q(f, 0.5), q(f, 1.0), q(b, 0.5)))
+        }
+        print(String(format: "PERF settings-summary cold-max=%.1fms warm-first p50=%.1fms p90=%.1fms max=%.1fms over>16ms=%d/%d warm-busy p50=%.1fms max=%.1fms",
+                     coldFirst.values.max() ?? 0,
+                     q(allWarmFirst, 0.5), q(allWarmFirst, 0.9), q(allWarmFirst, 1.0),
+                     allWarmFirst.filter { $0 > 16 }.count, allWarmFirst.count,
+                     q(allWarmBusy, 0.5), q(allWarmBusy, 1.0)))
+
+        // Measure window resize with all 9 panes retained.
+        var resizeTimes: [Double] = []
+        for k in 0..<30 {
+            let width = Sizing.settingsSize.width + CGFloat(k % 15) * 12
+            let t = CFAbsoluteTimeGetCurrent()
+            w.setContentSize(CGSize(width: width, height: Sizing.settingsSize.height))
+            settle(hv, passes: 1)
+            resizeTimes.append(ms(t))
+        }
+        print(String(format: "PERF settings-resize p50=%.1fms max=%.1fms", q(resizeTimes, 0.5), q(resizeTimes, 1.0)))
+
+        if let dir = ProcessInfo.processInfo.environment["GRAPH_UI_SNAPSHOT"] {
+            w.setContentSize(Sizing.settingsSize)
+            w.appearance = NSAppearance(named: .darkAqua)
+            for pane in [SettingsPane.general, .appearance, .license] {
+                nav.select(pane)
+                await settleAsync(hv, passes: 6)
+                if let frameView = w.contentView?.superview,
+                   let rep = frameView.bitmapImageRepForCachingDisplay(in: frameView.bounds) {
+                    frameView.cacheDisplay(in: frameView.bounds, to: rep)
+                    try? rep.representation(using: .png, properties: [:])?.write(
+                        to: URL(fileURLWithPath: "\(dir)/settings-\(pane.rawValue).png")
+                    )
+                }
+            }
+        }
+    }
 }
 
 

@@ -121,9 +121,7 @@ struct SettingsSidebarView: View {
     }
 
     private func row(for pane: SettingsPane) -> some View {
-        SettingsSidebarRow(pane: pane, isSelected: navigation.selectedPane == pane) {
-            navigation.select(pane)
-        }
+        SettingsSidebarRow(pane: pane, navigation: navigation)
     }
 
     // MARK: - Keyboard
@@ -229,32 +227,48 @@ private struct SettingsSidebarProfileHeader: View {
 
 private struct SettingsSidebarRow: View {
     let pane: SettingsPane
-    let isSelected: Bool
-    let action: () -> Void
+    let navigation: SettingsNavigationState
 
     @State private var isHovering = false
 
     private static let height: CGFloat = 32
 
     var body: some View {
+        let isSelected = navigation.selectedPane == pane
         let shape = RoundedRectangle(cornerRadius: Radius.control, style: .continuous)
-        Button(action: action) {
+        Button {
+            navigation.select(pane)
+        } label: {
             HStack(spacing: 9) {
                 SettingsSidebarIcon(pane: pane)
-                Text(pane.title)
-                    .font(.system(size: 13, weight: isSelected ? .medium : .regular))
-                    .foregroundStyle(.primary)
-                    .lineLimit(1)
-                Spacer(minLength: 0)
+                    .equatable()
+                // Keep both weights pre-resolved so toggling selection only changes opacity
+                // and never invalidates Text/ScrollView layout across the sidebar.
+                ZStack(alignment: .leading) {
+                    Text(pane.title)
+                        .font(.system(size: 13, weight: .regular))
+                        .opacity(isSelected ? 0 : 1)
+                    Text(pane.title)
+                        .font(.system(size: 13, weight: .medium))
+                        .opacity(isSelected ? 1 : 0)
+                }
+                .foregroundStyle(.primary)
+                .lineLimit(1)
+                .frame(maxWidth: .infinity, alignment: .leading)
             }
             .padding(.horizontal, 7)
+            .frame(maxWidth: .infinity)
             .frame(height: Self.height)
-            .background(shape.fill(Color.primary.opacity(isSelected ? 0.12 : (isHovering ? 0.045 : 0))))
-            .overlay {
-                if isSelected {
-                    shape.strokeBorder(Color.primary.opacity(0.08), lineWidth: 0.5)
-                }
-            }
+            .background(
+                shape
+                    .fill(Color.primary)
+                    .opacity(isSelected ? 0.12 : (isHovering ? 0.045 : 0))
+            )
+            .overlay(
+                shape
+                    .strokeBorder(Color.primary, lineWidth: 0.5)
+                    .opacity(isSelected ? 0.08 : 0)
+            )
             .contentShape(shape)
         }
         .buttonStyle(.plain)
@@ -289,9 +303,21 @@ struct SettingsIconTint: Equatable {
     }
 }
 
-private struct SettingsSidebarIcon: View {
+private struct SettingsSidebarIcon: View, Equatable {
     let pane: SettingsPane
     var size: CGFloat = 22
+
+    private static let tileFill = LinearGradient(
+        colors: [Color(white: 0.18), Color(white: 0.05)],
+        startPoint: .top,
+        endPoint: .bottom
+    )
+
+    private static let tileBorder = LinearGradient(
+        colors: [Color.white.opacity(0.24), Color.white.opacity(0.04)],
+        startPoint: .top,
+        endPoint: .bottom
+    )
 
     var body: some View {
         let shape = RoundedRectangle(cornerRadius: Radius.chip, style: .continuous)
@@ -301,23 +327,10 @@ private struct SettingsSidebarIcon: View {
             .foregroundStyle(pane.iconTint.gradient)
             .frame(width: size, height: size)
             .background {
-                shape.fill(
-                    LinearGradient(
-                        colors: [Color(white: 0.18), Color(white: 0.05)],
-                        startPoint: .top,
-                        endPoint: .bottom
-                    )
-                )
+                shape.fill(Self.tileFill)
             }
             .overlay {
-                shape.strokeBorder(
-                    LinearGradient(
-                        colors: [Color.white.opacity(0.24), Color.white.opacity(0.04)],
-                        startPoint: .top,
-                        endPoint: .bottom
-                    ),
-                    lineWidth: 0.5
-                )
+                shape.strokeBorder(Self.tileBorder, lineWidth: 0.5)
             }
             .accessibilityHidden(true)
     }

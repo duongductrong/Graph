@@ -138,4 +138,63 @@ final class PreferencesTests: XCTestCase {
         XCTAssertTrue(SettingsPane.license.matches("polar"))
         XCTAssertFalse(SettingsPane.diff.matches("sparkle"))
     }
+
+    func testSettingsNavigationPersistsWithoutGlobalUserDefaultsBroadcast() {
+        let nav = SettingsNavigationState.shared
+        let original = nav.selectedPane
+        let previousStored = UserDefaults.standard.string(forKey: SettingsPane.storageKey)
+        defer {
+            nav.selectedPane = original
+            nav.flushPersistence()
+            if let previousStored {
+                CFPreferencesSetAppValue(
+                    SettingsPane.storageKey as CFString,
+                    previousStored as CFString,
+                    kCFPreferencesCurrentApplication
+                )
+            } else {
+                CFPreferencesSetAppValue(
+                    SettingsPane.storageKey as CFString,
+                    nil,
+                    kCFPreferencesCurrentApplication
+                )
+            }
+        }
+
+        var broadcastCount = 0
+        let token = NotificationCenter.default.addObserver(
+            forName: UserDefaults.didChangeNotification,
+            object: nil,
+            queue: nil
+        ) { _ in
+            broadcastCount += 1
+        }
+        defer { NotificationCenter.default.removeObserver(token) }
+
+        let target: SettingsPane = original == .appearance ? .git : .appearance
+        nav.select(target)
+        nav.flushPersistence()
+
+        XCTAssertEqual(broadcastCount, 0, "Switching Settings panes must not trigger global UserDefaults.didChangeNotification storms.")
+        XCTAssertEqual(SettingsPane.lastSelected(.standard), target)
+    }
+
+    func testCodeFontCatalogCachesMonospaceDiscoveryAndStyles() {
+        CodeFontCatalog.clearCache()
+        XCTAssertNil(CodeFontCatalog.cachedInstalledMonospaceFamilies())
+
+        let first = CodeFontCatalog.installedMonospaceFamilies()
+        XCTAssertFalse(first.isEmpty)
+        XCTAssertEqual(CodeFontCatalog.cachedInstalledMonospaceFamilies(), first)
+
+        let t0 = CFAbsoluteTimeGetCurrent()
+        let second = CodeFontCatalog.installedMonospaceFamilies()
+        let elapsedMS = (CFAbsoluteTimeGetCurrent() - t0) * 1000
+        XCTAssertEqual(second, first)
+        XCTAssertLessThan(elapsedMS, 5.0, "Cached monospace font discovery should return immediately.")
+
+        let menloStyles = CodeFontCatalog.availableStyles(forFamily: "Menlo")
+        XCTAssertFalse(menloStyles.isEmpty)
+        XCTAssertNotNil(CodeFontCatalog.resolveFont(family: "Menlo", styleName: "Regular", cssWeight: 400, size: 12.5))
+    }
 }

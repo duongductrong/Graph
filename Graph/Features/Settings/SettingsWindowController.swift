@@ -47,7 +47,9 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
             defer: false
         )
         created.identifier = NSUserInterfaceItemIdentifier("graph.settings")
-        created.title = SettingsNavigationState.shared.selectedPane.title
+        created.title = ""
+        created.titleVisibility = .hidden
+        created.setAccessibilityTitle("Settings")
         created.delegate = self
         created.isReleasedWhenClosed = false
         created.level = .normal
@@ -97,6 +99,7 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
 
     func windowWillClose(_ notification: Notification) {
         guard let closingWindow = notification.object as? NSWindow, closingWindow === window else { return }
+        SettingsNavigationState.shared.flushPersistence()
         DispatchQueue.main.async { [weak self] in
             guard let self, self.window === closingWindow, !closingWindow.isVisible else { return }
             closingWindow.contentView = nil

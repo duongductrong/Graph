@@ -7,7 +7,7 @@ struct AppearanceSettingsView: View {
     @State private var store = AppearanceStore.shared
     @State private var showFontPicker = false
     @State private var showAdvancedFont = false
-    @State private var installedFonts: [String] = []
+    @State private var installedFonts: [String] = CodeFontCatalog.cachedInstalledMonospaceFamilies() ?? []
     @State private var fontPanelController = FontPanelController()
 
     private var snap: AppearanceSnapshot { store.snapshot }
@@ -33,10 +33,12 @@ struct AppearanceSettingsView: View {
         }
         .settingsPane()
         .onChange(of: theme) { _, value in value.apply() }
-        .onAppear {
-            if installedFonts.isEmpty {
-                installedFonts = CodeFontCatalog.installedMonospaceFamilies()
-            }
+        .task {
+            guard installedFonts.isEmpty else { return }
+            let fonts = await Task.detached(priority: .utility) {
+                CodeFontCatalog.installedMonospaceFamilies()
+            }.value
+            installedFonts = fonts
         }
     }
 

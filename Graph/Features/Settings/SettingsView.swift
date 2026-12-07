@@ -108,38 +108,78 @@ final class SettingsNavigationState {
 
     var selectedPane: SettingsPane {
         didSet {
-            defaults.set(selectedPane.rawValue, forKey: SettingsPane.storageKey)
+            guard selectedPane != oldValue else { return }
+            persistSelectedPane()
         }
     }
 
-    private(set) var backStack: [SettingsPane] = []
-    private(set) var forwardStack: [SettingsPane] = []
+    @ObservationIgnored private(set) var backStack: [SettingsPane] = []
+    @ObservationIgnored private(set) var forwardStack: [SettingsPane] = []
+    private(set) var canGoBack = false
+    private(set) var canGoForward = false
     @ObservationIgnored private let defaults: UserDefaults
-
-    var canGoBack: Bool { !backStack.isEmpty }
-    var canGoForward: Bool { !forwardStack.isEmpty }
+    @ObservationIgnored private static let persistenceQueue = DispatchQueue(
+        label: "com.trongduong.graph.settings.persistence",
+        qos: .utility
+    )
 
     init(defaults: UserDefaults = .standard, initialPane: SettingsPane? = nil) {
         self.defaults = defaults
         self.selectedPane = initialPane ?? SettingsPane.lastSelected(defaults)
     }
 
+    private func syncHistoryFlags() {
+        let back = !backStack.isEmpty
+        if canGoBack != back { canGoBack = back }
+        let forward = !forwardStack.isEmpty
+        if canGoForward != forward { canGoForward = forward }
+    }
+
+    private func persistSelectedPane() {
+        let rawValue = selectedPane.rawValue
+        // Writing directly to `UserDefaults.standard` posts `UserDefaults.didChangeNotification` across the
+        // whole process (invalidating every `@AppStorage` in open Workspace windows), and even
+        // `CFPreferencesSetAppValue` performs a synchronous XPC round-trip to `cfprefsd` on the calling thread.
+        // Dispatching `CFPreferencesSetAppValue` onto a serial background queue avoids both the notification
+        // storm and main-thread XPC blocking while persisting to the exact same preferences domain.
+        if defaults === UserDefaults.standard {
+            Self.persistenceQueue.async {
+                CFPreferencesSetAppValue(
+                    SettingsPane.storageKey as CFString,
+                    rawValue as CFString,
+                    kCFPreferencesCurrentApplication
+                )
+            }
+        } else {
+            defaults.set(rawValue, forKey: SettingsPane.storageKey)
+        }
+    }
+
+    /// Waits for any queued background preference write to complete (e.g. when closing the Settings window).
+    func flushPersistence() {
+        guard defaults === UserDefaults.standard else { return }
+        Self.persistenceQueue.sync {}
+    }
+
     func select(_ pane: SettingsPane) {
         guard pane != selectedPane else { return }
         backStack.append(selectedPane)
-        forwardStack.removeAll()
+        if !forwardStack.isEmpty { forwardStack.removeAll() }
+        syncHistoryFlags()
         selectedPane = pane
     }
 
     func goBack() {
         guard let previous = backStack.popLast() else { return }
         forwardStack.append(selectedPane)
+        syncHistoryFlags()
         selectedPane = previous
     }
 
     func goForward() {
         guard let next = forwardStack.popLast() else { return }
         backStack.append(selectedPane)
+        syncHistoryFlags()
         selectedPane = next
     }
 }
@@ -160,32 +200,15 @@ struct SettingsView: View {
                 .accessibilityElement(children: .contain)
                 .accessibilityLabel("Settings categories")
         } detail: {
-            content(navigation.selectedPane)
-                .id(navigation.selectedPane)
-                .transition(.opacity)
-                .animation(.easeOut(duration: 0.12), value: navigation.selectedPane)
-                .navigationTitle(navigation.selectedPane.title)
+            SettingsDetailColumn(navigation: navigation)
+                .navigationTitle("")
                 .navigationSplitViewColumnWidth(min: 480, ideal: 580)
                 .toolbar {
                     ToolbarItemGroup(placement: .navigation) {
-                        Button {
-                            navigation.goBack()
-                        } label: {
-                            Image(systemName: "chevron.left")
-                        }
-                        .disabled(!navigation.canGoBack)
-                        .help("Back")
-                        .keyboardShortcut("[", modifiers: .command)
-
-                        Button {
-                            navigation.goForward()
-                        } label: {
-                            Image(systemName: "chevron.right")
-                        }
-                        .disabled(!navigation.canGoForward)
-                        .help("Forward")
-                        .keyboardShortcut("]", modifiers: .command)
+                        SettingsHistoryButton(direction: .back, navigation: navigation)
+                        SettingsHistoryButton(direction: .forward, navigation: navigation)
                     }
+                    settingsTitleToolbarItem
                 }
         }
         .navigationSplitViewStyle(.balanced)
@@ -203,8 +226,269 @@ struct SettingsView: View {
         Binding(get: { .all }, set: { _ in })
     }
 
+    @ToolbarContentBuilder
+    private var settingsTitleToolbarItem: some ToolbarContent {
+        if #available(macOS 26.0, *) {
+            ToolbarItem(placement: .navigation) {
+                SettingsPaneTitleView(navigation: navigation)
+            }
+            .sharedBackgroundVisibility(.hidden)
+        } else {
+            ToolbarItem(placement: .navigation) {
+                SettingsPaneTitleView(navigation: navigation)
+            }
+        }
+    }
+}
+
+/// Renders the active pane title in the unified toolbar with a fixed width using a lightweight `NSTextField`
+/// so switching panes never mutates `NSWindow.title` (which triggers `NSThemeFrame._tileTitlebarAndRedisplay:`
+/// and re-lays out every hosted view) and never runs SwiftUI text layout or re-tiles `NSToolbarView`.
+private struct SettingsPaneTitleView: View {
+    let navigation: SettingsNavigationState
+
+    var body: some View {
+        SettingsPaneTitleLabel(title: navigation.selectedPane.title)
+            .frame(width: 160, height: 22)
+            .padding(.leading, 4)
+            .accessibilityLabel(navigation.selectedPane.title)
+            .accessibilityAddTraits(.isHeader)
+    }
+}
+
+private struct SettingsPaneTitleLabel: NSViewRepresentable {
+    let title: String
+
+    func makeNSView(context: Context) -> NSTextField {
+        let label = NSTextField(labelWithString: title)
+        label.font = .systemFont(ofSize: 15, weight: .semibold)
+        label.textColor = .labelColor
+        label.lineBreakMode = .byTruncatingTail
+        label.maximumNumberOfLines = 1
+        label.isEditable = false
+        label.isSelectable = false
+        label.drawsBackground = false
+        label.isBezeled = false
+        label.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        return label
+    }
+
+    func updateNSView(_ nsView: NSTextField, context: Context) {
+        if nsView.stringValue != title {
+            nsView.stringValue = title
+        }
+    }
+}
+
+/// Self-contained toolbar navigation button so enabling/disabling Back or Forward doesn't re-evaluate `SettingsView`.
+private struct SettingsHistoryButton: View {
+    enum Direction { case back, forward }
+
+    let direction: Direction
+    let navigation: SettingsNavigationState
+
+    var body: some View {
+        Button {
+            switch direction {
+            case .back: navigation.goBack()
+            case .forward: navigation.goForward()
+            }
+        } label: {
+            Image(systemName: direction == .back ? "chevron.left" : "chevron.right")
+        }
+        .disabled(direction == .back ? !navigation.canGoBack : !navigation.canGoForward)
+        .help(direction == .back ? "Back" : "Forward")
+        .keyboardShortcut(direction == .back ? "[" : "]", modifiers: .command)
+    }
+}
+
+/// Detail column host reading `navigation.selectedPane` locally so switching panes never invalidates `NavigationSplitView`.
+private struct SettingsDetailColumn: View {
+    let navigation: SettingsNavigationState
+
+    var body: some View {
+        SettingsPaneDeck(selectedPane: navigation.selectedPane)
+            .ignoresSafeArea(.container, edges: .top)
+    }
+}
+
+/// AppKit-backed deck that keeps visited Settings panes mounted in cached `NSHostingView`s and switches by
+/// moving inactive slots out of the clipped viewport. Unlike toggling `NSView.isHidden`, moving a slot's frame
+/// origin is a pure geometry transform: it never triggers `_recursiveGainedHiddenAncestorBySwitchingWindow`,
+/// never tears down Liquid Glass / tracking areas, and never forces a SwiftUI `NSHostingView.layout()` pass.
+private struct SettingsPaneDeck: NSViewRepresentable {
+    let selectedPane: SettingsPane
+
+    func makeNSView(context: Context) -> DeckContainerView {
+        let container = DeckContainerView()
+        container.show(selectedPane)
+        return container
+    }
+
+    func updateNSView(_ nsView: DeckContainerView, context: Context) {
+        nsView.show(selectedPane)
+    }
+
+    final class PaneSlotView: NSView {
+        let hostingView: NSHostingView<SettingsPaneHostRoot>
+        var isActive: Bool = false
+
+        override var isFlipped: Bool { true }
+
+        init(pane: SettingsPane) {
+            self.hostingView = NSHostingView(rootView: SettingsPaneHostRoot(pane: pane))
+            super.init(frame: .zero)
+            hostingView.sizingOptions = []
+            hostingView.autoresizingMask = [.width, .height]
+            addSubview(hostingView)
+        }
+
+        @available(*, unavailable)
+        required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+        override func hitTest(_ point: NSPoint) -> NSView? {
+            isActive ? super.hitTest(point) : nil
+        }
+
+        override func accessibilityChildren() -> [Any]? {
+            isActive ? super.accessibilityChildren() : []
+        }
+
+        override func layout() {
+            super.layout()
+            if hostingView.frame != bounds {
+                hostingView.frame = bounds
+            }
+        }
+    }
+
+    final class DeckContainerView: NSView {
+        private static let offscreenX: CGFloat = 100_000
+        /// Panes that mount pure UI without spawning external CLI probes (`gh`, `ssh-add`, login shell),
+        /// safe to pre-warm quietly in idle slices after the Settings window opens.
+        private static let prewarmOrder: [SettingsPane] = [
+            .general, .appearance, .history, .diff, .git, .license, .licenses,
+        ]
+
+        private var slots: [SettingsPane: PaneSlotView] = [:]
+        private var activePane: SettingsPane?
+        private var prewarmTask: Task<Void, Never>?
+
+        override var isFlipped: Bool { true }
+
+        override init(frame frameRect: NSRect) {
+            super.init(frame: frameRect)
+            wantsLayer = true
+            clipsToBounds = true
+        }
+
+        @available(*, unavailable)
+        required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+        deinit {
+            prewarmTask?.cancel()
+        }
+
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            prewarmTask?.cancel()
+            prewarmTask = nil
+            guard window != nil else { return }
+            schedulePrewarm()
+        }
+
+        private func schedulePrewarm() {
+            prewarmTask = Task { @MainActor [weak self] in
+                try? await Task.sleep(for: .milliseconds(350))
+                for pane in Self.prewarmOrder {
+                    guard !Task.isCancelled, let self, self.window != nil else { return }
+                    if self.slots[pane] == nil {
+                        self.mountOffscreen(pane)
+                        try? await Task.sleep(for: .milliseconds(120))
+                    }
+                }
+            }
+        }
+
+        private func mountOffscreen(_ pane: SettingsPane) {
+            guard slots[pane] == nil else { return }
+            let size = bounds.size.width > 0 ? bounds.size : CGSize(width: 580, height: 640)
+            let slot = PaneSlotView(pane: pane)
+            slot.isActive = false
+            slot.frame = NSRect(origin: NSPoint(x: Self.offscreenX, y: 0), size: size)
+            slot.hostingView.frame = slot.bounds
+            addSubview(slot)
+            slots[pane] = slot
+        }
+
+        func show(_ pane: SettingsPane) {
+            guard pane != activePane else { return }
+
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+
+            if let previousPane = activePane, let previousSlot = slots[previousPane] {
+                if let responder = window?.firstResponder as? NSView, responder.isDescendant(of: previousSlot) {
+                    window?.makeFirstResponder(nil)
+                }
+                previousSlot.isActive = false
+                // Only shift the origin — keeping the size unchanged avoids triggering a SwiftUI layout pass.
+                if previousSlot.frame.origin.x != Self.offscreenX {
+                    previousSlot.setFrameOrigin(NSPoint(x: Self.offscreenX, y: 0))
+                }
+            }
+
+            let targetSlot: PaneSlotView
+            if let cached = slots[pane] {
+                targetSlot = cached
+            } else {
+                let slot = PaneSlotView(pane: pane)
+                slot.frame = NSRect(origin: .zero, size: bounds.size)
+                slot.hostingView.frame = slot.bounds
+                addSubview(slot)
+                slots[pane] = slot
+                targetSlot = slot
+            }
+
+            targetSlot.isActive = true
+            if targetSlot.frame.size != bounds.size {
+                targetSlot.frame = NSRect(origin: .zero, size: bounds.size)
+            } else if targetSlot.frame.origin != .zero {
+                targetSlot.setFrameOrigin(.zero)
+            }
+
+            CATransaction.commit()
+
+            activePane = pane
+        }
+
+        override func layout() {
+            super.layout()
+            // Only resize the currently visible pane; inactive panes sync their size if revisited.
+            if let activePane, let activeSlot = slots[activePane] {
+                let targetFrame = NSRect(origin: .zero, size: bounds.size)
+                if activeSlot.frame != targetFrame {
+                    activeSlot.frame = targetFrame
+                }
+            }
+        }
+    }
+}
+
+/// Wraps an individual Settings pane inside its own `NSHostingView` with reactive environment bindings.
+private struct SettingsPaneHostRoot: View {
+    let pane: SettingsPane
+    @State private var appearance = AppearanceStore.shared
+    @State private var licensing = LicenseStore.shared
+
+    var body: some View {
+        content
+            .environment(licensing)
+            .environment(\.appearance, appearance.snapshot)
+    }
+
     @ViewBuilder
-    private func content(_ pane: SettingsPane) -> some View {
+    private var content: some View {
         switch pane {
         case .general: GeneralSettingsView()
         case .appearance: AppearanceSettingsView()
@@ -224,19 +508,18 @@ struct SettingsView: View {
 /// Enforces non-collapsible behavior on the underlying AppKit `NSSplitViewItem`
 /// for the sidebar column, preventing collapsing via shortcuts (⌘⌥S), dragging, or double-clicking.
 private struct NonCollapsibleSplitViewModifier: NSViewRepresentable {
-    func makeNSView(context: Context) -> NSView {
-        let view = NSView()
-        DispatchQueue.main.async {
-            if let window = view.window {
-                SettingsWindowController.lockSidebarNonCollapsible(in: window)
-            }
-        }
-        return view
+    func makeNSView(context: Context) -> ObserverView {
+        ObserverView()
     }
 
-    func updateNSView(_ nsView: NSView, context: Context) {
-        DispatchQueue.main.async {
-            if let window = nsView.window {
+    func updateNSView(_ nsView: ObserverView, context: Context) {}
+
+    final class ObserverView: NSView {
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            guard let window else { return }
+            DispatchQueue.main.async { [weak window] in
+                guard let window else { return }
                 SettingsWindowController.lockSidebarNonCollapsible(in: window)
             }
         }

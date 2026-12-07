@@ -6,11 +6,17 @@ struct AISettingsView: View {
     @AppStorage(AISettings.Keys.extraInstructions) private var extraInstructions = ""
     @AppStorage(AISettings.Keys.includeBody) private var includeBody = true
 
-    @State private var model = ""
+    @State private var model: String
     @State private var detected: [AIProvider: String] = [:]
     @State private var detecting = true
     @State private var testTask: Task<Void, Never>?
     @State private var testState = TestState.idle
+
+    init() {
+        let initialProvider = UserDefaults.standard.string(forKey: AISettings.Keys.provider)
+            .flatMap(AIProvider.init(rawValue:)) ?? .opencode
+        _model = State(initialValue: AISettings.storedModel(for: initialProvider))
+    }
 
     private enum TestState: Equatable {
         case idle, running, success(String), failure(String)
@@ -100,13 +106,16 @@ struct AISettingsView: View {
             }
         }
         .settingsPane()
-        .onAppear { model = AISettings.storedModel(for: provider) }
         .onChange(of: providerRaw) { _, _ in
-            model = AISettings.storedModel(for: provider)
+            let stored = AISettings.storedModel(for: provider)
+            if model != stored { model = stored }
             testState = .idle
         }
         .onChange(of: model) { _, value in
-            UserDefaults.standard.set(value, forKey: AISettings.Keys.model(provider))
+            let key = AISettings.Keys.model(provider)
+            if UserDefaults.standard.string(forKey: key) != value {
+                UserDefaults.standard.set(value, forKey: key)
+            }
         }
         .task { await detect(refresh: false) }
         .onDisappear { testTask?.cancel() }
