@@ -92,8 +92,130 @@ struct GitRepository: Sendable {
         try await git.runCancellable(args, environment: environment, timeout: timeout, onErrorOutput: onErrorOutput)
     }
 
+    /// Lightweight metadata snapshot captured via POSIX `stat` (zero subprocesses) to detect whether refs/HEAD
+    /// or the index changed while the app was inactive.
+    struct MetadataFingerprint: Equatable, Sendable {
+        struct FileStat: Equatable, Sendable {
+            let exists: Bool
+            let sec: Int
+            let nsec: Int
+            let size: Int64
+            let inode: UInt64
+        }
+
+        let head: FileStat
+        let branchRef: FileStat
+        let packedRefs: FileStat
+        let stashLog: FileStat
+        let mergeHead: FileStat
+        let rebaseMerge: FileStat
+        let rebaseApply: FileStat
+        let cherryPickHead: FileStat
+        let revertHead: FileStat
+        let index: FileStat
+
+        var refsOrOperationsChanged: Bool { false }
+
+        func refsOrOperationDiffers(from other: MetadataFingerprint) -> Bool {
+            head != other.head
+                || branchRef != other.branchRef
+                || packedRefs != other.packedRefs
+                || stashLog != other.stashLog
+                || mergeHead != other.mergeHead
+                || rebaseMerge != other.rebaseMerge
+                || rebaseApply != other.rebaseApply
+                || cherryPickHead != other.cherryPickHead
+                || revertHead != other.revertHead
+        }
+
+        func indexDiffers(from other: MetadataFingerprint) -> Bool {
+            index != other.index
+        }
+
+        private static func statFile(_ path: String) -> FileStat {
+            var st = stat()
+            if lstat(path, &st) == 0 {
+                return FileStat(
+                    exists: true,
+                    sec: st.st_mtimespec.tv_sec,
+                    nsec: st.st_mtimespec.tv_nsec,
+                    size: st.st_size,
+                    inode: st.st_ino
+                )
+            }
+            return FileStat(exists: false, sec: 0, nsec: 0, size: 0, inode: 0)
+        }
+
+        static func capture(gitDir: URL, commonDir: URL, branch: String?) -> MetadataFingerprint {
+            let headPath = gitDir.appendingPathComponent("HEAD").path
+            let resolvedBranch: String? = branch ?? {
+                guard let content = try? String(contentsOfFile: headPath, encoding: .utf8) else { return nil }
+                let trimmed = content.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard trimmed.hasPrefix("ref: refs/heads/") else { return nil }
+                return String(trimmed.dropFirst("ref: refs/heads/".count))
+            }()
+            let branchRefPath = resolvedBranch.map {
+                commonDir.appendingPathComponent("refs/heads/\($0)").path
+            } ?? ""
+            return MetadataFingerprint(
+                head: statFile(headPath),
+                branchRef: branchRefPath.isEmpty ? FileStat(exists: false, sec: 0, nsec: 0, size: 0, inode: 0) : statFile(branchRefPath),
+                packedRefs: statFile(commonDir.appendingPathComponent("packed-refs").path),
+                stashLog: statFile(commonDir.appendingPathComponent("logs/refs/stash").path),
+                mergeHead: statFile(gitDir.appendingPathComponent("MERGE_HEAD").path),
+                rebaseMerge: statFile(gitDir.appendingPathComponent("rebase-merge").path),
+                rebaseApply: statFile(gitDir.appendingPathComponent("rebase-apply").path),
+                cherryPickHead: statFile(gitDir.appendingPathComponent("CHERRY_PICK_HEAD").path),
+                revertHead: statFile(gitDir.appendingPathComponent("REVERT_HEAD").path),
+                index: statFile(gitDir.appendingPathComponent("index").path)
+            )
+        }
+    }
+
+    /// Minimal badge summary for background tabs (single fast `git status --untracked-files=no`).
+    struct QuickBadgeStatus: Equatable, Sendable {
+        let branch: String?
+        let isDirty: Bool
+        let ahead: Int
+        let behind: Int
+    }
+
+    /// Resolves `.git` directly on disk without spawning `git` when `.git` is a directory or `gitdir:` file.
+    static func fastGitDirectories(for repoURL: URL) -> (gitDir: URL, commonDir: URL)? {
+        let dotGit = repoURL.appendingPathComponent(".git")
+        var isDir: ObjCBool = false
+        guard FileManager.default.fileExists(atPath: dotGit.path, isDirectory: &isDir) else { return nil }
+        let gitDir: URL
+        if isDir.boolValue {
+            gitDir = URL(fileURLWithPath: Self.canonicalPath(dotGit.path))
+        } else if let text = try? String(contentsOf: dotGit, encoding: .utf8) {
+            let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard trimmed.hasPrefix("gitdir:") else { return nil }
+            let raw = trimmed.dropFirst("gitdir:".count).trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !raw.isEmpty else { return nil }
+            let resolved = raw.hasPrefix("/") ? URL(fileURLWithPath: raw) : repoURL.appendingPathComponent(raw)
+            gitDir = URL(fileURLWithPath: Self.canonicalPath(resolved.path))
+        } else {
+            return nil
+        }
+
+        let commondirFile = gitDir.appendingPathComponent("commondir")
+        if let rawCommon = try? String(contentsOf: commondirFile, encoding: .utf8) {
+            let trimmed = rawCommon.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !trimmed.isEmpty {
+                let resolved = trimmed.hasPrefix("/") ? URL(fileURLWithPath: trimmed) : gitDir.appendingPathComponent(trimmed)
+                let commonDir = URL(fileURLWithPath: Self.canonicalPath(resolved.path))
+                return (gitDir, commonDir)
+            }
+        }
+        return (gitDir, gitDir)
+    }
+
     /// Resolves the canonical `.git` directory and shared common directory (differs for linked worktrees).
     func gitDirectories() async throws -> (gitDir: URL, commonDir: URL) {
+        if let fast = Self.fastGitDirectories(for: url) {
+            return fast
+        }
         let out = try await git.run(["rev-parse", "--git-dir", "--git-common-dir"])
         let lines = out.components(separatedBy: "\n")
             .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
@@ -358,25 +480,43 @@ struct GitRepository: Sendable {
 
     // MARK: - Status
 
-    func status() async throws -> WorkingTreeStatus {
+    /// Fast single-subprocess probe for background tab strip badges (branch, dirty flag, ahead/behind).
+    func quickBadgeStatus() async throws -> QuickBadgeStatus {
+        let out = try await git.run(["status", "--porcelain=v2", "--branch", "-z", "--untracked-files=no"])
+        let st = Self.parseStatus(out)
+        return QuickBadgeStatus(
+            branch: st.branch,
+            isDirty: !st.isClean,
+            ahead: st.ahead,
+            behind: st.behind
+        )
+    }
+
+    func status(knownGitDir: URL? = nil) async throws -> WorkingTreeStatus {
         let out = try await git.run(["status", "--porcelain=v2", "--branch", "-z", "--untracked-files=all"])
         var st = Self.parseStatus(out)
-        st.operation = try await currentOperation()
+        st.operation = try await currentOperation(knownGitDir: knownGitDir)
         st.mergeInProgress = st.operation == .merge
         st.rebaseInProgress = st.operation == .rebase
-        // line counts
-        let unstagedNum = try await git.run(["diff", "--numstat"])
-        let stagedNum = try await git.run(["diff", "--cached", "--numstat"])
-        func apply(_ num: String, to list: inout [FileChange]) {
-            var map: [String: (Int, Int)] = [:]
-            for l in num.split(separator: "\n") {
-                let p = l.split(separator: "\t", maxSplits: 2).map(String.init)
-                if p.count == 3 { map[Self.resolveRenamePath(p[2])] = (Int(p[0]) ?? 0, Int(p[1]) ?? 0) }
+
+        // Only spawn `git diff --numstat` when there are tracked files on that side, and run both concurrently.
+        let needsUnstagedNumstat = st.unstaged.contains { $0.status != .untracked }
+        let needsStagedNumstat = !st.staged.isEmpty
+        if needsUnstagedNumstat || needsStagedNumstat {
+            async let unstagedNum: String? = needsUnstagedNumstat ? try await git.run(["diff", "--numstat"]) : nil
+            async let stagedNum: String? = needsStagedNumstat ? try await git.run(["diff", "--cached", "--numstat"]) : nil
+            let (uOut, sOut) = try await (unstagedNum, stagedNum)
+            func apply(_ num: String, to list: inout [FileChange]) {
+                var map: [String: (Int, Int)] = [:]
+                for l in num.split(separator: "\n") {
+                    let p = l.split(separator: "\t", maxSplits: 2).map(String.init)
+                    if p.count == 3 { map[Self.resolveRenamePath(p[2])] = (Int(p[0]) ?? 0, Int(p[1]) ?? 0) }
+                }
+                for i in list.indices { if let s = map[list[i].path] { list[i].additions = s.0; list[i].deletions = s.1 } }
             }
-            for i in list.indices { if let s = map[list[i].path] { list[i].additions = s.0; list[i].deletions = s.1 } }
+            if let uOut { apply(uOut, to: &st.unstaged) }
+            if let sOut { apply(sOut, to: &st.staged) }
         }
-        apply(unstagedNum, to: &st.unstaged)
-        apply(stagedNum, to: &st.staged)
         return st
     }
 
@@ -769,7 +909,20 @@ struct GitRepository: Sendable {
     // MARK: Operations in progress
 
     /// Detects a paused merge / rebase / cherry-pick / revert (worktree-aware via `--git-path`).
-    func currentOperation() async throws -> RepoOperation? {
+    func currentOperation(knownGitDir: URL? = nil) async throws -> RepoOperation? {
+        let fm = FileManager.default
+        if let gitDir = knownGitDir ?? Self.fastGitDirectories(for: url)?.gitDir {
+            func exists(_ name: String) -> Bool {
+                fm.fileExists(atPath: gitDir.appendingPathComponent(name).path)
+            }
+            let isAm = fm.fileExists(atPath: gitDir.appendingPathComponent("rebase-apply/applying").path)
+            if exists("rebase-merge") || (exists("rebase-apply") && !isAm) { return .rebase }
+            if exists("MERGE_HEAD") { return .merge }
+            if exists("CHERRY_PICK_HEAD") { return .cherryPick }
+            if exists("REVERT_HEAD") { return .revert }
+            return nil
+        }
+
         let names = ["MERGE_HEAD", "rebase-merge", "rebase-apply", "CHERRY_PICK_HEAD", "REVERT_HEAD"]
         var args = ["rev-parse"]
         for n in names { args += ["--git-path", n] }
@@ -777,7 +930,6 @@ struct GitRepository: Sendable {
         let paths = out.components(separatedBy: "\n")
         guard paths.count >= names.count else { return nil }
         func resolve(_ p: String) -> URL { p.hasPrefix("/") ? URL(fileURLWithPath: p) : url.appendingPathComponent(p) }
-        let fm = FileManager.default
         func exists(_ i: Int) -> Bool { fm.fileExists(atPath: resolve(paths[i]).path) }
         // `rebase-apply/applying` marks `git am`, which is not a rebase.
         let isAm = fm.fileExists(atPath: resolve(paths[2]).appendingPathComponent("applying").path)

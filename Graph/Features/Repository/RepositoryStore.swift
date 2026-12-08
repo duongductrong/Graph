@@ -84,6 +84,8 @@ enum RemoteEditorMode: Identifiable, Equatable {
 @Observable
 final class RepositoryStore {
     let repo: GitRepository
+    /// View-independent UI state & caches for this tab (scroll positions, drafts, selections, LRU diffs, reflog cache).
+    @ObservationIgnored let sessionState = RepositorySessionState()
 
     var commits: [Commit] = [] {
         didSet { refreshHasSelectedCommit() }
@@ -127,6 +129,8 @@ final class RepositoryStore {
     }
     /// Bumped whenever `worktrees` changes.
     private(set) var worktreesVersion = 0
+    /// Bumped when linked worktrees should re-check dirty status (worktree list changed or manual refresh).
+    private(set) var worktreeCheckVersion = 0
     /// Uncommitted-changes flag per linked worktree path, filled lazily by `checkWorktreeChanges`.
     var worktreeDirty: [String: Bool] = [:]
     @ObservationIgnored var worktreeCheck: Task<Void, Never>?
@@ -261,6 +265,14 @@ final class RepositoryStore {
     @ObservationIgnored private var watcherSuppressionCount = 0
     @ObservationIgnored private var watcherSuppressedUntil: ContinuousClock.Instant?
     @ObservationIgnored private var isRefreshingStatus = false
+    @ObservationIgnored private var cachedGitDirs: (gitDir: URL, commonDir: URL)?
+    @ObservationIgnored private var lastMetadataFingerprint: GitRepository.MetadataFingerprint?
+    @ObservationIgnored private var focusRevalidateTask: Task<Void, Never>?
+    @ObservationIgnored private var windowResignedAt: ContinuousClock.Instant?
+    /// Minimum time away before window focus runs a fallback `git status` when metadata timestamps did not change.
+    static let focusStatusRecheckInterval = Duration.seconds(5)
+    /// Delay after window activation before running focus revalidation so the activation frame paints unblocked.
+    static let focusRevalidateDelay = Duration.milliseconds(120)
 
     /// Message of the commit that was just undone; the commit composer consumes it.
     var restoredCommitMessage: String?
@@ -427,6 +439,7 @@ final class RepositoryStore {
         let ref = self.branchFilter
         let includeRemotes = self.showRemoteBranches
         let refs = self.refs
+        let remotes = self.remotes
         let head = self.headSHA
         let paletteSize = Palette.lanes.count
 
@@ -442,12 +455,14 @@ final class RepositoryStore {
                 let list = try await repo.searchLog(query, ref: ref, includeRemotes: includeRemotes)
                 guard !Task.isCancelled else { return }
                 let derived = await Task.detached(priority: .userInitiated) {
-                    Self.deriveHistory(list: list, refs: refs, showRemote: includeRemotes, head: head,
-                                       previous: [], previousHead: nil, paletteSize: paletteSize)
+                    let history = Self.deriveHistory(list: list, refs: refs, showRemote: includeRemotes, head: head,
+                                                     previous: [], previousHead: nil, paletteSize: paletteSize)
                         ?? ([], .empty)
+                    let avatars = AvatarStore.prepareRegistration(commits: history.commits, remotes: remotes)
+                    return (commits: history.commits, history: history.history, avatars: avatars)
                 }.value
                 guard !Task.isCancelled, let self, generation == self.historySearchGeneration else { return }
-                AvatarStore.shared.register(commits: derived.commits, remotes: self.remotes)
+                AvatarStore.shared.applyRegistration(derived.avatars)
                 self.serverSearchCommits = derived.commits
                 self.serverSearchHistory = derived.history
                 self.activeServerQuery = query
@@ -622,21 +637,98 @@ final class RepositoryStore {
     func refresh() async {
         beginToolbarAction(.refresh)
         defer { endToolbarAction(.refresh) }
-        await reload()
+        await reload(forceReflogRefresh: true, forceWorktreeCheck: true)
+    }
+
+    func noteWindowResignedKey() {
+        focusRevalidateTask?.cancel()
+        focusRevalidateTask = nil
+        windowResignedAt = ContinuousClock.now
+    }
+
+    /// Revalidates this active repository after the window regains focus, deferred past the activation frame.
+    /// Uses zero-subprocess POSIX `stat` fingerprinting first and only escalates to `reload()` when refs/HEAD changed.
+    func scheduleFocusRevalidation() {
+        focusRevalidateTask?.cancel()
+        focusRevalidateTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: Self.focusRevalidateDelay)
+            guard !Task.isCancelled, let self else { return }
+            await self.revalidateOnWindowFocus()
+        }
+    }
+
+    enum FocusRevalidationAction: Equatable {
+        case none
+        case workingTreeStatus
+        case fullReload
+    }
+
+    @discardableResult
+    func revalidateOnWindowFocus(now: ContinuousClock.Instant = .now) async -> FocusRevalidationAction {
+        guard !isLoading, !isBusy else { return .none }
+        guard hasLoadedOnce else {
+            await reload()
+            return .fullReload
+        }
+        if needsRefresh {
+            await reload()
+            return .fullReload
+        }
+
+        let dirs = await resolveGitDirectories()
+        let branch = status.branch
+        let previous = lastMetadataFingerprint
+        let current = await Task.detached(priority: .utility) {
+            GitRepository.MetadataFingerprint.capture(gitDir: dirs.gitDir, commonDir: dirs.commonDir, branch: branch)
+        }.value
+        guard !Task.isCancelled else { return .none }
+
+        if let previous, current.refsOrOperationDiffers(from: previous) {
+            lastMetadataFingerprint = current
+            await reload()
+            return .fullReload
+        }
+
+        let awayDuration = windowResignedAt.map { now - $0 }
+        let indexChanged = previous.map { current.indexDiffers(from: $0) } ?? true
+        let watcherInactive = !(watcher?.isActive ?? false)
+        let awayLongEnough = awayDuration.map { $0 >= Self.focusStatusRecheckInterval } ?? false
+
+        lastMetadataFingerprint = current
+        if indexChanged || watcherInactive || awayLongEnough {
+            await refreshStatus()
+            return .workingTreeStatus
+        }
+        return .none
+    }
+
+    private func resolveGitDirectories() async -> (gitDir: URL, commonDir: URL) {
+        if let cachedGitDirs { return cachedGitDirs }
+        if let fast = GitRepository.fastGitDirectories(for: repo.url) {
+            cachedGitDirs = fast
+            return fast
+        }
+        if let dirs = try? await repo.gitDirectories() {
+            cachedGitDirs = dirs
+            return dirs
+        }
+        let workingTree = URL(fileURLWithPath: GitRepository.canonicalPath(repo.url.path))
+        let fallback = workingTree.appendingPathComponent(".git")
+        let dirs = (fallback, fallback)
+        cachedGitDirs = dirs
+        return dirs
     }
 
     func startWatching() {
         guard !isWatchingRequested else { return }
         isWatchingRequested = true
         watcherSetupTask?.cancel()
-        let repo = self.repo
-        watcherSetupTask = Task { [weak self] in
-            let dirs = try? await repo.gitDirectories()
-            guard let self, !Task.isCancelled, self.isWatchingRequested else { return }
-            let workingTree = URL(fileURLWithPath: GitRepository.canonicalPath(repo.url.path))
-            let gitDir = dirs?.gitDir ?? workingTree.appendingPathComponent(".git")
-            let commonDir = dirs?.commonDir ?? gitDir
-            let watcher = RepositoryWatcher(workingTree: workingTree, gitDir: gitDir, commonDir: commonDir) { [weak self] scope in
+        watcherSetupTask = Task { @MainActor [weak self] in
+            guard let self else { return }
+            let dirs = await self.resolveGitDirectories()
+            guard !Task.isCancelled, self.isWatchingRequested else { return }
+            let workingTree = URL(fileURLWithPath: GitRepository.canonicalPath(self.repo.url.path))
+            let watcher = RepositoryWatcher(workingTree: workingTree, gitDir: dirs.gitDir, commonDir: dirs.commonDir) { [weak self] scope in
                 Task { @MainActor [weak self] in
                     self?.handleWatcherEvent(scope)
                 }
@@ -648,6 +740,8 @@ final class RepositoryStore {
 
     func stopWatching() {
         isWatchingRequested = false
+        focusRevalidateTask?.cancel()
+        focusRevalidateTask = nil
         watcherSetupTask?.cancel()
         watcherSetupTask = nil
         watcher?.stop()
@@ -701,16 +795,17 @@ final class RepositoryStore {
         Task { await applyWatchScope(next) }
     }
 
-    func reload() async {
+    func reload(forceReflogRefresh: Bool = false, forceWorktreeCheck: Bool = false) async {
         isLoading = true
         defer {
             isLoading = false
             drainPendingWatchScope()
         }
         do {
+            let dirs = await resolveGitDirectories()
             async let r = repo.refs()
             async let rem = repo.remoteInfos()
-            async let s = repo.status()
+            async let s = repo.status(knownGitDir: dirs.gitDir)
             async let st = repo.stashes()
             async let h = repo.headSHA()
             async let w = repo.worktrees()
@@ -734,15 +829,30 @@ final class RepositoryStore {
                 if remotesChanged { self.remotes = remotes }
                 skipNextSidebarIndexBuild = false
             }
-            if self.status != status { self.status = status }
-            if self.stashes != stashes { self.stashes = stashes }
-            if self.worktrees != worktrees { self.worktrees = worktrees }
+            let statusChanged = self.status != status
+            let operationChanged = self.status.operation != status.operation
+            let stashesChanged = self.stashes != stashes
+            let worktreesChanged = self.worktrees != worktrees
+            let headChanged = self.headSHA != head
+            if statusChanged {
+                self.status = status
+                workingTreeVersion &+= 1
+            }
+            if stashesChanged { self.stashes = stashes }
+            if worktreesChanged { self.worktrees = worktrees }
             if self.submodules != submodules { self.submodules = submodules }
-            if self.headSHA != head { self.headSHA = head }
-            // Every full reload: `git reset --soft HEAD` and friends write reflog entries without moving any ref.
-            // `ReflogView` ignores a reload that finds nothing new.
-            reflogRefreshToken &+= 1
+            if headChanged { self.headSHA = head }
+            if worktreesChanged || forceWorktreeCheck || !hasLoadedOnce {
+                worktreeCheckVersion &+= 1
+            }
+            if forceReflogRefresh || refsChanged || headChanged || stashesChanged || operationChanged || !hasLoadedOnce {
+                reflogRefreshToken &+= 1
+            }
             await reloadCommits()
+            let branch = status.branch
+            lastMetadataFingerprint = await Task.detached(priority: .utility) {
+                GitRepository.MetadataFingerprint.capture(gitDir: dirs.gitDir, commonDir: dirs.commonDir, branch: branch)
+            }.value
             markLoaded()
             if !status.conflicted.isEmpty, sidebarSelection == .history || sidebarSelection == nil {
                 sidebarSelection = .conflicts
@@ -762,17 +872,19 @@ final class RepositoryStore {
             } else {
                 list = try await repo.log(limit: HistorySettings.limit(), all: true, includeRemotes: showRemoteBranches)
             }
-            AvatarStore.shared.register(commits: list, remotes: remotes)
             // Everything below that scales with the history runs off the main thread, on value-type snapshots.
-            let refs = self.refs, showRemote = showRemoteBranches, head = headSHA
+            let refs = self.refs, remotes = self.remotes, showRemote = showRemoteBranches, head = headSHA
             let previous = commits, previousHead = history.head
             let paletteSize = Palette.lanes.count
-            let derived = await Task.detached(priority: .userInitiated) {
-                Self.deriveHistory(list: list, refs: refs, showRemote: showRemote, head: head,
-                                   previous: previous, previousHead: previousHead, paletteSize: paletteSize)
+            let result = await Task.detached(priority: .userInitiated) {
+                let avatars = AvatarStore.prepareRegistration(commits: list, remotes: remotes)
+                let derived = Self.deriveHistory(list: list, refs: refs, showRemote: showRemote, head: head,
+                                                 previous: previous, previousHead: previousHead, paletteSize: paletteSize)
+                return (avatars: avatars, derived: derived)
             }.value
+            AvatarStore.shared.applyRegistration(result.avatars)
             // A newer reload started while this one was deriving: its result wins.
-            guard generation == commitsReloadGeneration, let derived else { return }
+            guard generation == commitsReloadGeneration, let derived = result.derived else { return }
             // `@Observable` notifies on every assignment, equal or not.
             if commits != derived.commits { commits = derived.commits }
             history = derived.history
@@ -806,13 +918,21 @@ final class RepositoryStore {
             drainPendingWatchScope()
         }
         do {
-            let s = try await repo.status()
-            if s != status { status = s }
+            let dirs = await resolveGitDirectories()
+            let s = try await repo.status(knownGitDir: dirs.gitDir)
+            if s != status {
+                status = s
+                workingTreeVersion &+= 1
+            }
             if !submodules.isEmpty {
                 var updated = submodules
                 Self.applySubmoduleDirtyFlags(&updated, from: s)
                 if updated != submodules { submodules = updated }
             }
+            let branch = s.branch
+            lastMetadataFingerprint = await Task.detached(priority: .utility) {
+                GitRepository.MetadataFingerprint.capture(gitDir: dirs.gitDir, commonDir: dirs.commonDir, branch: branch)
+            }.value
         } catch { show(error) }
     }
 
@@ -874,7 +994,7 @@ final class RepositoryStore {
             }
         }
         switch scope {
-        case .full: await reload()
+        case .full: await reload(forceReflogRefresh: true)
         case .workingTree: await refreshStatus()
         }
         if succeeded {
@@ -992,7 +1112,9 @@ final class RepositoryStore {
     }
 
     /// Quietly fetches all remotes without credential prompts, error toasts, or tab spinners.
-    func backgroundFetch() async -> AutoFetchSnapshot? {
+    /// For background tabs (`isActiveTab == false`), skips `git log` and only updates refs + status,
+    /// marking `needsRefresh = true` so history reloads lazily when the tab is visited.
+    func backgroundFetch(isActiveTab: Bool = true) async -> AutoFetchSnapshot? {
         guard !isBusy, !isLoading, !remotes.isEmpty else { return nil }
         let beforeStatus = status
         let beforeRefs = refs
@@ -1005,7 +1127,26 @@ final class RepositoryStore {
         do {
             try await repo.fetchSilent(prune: prune)
             lastFetchedAt = Date()
-            await reload()
+            if isActiveTab {
+                await reload()
+            } else {
+                let dirs = await resolveGitDirectories()
+                async let r = repo.refs()
+                async let s = repo.status(knownGitDir: dirs.gitDir)
+                let (newRefs, newStatus) = try await (r, s)
+                if self.refs != newRefs {
+                    let remotes = self.remotes
+                    let index = await Task.detached(priority: .utility) {
+                        SidebarRefIndex.build(refs: newRefs, remotes: remotes)
+                    }.value
+                    sidebarRefs = index
+                    skipNextSidebarIndexBuild = true
+                    self.refs = newRefs
+                    skipNextSidebarIndexBuild = false
+                }
+                if self.status != newStatus { self.status = newStatus }
+                needsRefresh = true
+            }
             return AutoFetchSnapshot(
                 beforeStatus: beforeStatus,
                 afterStatus: status,

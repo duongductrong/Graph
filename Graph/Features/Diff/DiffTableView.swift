@@ -10,8 +10,10 @@ struct DiffTableSnapshot {
     let expanded: Set<Int>
     let wrap: Bool
     let horizontalOffset: CGFloat
-    let currentChange: Int
-    let scrollRequest: Int
+    var currentChange: Int
+    var scrollRequest: Int
+    var scrollRestoreToken: Int = 0
+    var restoredScrollY: CGFloat? = nil
     let hunkEntries: [Int: HunkEntry]
     var findResult: DiffSearchResult = .empty
     var activeMatch: DiffSearchMatch? = nil
@@ -102,6 +104,10 @@ struct DiffTableView: NSViewRepresentable {
         private var wrapColumns = 0
         /// A jump to the current change waiting for the view to get a size.
         private var pendingScroll: Bool?
+        /// Saved vertical scroll offset waiting for the viewport to get a non-zero height.
+        private var pendingSavedScrollY: CGFloat?
+        private var lastScrollRestoreToken = 0
+        private var isRestoringScroll = false
         private var widthUpdateScheduled = false
         /// Re-measures the off-screen rows once a resize settles.
         private var reheightTask: Task<Void, Never>?
@@ -135,8 +141,14 @@ struct DiffTableView: NSViewRepresentable {
             menu.autoenablesItems = false
             table.menu = menu
             table.reloadData()
-            // The initial position is the current change, once there is a viewport to place it in.
-            pendingScroll = false
+            // Restore saved scroll position if one was provided; otherwise jump to the current change.
+            lastScrollRestoreToken = snapshot.scrollRestoreToken
+            if let savedY = snapshot.restoredScrollY {
+                pendingSavedScrollY = savedY
+                pendingScroll = nil
+            } else {
+                pendingScroll = false
+            }
             scrollView.contentView.postsFrameChangedNotifications = true
             scrollView.contentView.postsBoundsChangedNotifications = true
             observer = NotificationCenter.default.addObserver(
@@ -146,8 +158,13 @@ struct DiffTableView: NSViewRepresentable {
             }
             boundsObserver = NotificationCenter.default.addObserver(
                 forName: NSView.boundsDidChangeNotification, object: scrollView.contentView, queue: .main
-            ) { [weak table] _ in
-                MainActor.assumeIsolated { table?.refreshCursor() }
+            ) { [weak self, weak table] _ in
+                MainActor.assumeIsolated {
+                    if let self, !self.isRestoringScroll, let clip = self.scrollView?.contentView {
+                        self.model.verticalScrollOffset = max(0, clip.bounds.origin.y)
+                    }
+                    table?.refreshCursor()
+                }
             }
             scheduleSizeUpdate()
         }
@@ -209,8 +226,18 @@ struct DiffTableView: NSViewRepresentable {
                 refreshVisibleRows()
             }
 
-            if old.scrollRequest != new.scrollRequest { scrollToCurrentChange(animated: true) }
+            if new.scrollRestoreToken != lastScrollRestoreToken {
+                lastScrollRestoreToken = new.scrollRestoreToken
+                if let savedY = new.restoredScrollY {
+                    pendingScroll = nil
+                    applySavedScroll(savedY)
+                }
+            } else if old.scrollRequest != new.scrollRequest {
+                pendingSavedScrollY = nil
+                scrollToCurrentChange(animated: true)
+            }
             if old.rowScrollTarget != new.rowScrollTarget, let target = new.rowScrollTarget {
+                pendingSavedScrollY = nil
                 scrollToRow(target.rowIndex, column: target.column, animated: true)
             }
             table?.refreshCursor()
@@ -410,10 +437,30 @@ struct DiffTableView: NSViewRepresentable {
                     }
                 }
             }
-            if let animated = pendingScroll, scrollView.contentView.bounds.height > 1 {
+            if let savedY = pendingSavedScrollY, scrollView.contentView.bounds.height > 1 {
+                pendingSavedScrollY = nil
+                applySavedScroll(savedY)
+            } else if let animated = pendingScroll, scrollView.contentView.bounds.height > 1 {
                 pendingScroll = nil
                 scrollToCurrentChange(animated: animated)
             }
+        }
+
+        private func applySavedScroll(_ y: CGFloat) {
+            guard let table, let scrollView else { return }
+            guard scrollView.contentView.bounds.height > 1 else {
+                pendingSavedScrollY = y
+                return
+            }
+            let clipView = scrollView.contentView
+            let contentHeight = table.frame.height + scrollView.contentInsets.bottom
+            let maxY = max(0, contentHeight - clipView.bounds.height)
+            let clamped = min(max(0, y), maxY)
+            isRestoringScroll = true
+            clipView.setBoundsOrigin(NSPoint(x: 0, y: clamped))
+            scrollView.reflectScrolledClipView(clipView)
+            model.verticalScrollOffset = clamped
+            isRestoringScroll = false
         }
 
         /// Asks for new heights, keeping the line at the top of the viewport where it is.

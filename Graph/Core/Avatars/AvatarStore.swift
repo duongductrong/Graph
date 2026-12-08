@@ -42,20 +42,40 @@ final class AvatarStore {
         return nil
     }
 
-    /// Tells the store which GitHub repository these authors can be looked up in. Call before showing the commits.
-    func register(commits: [Commit], remotes: [GitRemote]) {
-        guard let slug = AvatarSource.gitHubSlug(remotes: remotes) else { return }
+    struct RegistrationBatch: Sendable {
+        let slug: String
+        let entries: [(key: String, hint: AvatarHint)]
+    }
+
+    /// Computes author avatar lookup hints off the main actor so registering large histories does not iterate on MainActor.
+    nonisolated static func prepareRegistration(commits: [Commit], remotes: [GitRemote]) -> RegistrationBatch? {
+        guard let slug = AvatarSource.gitHubSlug(remotes: remotes) else { return nil }
         var range: [String: (newest: String, oldest: String)] = [:]
         for commit in commits {
             range[commit.authorEmail, default: (commit.id, commit.id)].oldest = commit.id
         }
+        var entries: [(key: String, hint: AvatarHint)] = []
+        entries.reserveCapacity(range.count)
         for (email, shas) in range {
             let key = AvatarSource.normalize(email)
             // Oldest first: the newest commit is the one most likely not pushed yet.
             let hint = AvatarHint(slug: slug, shas: shas.oldest == shas.newest ? [shas.oldest] : [shas.oldest, shas.newest])
-            if hints[key]?.slug != slug { retryAfter[key] = nil }
+            entries.append((key: key, hint: hint))
+        }
+        return RegistrationBatch(slug: slug, entries: entries)
+    }
+
+    func applyRegistration(_ batch: RegistrationBatch?) {
+        guard let batch else { return }
+        for (key, hint) in batch.entries {
+            if hints[key]?.slug != batch.slug { retryAfter[key] = nil }
             hints[key] = hint
         }
+    }
+
+    /// Tells the store which GitHub repository these authors can be looked up in. Call before showing the commits.
+    func register(commits: [Commit], remotes: [GitRemote]) {
+        applyRegistration(Self.prepareRegistration(commits: commits, remotes: remotes))
     }
 
     func settingsChanged() {

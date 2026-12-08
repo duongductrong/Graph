@@ -32,9 +32,8 @@ struct WorkspaceWindow: View {
             if workspace.tabs.isEmpty {
                 workspace.presentOpenRepository()
             } else {
-                // Every restored tab gets its store now (cheap); only the visible one loads history.
-                workspace.hydrateStores()
-                workspace.syncWatchers()
+                // Only the active tab loads full history; background tabs stay lazy with lightweight badge probes.
+                workspace.bootstrapOnAppear()
             }
             openLaunchArgument()
         }
@@ -46,13 +45,13 @@ struct WorkspaceWindow: View {
             workspace.isWindowKey = (state == .key)
         }
         .onChange(of: activeState) { _, state in
-            // Pick up changes made outside the app when the window becomes key again: reload the visible tab
-            // now and flag the others, which refresh on their next selection.
+            // Revalidate the visible tab asynchronously after activation settles (using zero-subprocess
+            // metadata fingerprinting first) and flag background tabs to refresh on their next visit.
             if state == .key {
                 workspace.markBackgroundTabsStale()
-                if let store = workspace.activeStore {
-                    Task { await store.reload() }
-                }
+                workspace.activeStore?.scheduleFocusRevalidation()
+            } else {
+                workspace.activeStore?.noteWindowResignedKey()
             }
         }
         // On a view of its own, so it doesn't compete with the sheets below.
@@ -201,9 +200,9 @@ struct RepositoryContentView: View {
         NavigationSplitView(columnVisibility: $workspace.columnVisibility) {
             Group {
                 if let store {
-                    // One instance per recently used repository, kept mounted and only shown for the active one, so
-                    // a tab switch flips visibility instead of rebuilding the branch list.
-                    RetainedStoreViews(active: store, warm: warmStores, isLive: isOpenInWorkspace) { SidebarView(store: $0) }
+                    // Single live SidebarView reused across horizontal tabs; per-tab filter, expansion and scroll
+                    // offset are restored synchronously from `store.sessionState.sidebar`.
+                    SidebarView(store: store)
                         .environment(workspace.shortcutHints)
                 } else {
                     PlaceholderSidebarView()
@@ -215,7 +214,7 @@ struct RepositoryContentView: View {
                 WorkspaceTabBar(workspace: workspace)
                 Group {
                     if let store {
-                        RetainedStoreViews(active: store, warm: warmStores, isLive: isOpenInWorkspace) { detail(for: $0) }
+                        DetailPaneHost(store: store, isStoreLive: isOpenInWorkspace)
                     } else {
                         placeholderDetail
                     }
@@ -251,8 +250,7 @@ struct RepositoryContentView: View {
         .onChange(of: store.map(ObjectIdentifier.init), initial: true) {
             if let store, store.isCompactWindow != isCompact { store.isCompactWindow = isCompact }
         }
-        .navigationTitle(store?.name ?? workspace.activeTab?.repoName ?? "Graph")
-        .navigationSubtitle(store.map(subtitle) ?? "")
+        .modifier(RepositoryWindowTitleModifier(store: store, fallbackTitle: workspace.activeTab?.repoName ?? "Graph"))
         .toolbar {
             if let store {
                 RepositoryToolbar(store: store, workspace: workspace)
@@ -280,6 +278,10 @@ struct RepositoryContentView: View {
         }
     }
 
+    private func isOpenInWorkspace(_ candidate: RepositoryStore) -> Bool {
+        workspace.tabs.contains { $0.store === candidate }
+    }
+
     private var inspectorBinding: Binding<Bool> {
         Binding(
             get: {
@@ -296,54 +298,168 @@ struct RepositoryContentView: View {
             }
         )
     }
+}
 
-    private func subtitle(for store: RepositoryStore) -> String {
+/// Isolates `store.status` and `store.headSHA` reads for the window title/subtitle so status updates
+/// do not invalidate the outer `NavigationSplitView`.
+private struct RepositoryWindowTitleModifier: ViewModifier {
+    let store: RepositoryStore?
+    let fallbackTitle: String
+
+    func body(content: Content) -> some View {
+        content
+            .navigationTitle(store?.name ?? fallbackTitle)
+            .navigationSubtitle(store.map(Self.subtitle) ?? "")
+    }
+
+    private static func subtitle(for store: RepositoryStore) -> String {
         var parts: [String] = []
         if let b = store.status.branch { parts.append(b) } else if let h = store.headSHA { parts.append("detached @ \(h.prefix(8))") }
         if store.status.ahead > 0 { parts.append("↑\(store.status.ahead)") }
         if store.status.behind > 0 { parts.append("↓\(store.status.behind)") }
         return parts.joined(separator: "  ")
     }
+}
 
-    private func isOpenInWorkspace(_ candidate: RepositoryStore) -> Bool {
-        workspace.tabs.contains { $0.store === candidate }
+/// Hosts the active repository's detail pane with O(1) view count across the entire window:
+/// - `History`, `Changes`, and `Reflog` mount lazily on first visit and reuse their single AppKit table/composer
+///   hierarchy across both sidebar switches and horizontal repo tab switches (restoring per-tab state from
+///   `store.sessionState`), so warm switches flip geometry without tearing down `NSTableView`/`NSTextView`.
+/// - `Conflicts` and `Stash` mount strictly on-demand while selected and unmount when left, while restoring
+///   cached data and selection from `store.sessionState`.
+private struct DetailPaneHost: View {
+    let store: RepositoryStore
+    let isStoreLive: (RepositoryStore) -> Bool
+
+    private static var hiddenOffset: CGFloat { 100_000 }
+
+    private enum ActivePaneKind: Equatable {
+        case history, changes, conflicts, reflog, stash
     }
 
-    /// Stores of the tabs nearest the active one, in the order they are likely to be visited next.
-    private var warmStores: [RepositoryStore] {
-        let tabs = workspace.tabs
-        guard let index = tabs.firstIndex(where: { $0.store === store }) else { return [] }
-        var result: [RepositoryStore] = []
-        for distance in 1..<max(tabs.count, 1) {
-            for candidate in [index + distance, index - distance] where tabs.indices.contains(candidate) {
-                if let other = tabs[candidate].store { result.append(other) }
-            }
-        }
-        return result
-    }
+    /// Last repository shown in each lazily-mounted pane. Updating a hidden pane only when it becomes active
+    /// ensures switching horizontal tabs on `History` does zero work in `Changes` or `Reflog`, while switching
+    /// sidebar panes within the same tab flips geometry with zero view teardown.
+    @State private var historyStore: RepositoryStore?
+    @State private var changesStore: RepositoryStore?
+    @State private var reflogStore: RepositoryStore?
 
-    @ViewBuilder
-    private func detail(for store: RepositoryStore) -> some View {
+    private var activeKind: ActivePaneKind {
         switch store.sidebarSelection {
-        case .changes:
-            ChangesView(store: store)
-        case .conflicts:
-            if LicenseStore.shared.isEntitled(to: .mergeResolver) {
-                MergeConflictView(store: store)
-            } else {
-                ProFeatureGateView(
-                    feature: .mergeResolver,
-                    secondaryActionTitle: "View in Changes",
-                    secondaryAction: { store.sidebarSelection = .changes }
-                )
-            }
-        case .reflog:
-            ReflogView(store: store)
-        case .branch, .tag, .history, .none:
-            CommitGraphView(store: store)
-        case .stash(let stash):
-            StashDetailView(store: store, stash: stash)
+        case .changes: .changes
+        case .conflicts: .conflicts
+        case .reflog: .reflog
+        case .stash: .stash
+        case .branch, .tag, .history, .none: .history
         }
+    }
+
+    private var resolvedHistoryStore: RepositoryStore? {
+        activeKind == .history ? store : historyStore
+    }
+
+    private var resolvedChangesStore: RepositoryStore? {
+        activeKind == .changes ? store : changesStore
+    }
+
+    private var resolvedReflogStore: RepositoryStore? {
+        activeKind == .reflog ? store : reflogStore
+    }
+
+    private var changesPrefetchKey: String {
+        guard activeKind == .history, store.hasLoadedOnce, !store.status.isClean else { return "" }
+        let targetID = store.sessionState.changes.activeID
+            ?? store.status.staged.first?.id
+            ?? store.status.unstaged.first?.id
+            ?? ""
+        return "\(store.id)|\(targetID)|\(store.workingTreeVersion)"
+    }
+
+    var body: some View {
+        let kind = activeKind
+        ZStack {
+            if let hStore = resolvedHistoryStore {
+                CommitGraphView(store: hStore)
+                    .offset(x: kind == .history ? 0 : Self.hiddenOffset)
+                    .zIndex(kind == .history ? 1 : 0)
+            }
+
+            if let cStore = resolvedChangesStore {
+                ChangesView(store: cStore)
+                    .offset(x: kind == .changes ? 0 : Self.hiddenOffset)
+                    .zIndex(kind == .changes ? 1 : 0)
+            }
+
+            if let rStore = resolvedReflogStore {
+                ReflogView(store: rStore)
+                    .offset(x: kind == .reflog ? 0 : Self.hiddenOffset)
+                    .zIndex(kind == .reflog ? 1 : 0)
+            }
+
+            switch store.sidebarSelection {
+            case .conflicts:
+                Group {
+                    if LicenseStore.shared.isEntitled(to: .mergeResolver) {
+                        MergeConflictView(store: store)
+                    } else {
+                        ProFeatureGateView(
+                            feature: .mergeResolver,
+                            secondaryActionTitle: "View in Changes",
+                            secondaryAction: { store.sidebarSelection = .changes }
+                        )
+                    }
+                }
+                .zIndex(2)
+            case .stash(let stash):
+                StashDetailView(store: store, stash: stash)
+                    .zIndex(2)
+            case .changes, .reflog, .branch, .tag, .history, .none:
+                EmptyView()
+            }
+        }
+        .clipped()
+        .onChange(of: activeKind, initial: true) { oldKind, newKind in
+            syncBoundStores(kind: newKind)
+            if oldKind != newKind {
+                NSApp.keyWindow?.makeFirstResponder(nil)
+            }
+        }
+        .onChange(of: store.id) { _, _ in
+            syncBoundStores(kind: activeKind)
+            NSApp.keyWindow?.makeFirstResponder(nil)
+        }
+        .task(id: changesPrefetchKey) {
+            guard !changesPrefetchKey.isEmpty else { return }
+            // Wait for History to settle before quietly warming the active/first Changes file diff.
+            try? await Task.sleep(for: .milliseconds(500))
+            guard !Task.isCancelled, activeKind == .history else { return }
+            let session = store.sessionState.changes
+            let index = session.listCache.index(staged: store.status.staged, unstaged: store.status.unstaged)
+            let reconciled = index.reconciled(selection: session.selection, activeID: session.activeID)
+            guard let fileID = reconciled.activeID, let change = index.change(fileID) else { return }
+            let source: DiffSource = change.staged ? .staged(path: change.path) : .workingTree(path: change.path)
+            let token = "\(change.id)|\(change.additions)|\(change.deletions)|\(session.diffRefresh)|\(store.workingTreeVersion)"
+            await DiffViewModel.prefetch(
+                repo: store.repo,
+                source: source,
+                refreshToken: token,
+                hunkEditing: true,
+                changesSession: session
+            )
+        }
+    }
+
+    private func syncBoundStores(kind: ActivePaneKind) {
+        switch kind {
+        case .history: historyStore = store
+        case .changes: changesStore = store
+        case .reflog: reflogStore = store
+        case .conflicts, .stash: break
+        }
+        // Release any closed repository tab so an inactive pane never retains a closed store.
+        if let h = historyStore, h !== store, !isStoreLive(h) { historyStore = nil }
+        if let c = changesStore, c !== store, !isStoreLive(c) { changesStore = nil }
+        if let r = reflogStore, r !== store, !isStoreLive(r) { reflogStore = nil }
     }
 }
 
@@ -461,90 +577,5 @@ private struct RepositoryPrompts: View {
             }
         }
         .animation(.spring(duration: 0.35), value: store.toast)
-    }
-}
-
-/// Keeps the views built for the most recently used repositories mounted and shows only the active one.
-///
-/// Building the sidebar, history and toolbar of a repository costs far more than a 90 fps frame, so rebuilding them
-/// on every tab switch is what made switching feel slow. Here a switch to a recently used tab only moves layers: the
-/// active one into view, the others out of it, and each layer keeps its scroll position and view state. A repository
-/// that is not mounted yet shows an empty surface for the first frame and mounts on the next run-loop turn, so the tab
-/// strip animates unblocked. Neighbouring tabs (`warm`) are mounted one at a time in the background once the active
-/// tab has settled. Keyboard focus is dropped on every switch, so keys never reach a layer that is out of view.
-struct RetainedStoreViews<Content: View>: View {
-    let active: RepositoryStore
-    var warm: [RepositoryStore] = []
-    var isLive: (RepositoryStore) -> Bool = { _ in true }
-    @ViewBuilder var content: (RepositoryStore) -> Content
-
-    private static var hiddenOffset: CGFloat { 100_000 }
-
-    /// How many repositories keep a mounted layer; the rest are rebuilt when visited.
-    static var limit: Int {
-        #if DEBUG
-        if let raw = ProcessInfo.processInfo.environment["GRAPH_RETAINED_TABS"], let n = Int(raw) { return max(1, n) }
-        #endif
-        return 3
-    }
-
-    @State private var ready: Set<ObjectIdentifier> = []
-    /// Most recently used first.
-    @State private var recent: [RepositoryStore] = []
-
-    private var mounted: [RepositoryStore] {
-        var result: [RepositoryStore] = []
-        if ready.contains(active.id) { result.append(active) }
-        for store in recent where store !== active && ready.contains(store.id) && isLive(store) {
-            result.append(store)
-        }
-        return Array(result.prefix(Self.limit))
-    }
-
-    var body: some View {
-        // Hiding a layer must not touch anything its subtree reads: `.opacity(0)`, `.disabled`, `.allowsHitTesting`
-        // and `.accessibilityHidden` each re-evaluate the whole tree when flipped, which cost more than rebuilding
-        // it did. Moving the layer out of the visible area is a pure geometry change. Trade-off: VoiceOver can still
-        // reach hidden layers.
-        ZStack {
-            ForEach(mounted) { store in
-                let isActive = store === active
-                content(store)
-                    .offset(x: isActive ? 0 : Self.hiddenOffset)
-                    .zIndex(isActive ? 1 : 0)
-            }
-            if !ready.contains(active.id) {
-                Palette.surface
-            }
-        }
-        .clipped()
-        .onChange(of: active.id) {
-            // The previous layer is only moved away, not destroyed, so a focused list or search field in it would
-            // keep receiving keys. Resigning is what `.id` used to do implicitly by destroying that layer.
-            NSApp.keyWindow?.makeFirstResponder(nil)
-        }
-        .task(id: active.id) {
-            // Let the tab strip and chrome paint first, then mount this repository's content.
-            await Task.yield()
-            ready.insert(active.id)
-            recent.removeAll { $0 === active }
-            recent.insert(active, at: 0)
-            recent = recent.filter(isLive)
-            if recent.count > Self.limit { recent.removeLast(recent.count - Self.limit) }
-            // Forget stores that lost their layer, so visiting one again gets the staged mount instead of a
-            // synchronous rebuild inside the switch frame.
-            let kept = Set(recent.map(\.id))
-            ready.formIntersection(kept)
-
-            // Background mounts only when someone can still use them, and one per turn so none stalls a frame.
-            try? await Task.sleep(for: .milliseconds(500))
-            // Only into free slots: a warm layer beyond `limit` would be marked ready without being mounted, and the
-            // later visit would then rebuild it inside the switch frame.
-            for store in warm where !Task.isCancelled && recent.count < Self.limit && !ready.contains(store.id) {
-                ready.insert(store.id)
-                if !recent.contains(where: { $0 === store }) { recent.append(store) }
-                try? await Task.sleep(for: .milliseconds(250))
-            }
-        }
     }
 }

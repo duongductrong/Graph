@@ -82,7 +82,7 @@ struct LicenseStatusBanner: View {
             }
             .padding(.horizontal, Spacing.xl)
             .padding(.vertical, Spacing.l)
-            .glassCard(cornerRadius: Radius.card, tint: tint)
+            .glassCard(cornerRadius: Radius.card)
             .padding(.horizontal, Spacing.xl)
             .padding(.top, Spacing.s)
         }

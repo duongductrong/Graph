@@ -37,6 +37,8 @@ enum ChangeListMetrics {
 /// `ChangeCellView`s that draw with CoreGraphics, so mounting, scrolling, selecting and resizing cost O(visible)
 /// however many files changed.
 struct ChangeListView: NSViewRepresentable {
+    var repoID: ObjectIdentifier? = nil
+    var scrollOffset: ScrollOffsetBox? = nil
     let index: ChangeListIndex
     /// Changes whenever `index` was rebuilt.
     let version: Int
@@ -92,12 +94,15 @@ struct ChangeListView: NSViewRepresentable {
     @MainActor
     final class Coordinator: NSObject, NSTableViewDataSource, NSTableViewDelegate, NSMenuDelegate {
         private var parent: ChangeListView
+        private var repoID: ObjectIdentifier?
         private(set) var index = ChangeListIndex()
         private var version = -1
+        private weak var scrollView: NSScrollView?
         private weak var table: ChangeTableView?
         private var boundsObserver: NSObjectProtocol?
         /// Set while the binding is being pushed into the table, so that does not echo back into the binding.
         private var isApplying = false
+        private var isRestoringScroll = false
         private var menuActions: [() -> Void] = []
         private var hoveredID: String?
         /// The one Stage / Unstage button, moved to whichever row is hovered.
@@ -111,6 +116,8 @@ struct ChangeListView: NSViewRepresentable {
 
         func attach(_ table: ChangeTableView, scrollView: NSScrollView) {
             self.table = table
+            self.scrollView = scrollView
+            self.repoID = parent.repoID
             table.dataSource = self
             table.delegate = self
             table.target = self
@@ -126,8 +133,13 @@ struct ChangeListView: NSViewRepresentable {
             scrollView.contentView.postsBoundsChangedNotifications = true
             boundsObserver = NotificationCenter.default.addObserver(
                 forName: NSView.boundsDidChangeNotification, object: scrollView.contentView, queue: .main
-            ) { [weak table] _ in
-                MainActor.assumeIsolated { table?.refreshHover() }
+            ) { [weak self, weak table] _ in
+                MainActor.assumeIsolated {
+                    if let self, !self.isRestoringScroll, let clip = self.scrollView?.contentView {
+                        self.parent.scrollOffset?.y = max(0, clip.bounds.origin.y)
+                    }
+                    table?.refreshHover()
+                }
             }
         }
 
@@ -136,17 +148,42 @@ struct ChangeListView: NSViewRepresentable {
             boundsObserver = nil
         }
 
+        private func restoreSavedScrollOffset() {
+            guard let targetY = parent.scrollOffset?.y, let scrollView, let table else { return }
+            let apply = { [weak self, weak scrollView, weak table] in
+                guard let self, let scrollView, let table else { return }
+                let clipView = scrollView.contentView
+                let maxY = max(0, table.frame.height - clipView.bounds.height)
+                let clamped = min(max(0, targetY), maxY)
+                self.isRestoringScroll = true
+                clipView.setBoundsOrigin(NSPoint(x: 0, y: clamped))
+                scrollView.reflectScrolledClipView(clipView)
+                self.isRestoringScroll = false
+            }
+            apply()
+            if scrollView.contentView.bounds.height <= 1 {
+                DispatchQueue.main.async(execute: apply)
+            }
+        }
+
         func apply(_ new: ChangeListView) {
+            let previousScroll = parent.scrollOffset
+            let repoChanged = repoID != new.repoID
+            if repoChanged, let clip = scrollView?.contentView, !isRestoringScroll {
+                previousScroll?.y = max(0, clip.bounds.origin.y)
+            }
             parent = new
+            repoID = new.repoID
             guard let table else { return }
             isApplying = true
             defer { isApplying = false }
 
-            if new.version != version {
+            let initialLoad = (version == -1)
+            if repoChanged || new.version != version {
                 let old = index
                 index = new.index
                 version = new.version
-                if old.hasSameStructure(as: index) {
+                if !repoChanged && !initialLoad && old.hasSameStructure(as: index) {
                     table.enumerateAvailableRowViews { [weak self] rowView, row in
                         guard let self, let view = rowView.view(atColumn: 0) as? NSView else { return }
                         self.configure(view, row: row)
@@ -154,6 +191,9 @@ struct ChangeListView: NSViewRepresentable {
                 } else {
                     hover(nil)
                     table.reloadData()
+                    if repoChanged || initialLoad {
+                        restoreSavedScrollOffset()
+                    }
                 }
                 table.refreshHover()
             }
@@ -275,7 +315,7 @@ struct ChangeListView: NSViewRepresentable {
         }
 
         private func cell(at row: Int) -> ChangeCellView? {
-            guard let table, row < table.numberOfRows else { return nil }
+            guard let table, row >= 0, row < table.numberOfRows else { return nil }
             return table.view(atColumn: 0, row: row, makeIfNecessary: false) as? ChangeCellView
         }
 

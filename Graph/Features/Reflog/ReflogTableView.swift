@@ -26,6 +26,8 @@ enum ReflogMetrics {
 /// Virtualized reflog entries, following `ChangeListView`: an `NSTableView` recycles a viewport-sized pool of
 /// `ReflogCellView`s drawn with CoreGraphics, so scrolling costs O(visible) however long the reflog is.
 struct ReflogEntryList: NSViewRepresentable {
+    var repoID: ObjectIdentifier? = nil
+    var scrollOffset: ScrollOffsetBox? = nil
     /// Which reflog this is; a different one starts at the top.
     let ref: String
     let entries: [ReflogEntry]
@@ -85,15 +87,18 @@ struct ReflogEntryList: NSViewRepresentable {
     @MainActor
     final class Coordinator: NSObject, NSTableViewDataSource, NSTableViewDelegate, NSMenuDelegate {
         private var parent: ReflogEntryList
+        private var repoID: ObjectIdentifier?
         private var entries: [ReflogEntry] = []
         private var rowByID: [String: Int] = [:]
         private var unreachable: Set<String> = []
         private var version = -1
         private var ref = ""
         private var shownSelection: String?
+        private weak var scrollView: NSScrollView?
         private weak var table: ReflogNSTableView?
         private var boundsObserver: NSObjectProtocol?
         private var isApplying = false
+        private var isRestoringScroll = false
         private var menuActions: [() -> Void] = []
         private var hoveredRow: Int?
 
@@ -101,6 +106,8 @@ struct ReflogEntryList: NSViewRepresentable {
 
         func attach(_ table: ReflogNSTableView, scrollView: NSScrollView) {
             self.table = table
+            self.scrollView = scrollView
+            self.repoID = parent.repoID
             table.dataSource = self
             table.delegate = self
             let menu = NSMenu()
@@ -121,15 +128,41 @@ struct ReflogEntryList: NSViewRepresentable {
             boundsObserver = nil
         }
 
+        private func restoreSavedScrollOffset() {
+            guard let targetY = parent.scrollOffset?.y, let scrollView, let table else { return }
+            let apply = { [weak self, weak scrollView, weak table] in
+                guard let self, let scrollView, let table else { return }
+                let clipView = scrollView.contentView
+                let contentHeight = table.frame.height + scrollView.contentInsets.top + scrollView.contentInsets.bottom
+                let maxY = max(0, contentHeight - clipView.bounds.height)
+                let clamped = min(max(0, targetY), maxY)
+                self.isRestoringScroll = true
+                clipView.setBoundsOrigin(NSPoint(x: 0, y: clamped))
+                scrollView.reflectScrolledClipView(clipView)
+                self.isRestoringScroll = false
+            }
+            apply()
+            if scrollView.contentView.bounds.height <= 1 {
+                DispatchQueue.main.async(execute: apply)
+            }
+        }
+
         func apply(_ new: ReflogEntryList) {
+            let previousScroll = parent.scrollOffset
+            let repoChanged = repoID != new.repoID
+            if repoChanged, let clip = scrollView?.contentView, !isRestoringScroll {
+                previousScroll?.y = max(0, clip.bounds.origin.y)
+            }
+            let initialLoad = (version == -1)
             parent = new
+            repoID = new.repoID
             guard let table else { return }
             isApplying = true
             defer { isApplying = false }
 
-            let refChanged = new.ref != ref
+            let refChanged = !initialLoad && !repoChanged && new.ref != ref
             ref = new.ref
-            if new.version != version || new.unreachable != unreachable {
+            if repoChanged || initialLoad || new.version != version || new.unreachable != unreachable {
                 version = new.version
                 unreachable = new.unreachable
                 entries = new.entries
@@ -138,13 +171,20 @@ struct ReflogEntryList: NSViewRepresentable {
                 table.reloadData()
                 table.refreshHover()
             }
-            if refChanged { table.scrollRowToVisible(0) }
 
             let row = new.selection.flatMap { rowByID[$0] }
             let wanted = row.map { IndexSet(integer: $0) } ?? IndexSet()
             if wanted != table.selectedRowIndexes { table.selectRowIndexes(wanted, byExtendingSelection: false) }
-            // Follow a selection that moved to another entry, never one that merely shifted down.
-            if let row, new.selection != shownSelection {
+
+            if repoChanged || initialLoad {
+                shownSelection = new.selection
+                restoreSavedScrollOffset()
+            } else if refChanged {
+                new.scrollOffset?.y = 0
+                if table.numberOfRows > 0 { table.scrollRowToVisible(0) }
+                shownSelection = new.selection
+            } else if let row, new.selection != shownSelection {
+                // Follow a selection that moved to another entry, never one that merely shifted down.
                 table.scrollRowToVisible(row)
                 shownSelection = new.selection
             }
@@ -152,6 +192,9 @@ struct ReflogEntryList: NSViewRepresentable {
 
         private func didScroll() {
             guard let table, let clip = table.enclosingScrollView?.contentView else { return }
+            if !isRestoringScroll && !isApplying {
+                parent.scrollOffset?.y = max(0, clip.bounds.origin.y)
+            }
             table.refreshHover()
             let bottom = clip.bounds.maxY
             guard !isApplying, clip.bounds.minY > 0, bottom >= table.frame.height - ReflogMetrics.tallRowHeight * 5 else { return }

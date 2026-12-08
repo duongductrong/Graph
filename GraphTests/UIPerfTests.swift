@@ -473,6 +473,87 @@ final class UIPerfTests: XCTestCase {
         print("PERF tab-switch-large slices max \(q(slices, 1)) over>8ms=\(slices.filter { $0 > 8 }.count) over>16ms=\(slices.filter { $0 > 16 }.count) total-busy \(String(format: "%.0f", slices.filter { $0 > 1 }.reduce(0, +)))ms")
     }
 
+    /// Sidebar pane switching (History ↔ Changes ↔ Reflog) on a repository with 800 commits and a 2000-line dirty file.
+    func testSidebarPaneSwitch() async throws {
+        try requirePerfRun()
+        let repo = try await manyCommitRepo(commits: 800)
+        var base: [String] = []
+        for i in 0..<2000 { base.append("export function fn\(i)(a: number): number { return a + \(i) } // line \(i)") }
+        try repo.write("big.ts", base.joined(separator: "\n") + "\n")
+        try await repo.commitAll("add big.ts")
+        var mod = base
+        var i = 5
+        while i < 2000 { mod[i] = "export function fn\(i)(a: number): number { return a * \(i) } // modified"; i += 40 }
+        try repo.write("big.ts", mod.joined(separator: "\n") + "\n")
+
+        let store = RepositoryStore(repo: repo.repo)
+        await store.reload()
+        store.sidebarSelection = .history
+
+        let defaults = UserDefaults(suiteName: "graph.perf.sidebarpane.\(UUID().uuidString)")!
+        let workspace = WorkspaceStore(defaults: defaults)
+        let tab = RepositoryTab(content: .repository(url: repo.dir, store: store, error: nil))
+        workspace.adoptTabsForTesting([tab], active: tab.id)
+
+        let (w, hv) = host(RepositoryContentView(store: store, workspace: workspace), size: CGSize(width: 1500, height: 900))
+        defer { w.close() }
+        await settleAsync(hv, passes: 8)
+
+        let sequence: [SidebarItem] = [.changes, .reflog, .history, .changes, .history, .reflog, .changes, .history]
+        var coldChanges: Double = 0
+        var warmFirst: [Double] = []
+        var warmBusy: [Double] = []
+
+        for (step, item) in sequence.enumerated() {
+            let t0 = CFAbsoluteTimeGetCurrent()
+            store.sidebarSelection = item
+            RunLoop.main.run(mode: .default, before: Date().addingTimeInterval(0.001))
+            hv.layoutSubtreeIfNeeded(); hv.displayIfNeeded()
+            let first = ms(t0)
+            await Task.yield()
+
+            var busyTotal = first
+            let end = Date().addingTimeInterval(0.2)
+            while Date() < end {
+                let t = CFAbsoluteTimeGetCurrent()
+                RunLoop.main.run(mode: .default, before: Date().addingTimeInterval(0.004))
+                await Task.yield()
+                hv.layoutSubtreeIfNeeded(); hv.displayIfNeeded()
+                let slice = max(0, ms(t) - 4)
+                if slice > 1 { busyTotal += slice }
+            }
+            if step == 0 { coldChanges = first }
+            else if step >= 2 { warmFirst.append(first); warmBusy.append(busyTotal) }
+        }
+        func q(_ a: [Double], _ p: Double) -> String {
+            guard !a.isEmpty else { return "n/a" }
+            let s = a.sorted(); return String(format: "%.1f", s[min(s.count - 1, Int(Double(s.count) * p))])
+        }
+        print("PERF sidebar-pane-switch cold-changes=\(String(format: "%.1f", coldChanges))ms warm-first p50=\(q(warmFirst, 0.5))ms p90=\(q(warmFirst, 0.9))ms max=\(q(warmFirst, 1.0))ms warm-busy p50=\(q(warmBusy, 0.5))ms")
+    }
+
+    /// Measures window focus revalidation cost when returning to Graph with an unchanged repository.
+    func testWindowFocusRevalidate() async throws {
+        try requirePerfRun()
+        let repo = try await manyCommitRepo(commits: 1200)
+        let store = RepositoryStore(repo: repo.repo)
+        await store.reload()
+        store.startWatching()
+        defer { store.stopWatching() }
+        try await Task.sleep(for: .milliseconds(250))
+
+        var times: [Double] = []
+        for _ in 0..<10 {
+            store.noteWindowResignedKey()
+            let t0 = CFAbsoluteTimeGetCurrent()
+            let action = await store.revalidateOnWindowFocus()
+            times.append(ms(t0))
+            XCTAssertEqual(action, .none)
+        }
+        let s = times.sorted()
+        print("PERF focus-revalidate unchanged p50=\(String(format: "%.2f", s[s.count / 2]))ms max=\(String(format: "%.2f", s.last ?? 0))ms")
+    }
+
     func testDiffMedium() async throws { try await runDiff(label: "medium", lines: 2000, changes: 40) }
     func testDiffLarge() async throws { try await runDiff(label: "large", lines: 15000, changes: 150) }
 

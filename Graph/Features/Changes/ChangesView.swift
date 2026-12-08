@@ -6,13 +6,9 @@ import AppKit
 struct ChangesView: View {
     @Bindable var store: RepositoryStore
 
-    @State private var selection: Set<String> = []
-    @State private var activeID: String?
     @State private var pendingDiscard: [FileChange] = []
     @State private var pendingHunkDiscard: PendingHunkDiscard?
     @State private var pendingLinesDiscard: PendingLinesDiscard?
-    /// Bumped after every hunk action so the diff reloads even if the file's +/- counts did not change.
-    @State private var diffRefresh = 0
 
     private struct PendingHunkDiscard: Identifiable {
         let id = UUID()
@@ -27,11 +23,11 @@ struct ChangesView: View {
         let lines: IndexSet
     }
 
-    @State private var listCache = ChangeListCache()
+    private var session: ChangesSessionState { store.sessionState.changes }
 
     /// Rebuilt only when the staged / unstaged files change, so reading it from `body` and handlers is free.
-    private var index: ChangeListIndex { listCache.index(staged: store.status.staged, unstaged: store.status.unstaged) }
-    private var activeChange: FileChange? { activeID.flatMap { index.change($0) } }
+    private var index: ChangeListIndex { session.listCache.index(staged: store.status.staged, unstaged: store.status.unstaged) }
+    private var activeChange: FileChange? { session.activeID.flatMap { index.change($0) } }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -44,11 +40,12 @@ struct ChangesView: View {
             Button("Discard Hunk", role: .destructive) {
                 if let p = pendingHunkDiscard {
                     pendingHunkDiscard = nil
+                    let targetSession = session
                     Task {
                         await store.perform("Discarding hunk…", success: "Hunk discarded", reload: .workingTree) {
                             try await $0.applyHunk(.discard, path: p.path, hunk: p.hunk)
                         }
-                        diffRefresh += 1
+                        targetSession.diffRefresh += 1
                     }
                 }
             }
@@ -62,11 +59,12 @@ struct ChangesView: View {
             Button("Discard Lines", role: .destructive) {
                 if let p = pendingLinesDiscard {
                     pendingLinesDiscard = nil
+                    let targetSession = session
                     Task {
                         await store.perform("Discarding lines…", success: "Lines discarded", reload: .workingTree) {
                             try await $0.applyLines(.discard, path: p.path, hunk: p.hunk, selectedLines: p.lines)
                         }
-                        diffRefresh += 1
+                        targetSession.diffRefresh += 1
                     }
                 }
             }
@@ -105,12 +103,18 @@ struct ChangesView: View {
                 }
             }
         }
-        .onChange(of: selection) { old, new in
-            if new.count == 1 { activeID = new.first }
-            else if let a = activeID, new.contains(a) { }
-            else { activeID = new.first ?? activeID }
+        .onChange(of: session.selection) { _, new in
+            if new.count == 1 { session.activeID = new.first }
+            else if let a = session.activeID, new.contains(a) { }
+            else { session.activeID = new.first ?? session.activeID }
         }
         .onChange(of: store.status) { _, _ in reconcileSelection() }
+        .onChange(of: store.id) { _, _ in
+            pendingDiscard = []
+            pendingHunkDiscard = nil
+            pendingLinesDiscard = nil
+            reconcileSelection()
+        }
         .onAppear { reconcileSelection() }
         .alert("Discard changes?", isPresented: Binding(get: { !pendingDiscard.isEmpty }, set: { if !$0 { pendingDiscard = [] } })) {
             Button("Discard", role: .destructive) {
@@ -129,10 +133,18 @@ struct ChangesView: View {
     // MARK: Left
 
     private var leftColumn: some View {
+        @Bindable var changesSession = session
         let index = index
         return VStack(spacing: 0) {
-            ChangeListView(index: index, version: listCache.version, selection: $selection, actions: listActions)
-                .frame(maxHeight: .infinity)
+            ChangeListView(
+                repoID: store.id,
+                scrollOffset: changesSession.listScroll,
+                index: index,
+                version: changesSession.listCache.version,
+                selection: $changesSession.selection,
+                actions: listActions
+            )
+            .frame(maxHeight: .infinity)
 
             CommitComposer(store: store)
                 .padding(10)
@@ -201,13 +213,15 @@ struct ChangesView: View {
                 }
                 .padding(.horizontal, 12).padding(.vertical, 8)
                 Divider()
-                // Keyed by file only: staging a hunk reloads the diff in place instead of resetting the scroll position.
+                // Reuses the DiffViewModel & DiffTableView across file and repo switches, restoring cached diffs
+                // and scroll/fold state immediately from `store.sessionState.changes`.
                 DiffContentView(repo: store.repo, source: source(for: c),
-                                refreshToken: "\(c.id)|\(c.additions)|\(c.deletions)|\(diffRefresh)|\(store.workingTreeVersion)",
+                                refreshToken: "\(c.id)|\(c.additions)|\(c.deletions)|\(session.diffRefresh)|\(store.workingTreeVersion)",
                                 findTriggerToken: store.focusDiffFindToken,
+                                fileID: c.id,
+                                changesSession: session,
                                 hunkActions: handleHunk,
                                 lineActions: handleLines)
-                    .id(c.id)
             }
         } else {
             ContentUnavailableView("Select a File", systemImage: "doc.text.magnifyingglass",
@@ -222,6 +236,7 @@ struct ChangesView: View {
     }
 
     private func handleHunk(_ action: HunkAction, _ entry: HunkEntry, _ path: String) {
+        let targetSession = session
         guard let hunk = entry.hunk else {
             // Untracked file or gitlink pointer: nothing to split, stage or unstage it whole.
             Task {
@@ -230,7 +245,7 @@ struct ChangesView: View {
                 } else {
                     await store.perform("Staging…", success: "Staged", reload: .workingTree) { try await $0.stage([path]) }
                 }
-                diffRefresh += 1
+                targetSession.diffRefresh += 1
             }
             return
         }
@@ -240,12 +255,12 @@ struct ChangesView: View {
         case .stage:
             Task {
                 await store.perform("Staging hunk…", success: "Hunk staged", reload: .workingTree) { try await $0.applyHunk(.stage, path: path, hunk: hunk) }
-                diffRefresh += 1
+                targetSession.diffRefresh += 1
             }
         case .unstage:
             Task {
                 await store.perform("Unstaging hunk…", success: "Hunk unstaged", reload: .workingTree) { try await $0.applyHunk(.unstage, path: path, hunk: hunk) }
-                diffRefresh += 1
+                targetSession.diffRefresh += 1
             }
         case .clearSelection:
             break
@@ -253,6 +268,7 @@ struct ChangesView: View {
     }
 
     private func handleLines(_ action: HunkAction, _ hunk: RawHunk, _ lines: IndexSet, _ path: String) {
+        let targetSession = session
         switch action {
         case .discard:
             pendingLinesDiscard = PendingLinesDiscard(path: path, hunk: hunk, lines: lines)
@@ -262,7 +278,7 @@ struct ChangesView: View {
                 await store.perform("Staging lines…", success: "Staged \(n) line\(n == 1 ? "" : "s")", reload: .workingTree) {
                     try await $0.applyLines(.stage, path: path, hunk: hunk, selectedLines: lines)
                 }
-                diffRefresh += 1
+                targetSession.diffRefresh += 1
             }
         case .unstage:
             Task {
@@ -270,7 +286,7 @@ struct ChangesView: View {
                 await store.perform("Unstaging lines…", success: "Unstaged \(n) line\(n == 1 ? "" : "s")", reload: .workingTree) {
                     try await $0.applyLines(.unstage, path: path, hunk: hunk, selectedLines: lines)
                 }
-                diffRefresh += 1
+                targetSession.diffRefresh += 1
             }
         case .clearSelection:
             break
@@ -285,9 +301,9 @@ struct ChangesView: View {
 
     /// Keep selection valid when files move between sections or disappear.
     private func reconcileSelection() {
-        let next = index.reconciled(selection: selection, activeID: activeID)
-        if next.selection != selection { selection = next.selection }
-        if next.activeID != activeID { activeID = next.activeID }
+        let next = index.reconciled(selection: session.selection, activeID: session.activeID)
+        if next.selection != session.selection { session.selection = next.selection }
+        if next.activeID != session.activeID { session.activeID = next.activeID }
     }
 }
 
@@ -295,29 +311,25 @@ struct ChangesView: View {
 
 private struct CommitComposer: View {
     @Bindable var store: RepositoryStore
-    @State private var summary = ""
-    @State private var details = ""
-    @State private var amend = false
-    @State private var prefilled: String?
     @State private var committing = false
     @State private var generationTask: Task<Void, Never>?
-    @State private var generationNote: String?
-    @State private var previousMessage: (summary: String, details: String)?
     @FocusState private var summaryFocused: Bool
 
+    private var draft: CommitComposerSessionState { store.sessionState.changes.composer }
     private var isGenerating: Bool { generationTask != nil }
     private var hasChanges: Bool { !store.status.staged.isEmpty || !store.status.unstaged.isEmpty }
 
     private var canCommit: Bool {
-        let hasMessage = !summary.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-        let hasContent = !store.status.staged.isEmpty || amend || store.status.mergeInProgress
+        let hasMessage = !draft.summary.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        let hasContent = !store.status.staged.isEmpty || draft.amend || store.status.mergeInProgress
         return hasMessage && hasContent && !committing
     }
 
     var body: some View {
+        @Bindable var draft = draft
         VStack(alignment: .leading, spacing: 8) {
             HStack {
-                TextField("Summary", text: $summary)
+                TextField("Summary", text: $draft.summary)
                     .textFieldStyle(.plain)
                     .appFont(.body, .medium)
                     .focused($summaryFocused)
@@ -326,20 +338,20 @@ private struct CommitComposer: View {
             }
             Divider()
             ZStack(alignment: .topLeading) {
-                TextEditor(text: $details)
+                TextEditor(text: $draft.details)
                     .appFont(.control)
                     .scrollContentBackground(.hidden)
                     .frame(height: 64)
                     .padding(.horizontal, -5)
-                if details.isEmpty {
+                if draft.details.isEmpty {
                     Text("Description").appFont(.control).foregroundStyle(.tertiary).allowsHitTesting(false)
                 }
             }
-            if generationNote != nil || previousMessage != nil {
+            if draft.generationNote != nil || draft.previousMessage != nil {
                 generationFootnote
             }
             HStack(spacing: 6) {
-                Toggle("Amend", isOn: $amend).toggleStyle(.checkbox).controlSize(.small)
+                Toggle("Amend", isOn: $draft.amend).toggleStyle(.checkbox).controlSize(.small)
                     .help("Amend the previous commit (⌥⌘A)")
                 Spacer()
                 GlassGroup(spacing: Spacing.s) {
@@ -347,7 +359,7 @@ private struct CommitComposer: View {
                         Button {
                             commit()
                         } label: {
-                            Text(amend ? "Amend Commit" : (store.status.mergeInProgress ? "Commit Merge" : "Commit"))
+                            Text(draft.amend ? "Amend Commit" : (store.status.mergeInProgress ? "Commit Merge" : "Commit"))
                                 .frame(minWidth: 70)
                         }
                         .glassButtonStyle(prominent: true)
@@ -370,13 +382,19 @@ private struct CommitComposer: View {
         .padding(12)
         .glassCard(cornerRadius: Radius.panel)
         .onAppear { prefillMerge(); consumeRestoredMessage() }
+        .onChange(of: store.id) { _, _ in
+            generationTask?.cancel()
+            generationTask = nil
+            prefillMerge()
+            consumeRestoredMessage()
+        }
         .onChange(of: store.restoredCommitMessage) { _, _ in consumeRestoredMessage() }
         .onChange(of: store.focusCommitSummaryToken) { _, _ in summaryFocused = true }
-        .onChange(of: store.toggleAmendToken) { _, _ in amend.toggle() }
+        .onChange(of: store.toggleAmendToken) { _, _ in draft.amend.toggle() }
         .onChange(of: store.status.mergeInProgress) { _, _ in prefillMerge() }
-        .onChange(of: amend) { _, on in
+        .onChange(of: draft.amend) { _, on in
             if on { Task { await prefillAmend() } }
-            else if let p = prefilled, combined == p { summary = ""; details = ""; prefilled = nil }
+            else if let p = draft.prefilled, combined == p { draft.summary = ""; draft.details = ""; draft.prefilled = nil }
         }
         .onDisappear { generationTask?.cancel() }
     }
@@ -385,7 +403,7 @@ private struct CommitComposer: View {
 
     private enum SubjectLength { case ok, warn, error }
     private var subjectLength: SubjectLength {
-        summary.count > 72 ? .error : (summary.count > 50 ? .warn : .ok)
+        draft.summary.count > 72 ? .error : (draft.summary.count > 50 ? .warn : .ok)
     }
 
     private var subjectCounter: some View {
@@ -394,7 +412,7 @@ private struct CommitComposer: View {
         case .warn: Palette.warning
         case .error: Palette.critical
         }
-        return Text("\(summary.count)")
+        return Text("\(draft.summary.count)")
             .appFont(.micro, subjectLength == .ok ? .regular : .semibold, design: .monospaced)
             .foregroundStyle(color)
             .padding(.horizontal, subjectLength == .ok ? 0 : 5).padding(.vertical, 1)
@@ -405,8 +423,8 @@ private struct CommitComposer: View {
     private var subjectHelp: String {
         switch subjectLength {
         case .ok: "Summary length (aim for 50 or fewer)"
-        case .warn: "\(summary.count) characters: summaries over 50 are often truncated in git logs"
-        case .error: "\(summary.count) characters: over 72, this will wrap or truncate almost everywhere"
+        case .warn: "\(draft.summary.count) characters: summaries over 50 are often truncated in git logs"
+        case .error: "\(draft.summary.count) characters: over 72, this will wrap or truncate almost everywhere"
         }
     }
 
@@ -435,11 +453,11 @@ private struct CommitComposer: View {
     private func consumeRestoredMessage() {
         guard let message = store.restoredCommitMessage else { return }
         store.restoredCommitMessage = nil
-        let hadText = !(summary + details).trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-        if hadText, combined != prefilled { previousMessage = (summary, details) }
+        let hadText = !(draft.summary + draft.details).trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        if hadText, combined != draft.prefilled { draft.previousMessage = (draft.summary, draft.details) }
         setMessage(message)
-        generationNote = nil
-        amend = false
+        draft.generationNote = nil
+        draft.amend = false
         summaryFocused = true
     }
 
@@ -473,11 +491,11 @@ private struct CommitComposer: View {
     private var generationFootnote: some View {
         HStack(spacing: 6) {
             Image(systemName: "sparkles").appFont(.micro).foregroundStyle(.tertiary)
-            if let note = generationNote {
+            if let note = draft.generationNote {
                 Text(note).appFont(.micro).foregroundStyle(.secondary).lineLimit(2)
             }
             Spacer(minLength: 4)
-            if previousMessage != nil {
+            if draft.previousMessage != nil {
                 Button("Restore previous", action: restorePreviousMessage)
                     .buttonStyle(.borderless).appFont(.micro)
                     .foregroundStyle(Palette.accent)
@@ -491,18 +509,19 @@ private struct CommitComposer: View {
         if let task = generationTask { task.cancel(); return }
         guard LicenseStore.shared.require(.aiCommit) else { return }
         let repo = store.repo
-        let before = (summary: summary, details: details)
+        let targetDraft = draft
+        let before = (summary: targetDraft.summary, details: targetDraft.details)
         generationTask = Task {
             defer { generationTask = nil }
             do {
                 let result = try await CommitMessageGenerator().generate(repo: repo)
                 try Task.checkCancellation()
                 let hadText = !(before.summary + before.details).trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                previousMessage = hadText ? before : nil
+                targetDraft.previousMessage = hadText ? before : nil
                 let lines = result.text.components(separatedBy: "\n")
-                summary = lines.first ?? ""
-                details = lines.dropFirst().joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
-                generationNote = result.note
+                targetDraft.summary = lines.first ?? ""
+                targetDraft.details = lines.dropFirst().joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
+                targetDraft.generationNote = result.note
             } catch is CancellationError {
                 // User cancelled; leave the message untouched.
             } catch {
@@ -512,30 +531,38 @@ private struct CommitComposer: View {
     }
 
     private func restorePreviousMessage() {
-        guard let previous = previousMessage else { return }
-        summary = previous.summary
-        details = previous.details
-        previousMessage = nil
-        generationNote = nil
+        guard let previous = draft.previousMessage else { return }
+        draft.summary = previous.summary
+        draft.details = previous.details
+        draft.previousMessage = nil
+        draft.generationNote = nil
     }
 
-    private var combined: String { details.isEmpty ? summary : summary + "\n\n" + details }
+    private var combined: String { draft.details.isEmpty ? draft.summary : draft.summary + "\n\n" + draft.details }
 
     private func setMessage(_ msg: String) {
         let trimmed = msg.trimmingCharacters(in: .whitespacesAndNewlines)
         let parts = trimmed.components(separatedBy: "\n")
-        summary = parts.first ?? ""
-        details = parts.dropFirst().joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
-        prefilled = combined
+        draft.summary = parts.first ?? ""
+        draft.details = parts.dropFirst().joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
+        draft.prefilled = combined
     }
 
     private func prefillAmend() async {
+        let targetDraft = draft
         guard let sha = store.headSHA, let c = try? await store.repo.commit(sha) else { return }
-        if summary.isEmpty || summary == prefilled { setMessage(c.fullMessage) }
+        if targetDraft.summary.isEmpty || targetDraft.summary == targetDraft.prefilled {
+            let trimmed = c.fullMessage.trimmingCharacters(in: .whitespacesAndNewlines)
+            let parts = trimmed.components(separatedBy: "\n")
+            targetDraft.summary = parts.first ?? ""
+            targetDraft.details = parts.dropFirst().joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
+            targetDraft.prefilled = targetDraft.details.isEmpty ? targetDraft.summary : targetDraft.summary + "\n\n" + targetDraft.details
+        }
     }
 
     private func prefillMerge() {
-        guard store.status.mergeInProgress, summary.isEmpty else { return }
+        let targetDraft = draft
+        guard store.status.mergeInProgress, targetDraft.summary.isEmpty else { return }
         let repo = store.repo
         Task {
             guard let dir = try? await repo.raw(["rev-parse", "--git-dir"]).trimmingCharacters(in: .whitespacesAndNewlines) else { return }
@@ -543,15 +570,22 @@ private struct CommitComposer: View {
             let file = base.appendingPathComponent("MERGE_MSG")
             if let text = try? String(contentsOf: file, encoding: .utf8) {
                 let cleaned = text.components(separatedBy: "\n").filter { !$0.hasPrefix("#") }.joined(separator: "\n")
-                if summary.isEmpty { setMessage(cleaned) }
+                if targetDraft.summary.isEmpty {
+                    let trimmed = cleaned.trimmingCharacters(in: .whitespacesAndNewlines)
+                    let parts = trimmed.components(separatedBy: "\n")
+                    targetDraft.summary = parts.first ?? ""
+                    targetDraft.details = parts.dropFirst().joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
+                    targetDraft.prefilled = targetDraft.details.isEmpty ? targetDraft.summary : targetDraft.summary + "\n\n" + targetDraft.details
+                }
             }
         }
     }
 
     private func commit(push: Bool = false) {
         guard canCommit else { return }
+        let targetDraft = draft
         let message = combined.trimmingCharacters(in: .whitespacesAndNewlines)
-        let isAmend = amend
+        let isAmend = targetDraft.amend
         committing = true
         Task {
             let committed = await store.perform(isAmend ? "Amending…" : "Committing…", success: isAmend ? "Commit amended" : "Committed") {
@@ -559,8 +593,8 @@ private struct CommitComposer: View {
             }
             committing = false
             if committed {
-                summary = ""; details = ""; amend = false; prefilled = nil
-                previousMessage = nil; generationNote = nil
+                targetDraft.summary = ""; targetDraft.details = ""; targetDraft.amend = false; targetDraft.prefilled = nil
+                targetDraft.previousMessage = nil; targetDraft.generationNote = nil
                 if push { await store.push() }
             }
         }
@@ -612,7 +646,7 @@ private struct OperationBanner: View {
         }
         .controlSize(.small)
         .padding(.horizontal, 12).padding(.vertical, 8)
-        .glassCard(cornerRadius: Radius.card, tint: Palette.conflict)
+        .glassCard(cornerRadius: Radius.card)
         .padding(.horizontal, 10).padding(.top, 8).padding(.bottom, 2)
         .confirmationDialog("Abort \(operation.command)?", isPresented: $confirmAbort, titleVisibility: .visible) {
             Button("Abort \(operation.title)", role: .destructive) { Task { await store.advanceOperation(.abort) } }
@@ -693,10 +727,24 @@ struct StashDetailView: View {
             }
         }
         .task(id: stash.sha) {
+            let stashSession = store.sessionState.stash
+            if let cached = stashSession.filesCacheBySHA[stash.sha] {
+                files = cached
+                let saved = stashSession.selectedFileBySHA[stash.sha]
+                selected = (saved != nil && cached.contains(where: { $0.id == saved })) ? saved : cached.first?.id
+                loaded = true
+                return
+            }
             loaded = false
-            files = (try? await store.repo.commitFiles(stash.sha)) ?? []
-            selected = files.first?.id
+            let fetched = (try? await store.repo.commitFiles(stash.sha)) ?? []
+            stashSession.filesCacheBySHA[stash.sha] = fetched
+            files = fetched
+            let saved = stashSession.selectedFileBySHA[stash.sha]
+            selected = (saved != nil && fetched.contains(where: { $0.id == saved })) ? saved : fetched.first?.id
             loaded = true
+        }
+        .onChange(of: selected) { _, newValue in
+            store.sessionState.stash.selectedFileBySHA[stash.sha] = newValue
         }
         .confirmationDialog("Drop \(stash.ref)?", isPresented: $confirmDrop, titleVisibility: .visible) {
             Button("Drop Stash", role: .destructive) {

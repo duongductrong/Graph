@@ -99,33 +99,11 @@ struct HistoryModel: Sendable {
     }
 }
 
-/// Non-observable reference cache so the filtered commit list is ready on frame 1 (e.g. tab switch)
-/// and never recomputed on selection, hover, status, or resize updates.
-private final class CommitGraphProjectionCache {
-    private var projection = CommitGraphProjection()
-
-    func resolve(
-        history: HistoryModel,
-        historyVersion: Int,
-        searchText: String,
-        serverHistory: HistoryModel?,
-        serverVersion: Int
-    ) -> CommitGraphProjection {
-        if let serverHistory {
-            projection.updateServerResults(history: serverHistory, serverVersion: serverVersion)
-        } else {
-            projection.update(history: history, historyVersion: historyVersion, rawSearchText: searchText)
-        }
-        return projection
-    }
-}
-
 // MARK: - Main view
 
 struct CommitGraphView: View {
     @Bindable var store: RepositoryStore
 
-    @State private var projectionCache = CommitGraphProjectionCache()
     @State private var scrollRequest: ScrollRequest?
     /// Which selection this view itself made. A plain reference, not `@State`: it is written on every selection change
     /// and nothing renders it, so it must not invalidate `body`.
@@ -167,7 +145,7 @@ struct CommitGraphView: View {
 
     var body: some View {
         let isServerMode = store.historySearch.requiresServerSearch
-        let projection = projectionCache.resolve(
+        let projection = store.sessionState.history.resolveProjection(
             history: store.history,
             historyVersion: store.historyVersion,
             searchText: store.searchText,
@@ -206,21 +184,31 @@ struct CommitGraphView: View {
         }
         .background(Palette.surface)
         .task {
+            selectionMemo.id = store.selectedCommitID
+            historyDidChange()
+            handleSidebar(store.sidebarSelection)
+        }
+        .onChange(of: store.id) { _, _ in
+            pendingTarget = nil
+            scrollRequest = nil
+            selectionMemo.id = store.selectedCommitID
             historyDidChange()
             handleSidebar(store.sidebarSelection)
         }
         .onChange(of: store.historyVersion) { _, _ in historyDidChange() }
         .background {
-            // `onChange(of: store.selectedCommitID)` would make this whole view depend on the selection, so it
-            // lives in a view of its own.
+            // Keep `selectedCommitID` and `sidebarSelection` observation out of `CommitGraphView.body` so
+            // selecting commits or switching History ↔ Changes never re-evaluates the header bar or column header.
             SelectionWatcher(store: store) { id in
                 syncInspectorAccent()
                 guard let id else { return }
                 if id == internalSelection { return }
                 scrollRequest = ScrollRequest(id: id)
             }
+            SidebarSelectionWatcher(store: store) { sel in
+                handleSidebar(sel)
+            }
         }
-        .onChange(of: store.sidebarSelection) { _, sel in handleSidebar(sel) }
         .onChange(of: store.branchFilter) { _, _ in Task { await store.reloadCommits() } }
         .onChange(of: store.showRemoteBranches) { _, _ in Task { await store.reloadCommits() } }
         .onChange(of: store.focusSearchToken) { _, _ in searchFocused = true }
@@ -292,7 +280,7 @@ struct CommitGraphView: View {
         isSearching: Bool
     ) -> some View {
         HStack(spacing: Spacing.m) {
-            branchFilterMenu
+            BranchFilterMenu(store: store)
 
             RemoteBranchesButton(
                 isOn: $store.showRemoteBranches,
@@ -325,53 +313,6 @@ struct CommitGraphView: View {
 
             InspectorStyleToggle(styleRaw: $inspectorStyleRaw)
         }
-    }
-
-    private var branchFilterMenu: some View {
-        let isFiltered = store.branchFilter != nil
-        return Menu {
-            Button {
-                store.branchFilter = nil
-            } label: {
-                if store.branchFilter == nil { Label("All Branches", systemImage: "checkmark") }
-                else { Text("All Branches") }
-            }
-            if !store.localBranches.isEmpty {
-                Divider()
-                ForEach(store.localBranches) { b in
-                    Button {
-                        store.branchFilter = b.name
-                    } label: {
-                        if store.branchFilter == b.name { Label(b.name, systemImage: "checkmark") }
-                        else { Text(b.name) }
-                    }
-                }
-            }
-        } label: {
-            HStack(spacing: Spacing.s) {
-                Image(systemName: "arrow.triangle.branch")
-                    .appFont(.caption)
-                    .foregroundStyle(isFiltered ? Palette.accent : .secondary)
-                Text(store.branchFilter ?? "All Branches")
-                    .appFont(.control, isFiltered ? .semibold : .medium)
-                    .foregroundStyle(.primary)
-                    .lineLimit(1)
-                    .fixedSize()
-                Image(systemName: "chevron.up.chevron.down")
-                    .appFont(.nano, .semibold)
-                    .foregroundStyle(.tertiary)
-            }
-            .padding(.horizontal, Spacing.m)
-            .padding(.vertical, Spacing.xs + 1)
-            .background(isFiltered ? Palette.accent.opacity(0.14) : Color.primary.opacity(0.06), in: Capsule())
-            .overlay(Capsule().strokeBorder(isFiltered ? Palette.accent.opacity(0.32) : Color.primary.opacity(0.10), lineWidth: 0.5))
-            .contentShape(Capsule())
-        }
-        .menuStyle(.button)
-        .buttonStyle(.plain)
-        .menuIndicator(.hidden)
-        .fixedSize()
-        .help("Filter by branch")
     }
 
     private func searchField(width: CGFloat?) -> some View {
@@ -999,6 +940,100 @@ private struct SelectionWatcher: View {
     }
 }
 
+/// Reports sidebar selection changes without making `CommitGraphView.body` depend on `store.sidebarSelection`.
+private struct SidebarSelectionWatcher: View {
+    let store: RepositoryStore
+    let onChange: (SidebarItem?) -> Void
+
+    var body: some View {
+        Color.clear
+            .frame(width: 0, height: 0)
+            .onChange(of: store.sidebarSelection) { _, sel in onChange(sel) }
+    }
+}
+
+/// Isolated branch filter pill that builds its native `NSMenu` lazily on click instead of constructing
+/// hundreds of SwiftUI `Button`s inside a `Menu` on every tab switch or ref reload.
+private struct BranchFilterMenu: View {
+    let store: RepositoryStore
+
+    var body: some View {
+        let isFiltered = store.branchFilter != nil
+        Button {
+            presentMenu()
+        } label: {
+            HStack(spacing: Spacing.s) {
+                Image(systemName: "arrow.triangle.branch")
+                    .appFont(.caption)
+                    .foregroundStyle(isFiltered ? Palette.accent : .secondary)
+                Text(store.branchFilter ?? "All Branches")
+                    .appFont(.control, isFiltered ? .semibold : .medium)
+                    .foregroundStyle(.primary)
+                    .lineLimit(1)
+                    .fixedSize()
+                Image(systemName: "chevron.up.chevron.down")
+                    .appFont(.nano, .semibold)
+                    .foregroundStyle(.tertiary)
+            }
+            .padding(.horizontal, Spacing.m)
+            .padding(.vertical, Spacing.xs + 1)
+            .background(isFiltered ? Palette.accent.opacity(0.14) : Color.primary.opacity(0.06), in: Capsule())
+            .overlay(Capsule().strokeBorder(isFiltered ? Palette.accent.opacity(0.32) : Color.primary.opacity(0.10), lineWidth: 0.5))
+            .contentShape(Capsule())
+        }
+        .buttonStyle(.plain)
+        .fixedSize()
+        .pointingHandCursor()
+        .help("Filter by branch")
+    }
+
+    private func presentMenu() {
+        let menu = NSMenu()
+        let coordinator = BranchFilterMenuTarget(store: store)
+        let allItem = NSMenuItem(title: "All Branches", action: #selector(BranchFilterMenuTarget.selectAll), keyEquivalent: "")
+        allItem.target = coordinator
+        allItem.state = store.branchFilter == nil ? .on : .off
+        menu.addItem(allItem)
+
+        let locals = store.sidebarRefs.locals
+        if !locals.isEmpty {
+            menu.addItem(.separator())
+            for entry in locals {
+                let item = NSMenuItem(title: entry.ref.name, action: #selector(BranchFilterMenuTarget.selectBranch(_:)), keyEquivalent: "")
+                item.target = coordinator
+                item.representedObject = entry.ref.name
+                item.state = store.branchFilter == entry.ref.name ? .on : .off
+                menu.addItem(item)
+            }
+        }
+
+        withExtendedLifetime(coordinator) {
+            if let event = NSApp.currentEvent, let view = event.window?.contentView {
+                let point = view.convert(event.locationInWindow, from: nil)
+                menu.popUp(positioning: nil, at: NSPoint(x: point.x, y: point.y - 12), in: view)
+            } else {
+                menu.popUp(positioning: nil, at: NSEvent.mouseLocation, in: nil)
+            }
+        }
+    }
+}
+
+@MainActor
+private final class BranchFilterMenuTarget: NSObject {
+    let store: RepositoryStore
+    init(store: RepositoryStore) { self.store = store }
+
+    @objc func selectAll() {
+        store.branchFilter = nil
+    }
+
+    @objc func selectBranch(_ sender: NSMenuItem) {
+        if let name = sender.representedObject as? String {
+            store.branchFilter = name
+        }
+    }
+}
+
 /// The compare bar: shown while two different commits are selected. Reads both selections itself so that moving a
 /// single selection does not re-evaluate the history header.
 private struct SelectedPairHost<Content: View>: View {
@@ -1046,6 +1081,8 @@ private struct CommitGraphListHost: View {
     var body: some View {
         CommitGraphTableView(
             snapshot: CommitGraphTableSnapshot(
+                repoID: store.id,
+                scrollOffset: store.sessionState.history.scroll,
                 commits: projection.commits,
                 commitsVersion: projection.commitsVersion,
                 indexByID: projection.indexByID,

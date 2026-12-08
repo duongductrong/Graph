@@ -38,12 +38,15 @@ struct BinaryPreviewView: View {
                     headerSummary
 
                     if payload.a.isTooLargeForPreview || payload.b.isTooLargeForPreview {
-                        Label("Exceeds 25 MB inline preview limit — showing metadata only.", systemImage: "exclamationmark.circle")
-                            .appFont(.control)
-                            .foregroundStyle(Palette.warning)
-                            .padding(.horizontal, Spacing.l)
-                            .padding(.vertical, Spacing.m)
-                            .glassCard(cornerRadius: Radius.card, tint: Palette.warning)
+                        HStack(spacing: Spacing.m) {
+                            Image(systemName: "exclamationmark.circle")
+                                .foregroundStyle(Palette.warning)
+                            Text("Exceeds 25 MB inline preview limit — showing metadata only.")
+                                .appFont(.control)
+                        }
+                        .padding(.horizontal, Spacing.l)
+                        .padding(.vertical, Spacing.m)
+                        .glassCard(cornerRadius: Radius.card)
                     }
 
                     HStack(alignment: .top, spacing: Spacing.xl) {

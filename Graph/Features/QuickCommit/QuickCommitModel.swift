@@ -42,6 +42,7 @@ final class QuickCommitModel {
     /// AI-suggested atomic commit groups when multiple logical tasks are detected.
     private(set) var splitGroups: [AICommitGroup] = []
     private(set) var activeSplitGroupID: String?
+    private(set) var isGenerating = false
     private(set) var isSplitting = false
     var errorMessage: String?
     var statusBanner: String?
@@ -51,6 +52,7 @@ final class QuickCommitModel {
 
     @ObservationIgnored private var loadTask: Task<Void, Never>?
     @ObservationIgnored private var generationTask: Task<Void, Never>?
+    @ObservationIgnored private var generationToken = 0
     @ObservationIgnored private var lastCandidateURLs: [URL] = []
 
     // Test / integration seams
@@ -65,8 +67,6 @@ final class QuickCommitModel {
         WorkspaceStore.shared.repoDidMutateExternally(url: url)
     }
     @ObservationIgnored var onRequestClose: (() -> Void)?
-
-    var isGenerating: Bool { generationTask != nil }
 
     /// Ordered file list displayed in the left column and traversed by ↑/↓.
     var displayFiles: [FileChange] {
@@ -220,8 +220,7 @@ final class QuickCommitModel {
     func cancelPendingWork() {
         loadTask?.cancel()
         loadTask = nil
-        generationTask?.cancel()
-        generationTask = nil
+        cancelGeneration()
     }
 
     private func performLoad(explicitRepoURL: URL?, candidateURLs: [URL]) async {
@@ -518,13 +517,19 @@ final class QuickCommitModel {
     // MARK: - AI Commit Message & Review
 
     func toggleGeneration() {
-        if let task = generationTask {
-            task.cancel()
-            generationTask = nil
-            isSplitting = false
+        if generationTask != nil {
+            cancelGeneration()
             return
         }
         startGeneration(forceSplit: false)
+    }
+
+    private func cancelGeneration() {
+        generationToken &+= 1
+        generationTask?.cancel()
+        generationTask = nil
+        isGenerating = false
+        isSplitting = false
     }
 
     func requestSplitWithAI() {
@@ -536,9 +541,11 @@ final class QuickCommitModel {
         guard let repo = activeRepo else { return }
         guard forceSplit ? canSplitWithAI : canGenerateMessage else { return }
 
-        generationTask?.cancel()
+        cancelGeneration()
+        let token = generationToken
         errorMessage = nil
         isMessageStale = false
+        isGenerating = true
         isSplitting = forceSplit
 
         let before = (summary: summary, details: details)
@@ -561,8 +568,11 @@ final class QuickCommitModel {
         generationTask = Task { [weak self] in
             guard let self else { return }
             defer {
-                self.generationTask = nil
-                self.isSplitting = false
+                if self.generationToken == token {
+                    self.generationTask = nil
+                    self.isGenerating = false
+                    self.isSplitting = false
+                }
             }
             do {
                 if useUnifiedReview {
@@ -706,8 +716,7 @@ final class QuickCommitModel {
     @discardableResult
     func undoLastCommit() async -> Bool {
         guard let repo = activeRepo, canUndoLastCommit else { return false }
-        generationTask?.cancel()
-        generationTask = nil
+        cancelGeneration()
         errorMessage = nil
         statusBanner = nil
         lastActionWasCommit = false
@@ -818,8 +827,7 @@ final class QuickCommitModel {
     func commit(push: Bool = false) async -> Bool {
         guard let repo = activeRepo, canCommit else { return false }
 
-        generationTask?.cancel()
-        generationTask = nil
+        cancelGeneration()
         errorMessage = nil
         statusBanner = nil
         lastActionWasCommit = false

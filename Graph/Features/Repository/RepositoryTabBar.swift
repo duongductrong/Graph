@@ -61,7 +61,7 @@ struct RepositoryTabBar: View {
     @State private var drag: TabDrag?
     /// Falls back to false even when the gesture is cancelled, which skips `onEnded`.
     @GestureState private var isReordering = false
-    @State private var pillWidth: CGFloat = 0
+    @State private var stripWidth: CGFloat = 0
     @State private var hoveredTabID: UUID?
     @State private var isNewTabHovered = false
 
@@ -76,7 +76,7 @@ struct RepositoryTabBar: View {
                 ScrollViewReader { proxy in
                     ScrollView(.horizontal) {
                         GlassGroup(spacing: Spacing.s) {
-                            HStack(spacing: Self.tabSpacing) {
+                            LazyHStack(spacing: Self.tabSpacing) {
                                 ForEach(workspace.tabs) { tab in
                                     draggableTabPill(tab)
                                         .id(tab.id)
@@ -90,6 +90,7 @@ struct RepositoryTabBar: View {
                     }
                     .scrollIndicators(.never)
                     .scrollClipDisabled()
+                    .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { stripWidth = $0 }
                     // A tab opened or closed mid-drag (⌘T, ⌘W) invalidates the captured indices.
                     .onChange(of: workspace.tabs.map(\.id)) { drag = nil }
                     // A cancelled drag puts the tab back. A turn later, so a normal release has run `onEnded` first.
@@ -103,6 +104,12 @@ struct RepositoryTabBar: View {
                         withAnimation(Self.stripAnimation) {
                             proxy.scrollTo(newID)
                         }
+                    }
+                    .task(id: hoveredTabID) {
+                        guard let id = hoveredTabID, id != workspace.activeTab?.id, drag == nil else { return }
+                        try? await Task.sleep(for: .milliseconds(150))
+                        guard !Task.isCancelled, hoveredTabID == id, drag == nil else { return }
+                        workspace.prefetchTab(id)
                     }
                 }
 
@@ -147,7 +154,6 @@ struct RepositoryTabBar: View {
         let index = workspace.tabs.firstIndex { $0.id == tab.id } ?? 0
 
         return tabPill(tab)
-            .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { pillWidth = $0 }
             .scaleEffect(isDragged && !reduceMotion ? Self.liftScale : 1)
             .animation(reduceMotion ? nil : Self.stripAnimation, value: isDragged)
             .offset(x: drag?.offset(at: index) ?? 0)
@@ -177,6 +183,7 @@ struct RepositoryTabBar: View {
         guard let source = tabs.firstIndex(where: { $0.id == tab.id }),
               let first = tabs.firstIndex(where: { $0.isPinned == tab.isPinned }),
               let last = tabs.lastIndex(where: { $0.isPinned == tab.isPinned }) else { return nil }
+        let pillWidth = tabWidth(in: stripWidth)
         return TabDrag(id: tab.id, source: source, range: first...last, slot: pillWidth + Self.tabSpacing)
     }
 

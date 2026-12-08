@@ -480,6 +480,50 @@ final class QuickCommitModelTests: XCTestCase {
         XCTAssertTrue(model.status.isClean)
     }
 
+    func testToggleGenerationUpdatesObservableIsGeneratingAndSupportsRestart() async throws {
+        let temp = try await TempRepo(initialFiles: ["a.txt": "one\n"])
+        try temp.write("a.txt", "two\n")
+
+        let model = QuickCommitModel()
+        model.autoGenerateEnabled = { false }
+        var callCount = 0
+        model.generateMessageHandler = { _, _ in
+            callCount += 1
+            let current = callCount
+            try await Task.sleep(for: .milliseconds(current == 1 ? 500 : 30))
+            return GeneratedCommitMessage(
+                text: "feat: commit \(current)",
+                source: .unstaged,
+                truncated: false,
+                note: "Generated \(current)"
+            )
+        }
+
+        model.load(explicitRepoURL: temp.dir, candidateURLs: [temp.dir])
+        try await waitUntil { model.activeRepo != nil && model.canGenerateMessage }
+
+        var observedStart = false
+        withObservationTracking {
+            _ = model.isGenerating
+        } onChange: {
+            observedStart = true
+        }
+
+        model.toggleGeneration()
+        XCTAssertTrue(model.isGenerating)
+        XCTAssertTrue(observedStart, "isGenerating must be observable so SwiftUI updates the button")
+
+        // Second click cancels the in-flight generation.
+        model.toggleGeneration()
+        XCTAssertFalse(model.isGenerating)
+
+        // Starting a new generation immediately must not be cleared by the cancelled task's defer.
+        model.toggleGeneration()
+        XCTAssertTrue(model.isGenerating)
+        try await waitUntil { !model.isGenerating && model.summary == "feat: commit 2" }
+        XCTAssertEqual(model.generationNote, "Generated 2")
+    }
+
     private func waitUntil(timeout: TimeInterval = 3.0, condition: @escaping @MainActor () -> Bool) async throws {
         let deadline = Date().addingTimeInterval(timeout)
         while Date() < deadline {

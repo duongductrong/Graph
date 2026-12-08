@@ -6,22 +6,10 @@ import SwiftUI
 struct ReflogView: View {
     @Bindable var store: RepositoryStore
 
-    @State private var selectedRef = "HEAD"
-    @State private var entries: [ReflogEntry] = []
-    @State private var unreachable: Set<String> = []
-    /// What `unreachable` was computed from; `nil` forces the next load to ask git again.
-    @State private var reachabilityInputs: ReachabilityInputs?
-    @State private var selectedEntryID: String?
-    @State private var kindFilter: ReflogActionKind? = nil
-    @State private var searchText = ""
-    /// Entries asked for, and the number the shown `entries` were asked with.
-    @State private var limit = Self.pageSize
-    @State private var loadedLimit = 0
     @State private var loadGeneration = 0
     /// Only for loads someone is waiting on: background refreshes stay quiet.
-    @State private var showsProgress = true
+    @State private var showsProgress = false
     @State private var loadError: String?
-    @State private var listCache = ReflogListCache()
 
     @State private var branchPromptTarget: ReflogEntry?
     @State private var newBranchName = ""
@@ -29,6 +17,8 @@ struct ReflogView: View {
 
     static let pageSize = 500
     private static let quickFilterKinds: [ReflogActionKind] = [.reset, .rebase, .checkout, .commit, .merge]
+
+    private var session: ReflogSessionState { store.sessionState.reflog }
 
     private var availableRefs: [String] {
         var list = ["HEAD"]
@@ -38,13 +28,13 @@ struct ReflogView: View {
         return list
     }
 
-    private var hasLoaded: Bool { loadedLimit > 0 }
+    private var hasLoaded: Bool { session.loadedLimit > 0 }
     /// git returned as many as were asked for, and no bigger request is pending.
-    private var hasOlderEntries: Bool { hasLoaded && limit == loadedLimit && entries.count >= loadedLimit }
+    private var hasOlderEntries: Bool { hasLoaded && session.limit == session.loadedLimit && session.entries.count >= session.loadedLimit }
 
     private var selectedEntry: ReflogEntry? {
-        guard let selectedEntryID else { return nil }
-        return entries.first { $0.id == selectedEntryID }
+        guard let selectedEntryID = session.selectedEntryID else { return nil }
+        return session.entries.first { $0.id == selectedEntryID }
     }
 
     var body: some View {
@@ -57,7 +47,7 @@ struct ReflogView: View {
             }
             contentArea
                 .frame(minWidth: 0, maxWidth: .infinity, maxHeight: .infinity)
-            if loadError == nil, hasLoaded, entries.count >= loadedLimit {
+            if loadError == nil, hasLoaded, session.entries.count >= session.loadedLimit {
                 Divider()
                 olderEntriesBar
             }
@@ -65,11 +55,18 @@ struct ReflogView: View {
         .frame(minWidth: 0, maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         .clipped()
         .background(Palette.surface)
-        .task(id: "\(selectedRef)|\(limit)|\(store.reflogRefreshToken)") {
+        .task(id: "\(store.id)|\(session.selectedRef)|\(session.limit)|\(store.reflogRefreshToken)") {
+            // If cached entries already cover this ref, limit and refresh token, render immediately without calling git.
+            if session.loadedLimit >= session.limit && session.cachedRefreshToken == store.reflogRefreshToken {
+                showsProgress = false
+                loadError = nil
+                return
+            }
+            showsProgress = session.loadedLimit == 0
             await loadReflog()
         }
         .onChange(of: store.localBranches) { _, branches in
-            if selectedRef != "HEAD", !branches.contains(where: { $0.name == selectedRef }) {
+            if session.selectedRef != "HEAD", !branches.contains(where: { $0.name == session.selectedRef }) {
                 select(ref: "HEAD")
             }
         }
@@ -123,7 +120,7 @@ struct ReflogView: View {
                     } label: {
                         HStack {
                             Text(ref)
-                            if ref == selectedRef { Image(systemName: "checkmark") }
+                            if ref == session.selectedRef { Image(systemName: "checkmark") }
                         }
                     }
                 }
@@ -133,7 +130,7 @@ struct ReflogView: View {
                         Image(systemName: "clock.arrow.2.circlepath")
                             .appFont(.caption)
                             .foregroundStyle(.secondary)
-                        Text(selectedRef)
+                        Text(session.selectedRef)
                             .appFont(.control, .medium, design: .monospaced)
                     }
                 }
@@ -153,7 +150,7 @@ struct ReflogView: View {
 
             Button {
                 showsProgress = true
-                reachabilityInputs = nil
+                session.reachabilityInputs = nil
                 Task { await loadReflog() }
             } label: {
                 if showsProgress {
@@ -178,10 +175,10 @@ struct ReflogView: View {
 
     private var filterChips: some View {
         HStack(spacing: Spacing.xs) {
-            filterChip(title: "All", isActive: kindFilter == nil) { kindFilter = nil }
+            filterChip(title: "All", isActive: session.kindFilter == nil) { session.kindFilter = nil }
             ForEach(Self.quickFilterKinds) { kind in
-                filterChip(title: kind.label, isActive: kindFilter == kind) {
-                    kindFilter = (kindFilter == kind) ? nil : kind
+                filterChip(title: kind.label, isActive: session.kindFilter == kind) {
+                    session.kindFilter = (session.kindFilter == kind) ? nil : kind
                 }
             }
         }
@@ -204,16 +201,17 @@ struct ReflogView: View {
     }
 
     private var searchField: some View {
-        HStack(spacing: Spacing.s) {
+        @Bindable var reflogSession = session
+        return HStack(spacing: Spacing.s) {
             Image(systemName: "magnifyingglass")
                 .appFont(.caption)
                 .foregroundStyle(.secondary)
-            TextField("Filter reflog", text: $searchText)
+            TextField("Filter reflog", text: $reflogSession.searchText)
                 .textFieldStyle(.plain)
                 .appFont(.control)
                 .frame(width: 170)
-            if !searchText.isEmpty {
-                Button { searchText = "" } label: {
+            if !reflogSession.searchText.isEmpty {
+                Button { reflogSession.searchText = "" } label: {
                     Image(systemName: "xmark.circle.fill").foregroundStyle(.secondary)
                 }
                 .buttonStyle(.plain)
@@ -261,15 +259,15 @@ struct ReflogView: View {
 
     @ViewBuilder
     private var contentArea: some View {
-        let rows = listCache.rows(of: entries, kind: kindFilter, query: searchText)
+        let rows = session.listCache.rows(of: session.entries, kind: session.kindFilter, query: session.searchText)
         if let loadError {
             ContentUnavailableView("Couldn't Load Reflog", systemImage: "exclamationmark.triangle",
                                    description: Text(loadError))
         } else if hasLoaded && rows.isEmpty {
             ContentUnavailableView(
-                entries.isEmpty ? "No Reflog Entries" : "No Matching Entries",
+                session.entries.isEmpty ? "No Reflog Entries" : "No Matching Entries",
                 systemImage: "clock.arrow.2.circlepath",
-                description: Text(entries.isEmpty
+                description: Text(session.entries.isEmpty
                                   ? "Git records HEAD and branch movements here as you work."
                                   : "Try clearing the search query or action filter.")
             )
@@ -294,12 +292,15 @@ struct ReflogView: View {
     }
 
     private func entryList(_ rows: [ReflogEntry]) -> some View {
-        ReflogEntryList(
-            ref: selectedRef,
+        @Bindable var reflogSession = session
+        return ReflogEntryList(
+            repoID: store.id,
+            scrollOffset: reflogSession.scroll,
+            ref: reflogSession.selectedRef,
             entries: rows,
-            version: listCache.version,
-            unreachable: unreachable,
-            selection: $selectedEntryID,
+            version: reflogSession.listCache.version,
+            unreachable: reflogSession.unreachable,
+            selection: $reflogSession.selectedEntryID,
             canReset: store.status.branch != nil,
             actions: listActions,
             onNearEnd: loadOlder
@@ -310,7 +311,7 @@ struct ReflogView: View {
 
     private var olderEntriesBar: some View {
         HStack(spacing: Spacing.m) {
-            Text("Showing the newest \(entries.count) entries")
+            Text("Showing the newest \(session.entries.count) entries")
                 .appFont(.caption)
                 .foregroundStyle(.secondary)
             Spacer(minLength: Spacing.s)
@@ -351,7 +352,7 @@ struct ReflogView: View {
     // MARK: - Helpers
 
     private func isOrphaned(_ entry: ReflogEntry) -> Bool {
-        unreachable.contains(entry.sha)
+        session.unreachable.contains(entry.sha)
     }
 
     private func beginCreateBranch(from entry: ReflogEntry) {
@@ -360,68 +361,66 @@ struct ReflogView: View {
     }
 
     private func select(ref: String) {
-        guard ref != selectedRef else { return }
-        selectedRef = ref
-        limit = Self.pageSize
-        loadedLimit = 0
-        entries = []
-        unreachable = []
-        reachabilityInputs = nil
-        selectedEntryID = nil
+        guard ref != session.selectedRef else { return }
+        session.selectedRef = ref
+        session.limit = Self.pageSize
+        session.loadedLimit = 0
+        session.cachedRefreshToken = -1
+        session.entries = []
+        session.unreachable = []
+        session.reachabilityInputs = nil
+        session.selectedEntryID = nil
+        session.scroll.y = 0
         showsProgress = true
     }
 
     private func loadOlder() {
         guard hasOlderEntries else { return }
         showsProgress = true
-        limit += Self.pageSize
+        session.limit += Self.pageSize
     }
 
     private func loadReflog() async {
         loadGeneration += 1
         let generation = loadGeneration
-        let ref = selectedRef, requested = limit
+        let targetSession = session
+        let ref = targetSession.selectedRef, requested = targetSession.limit
+        let token = store.reflogRefreshToken
         do {
             let loaded = try await store.repo.reflog(ref: ref, limit: requested)
-            guard !Task.isCancelled, generation == loadGeneration, ref == selectedRef else { return }
+            guard !Task.isCancelled, generation == loadGeneration, ref == targetSession.selectedRef else { return }
             loadError = nil
-            if entries != loaded { entries = loaded }
-            loadedLimit = requested
-            if selectedEntryID == nil || !loaded.contains(where: { $0.id == selectedEntryID }) {
-                selectedEntryID = loaded.first?.id
+            if targetSession.entries != loaded { targetSession.entries = loaded }
+            targetSession.loadedLimit = requested
+            targetSession.cachedRefreshToken = token
+            if targetSession.selectedEntryID == nil || !loaded.contains(where: { $0.id == targetSession.selectedEntryID }) {
+                targetSession.selectedEntryID = loaded.first?.id
             }
             showsProgress = false
-            await refreshUnreachable(of: loaded, generation: generation)
+            await refreshUnreachable(of: loaded, generation: generation, targetSession: targetSession)
         } catch {
             guard !Task.isCancelled, generation == loadGeneration else { return }
             loadError = error.localizedDescription
-            entries = []
-            loadedLimit = 0
-            reachabilityInputs = nil
+            targetSession.entries = []
+            targetSession.loadedLimit = 0
+            targetSession.cachedRefreshToken = -1
+            targetSession.reachabilityInputs = nil
             showsProgress = false
         }
     }
 
     /// Runs after the list is on screen: on a big repository without a commit-graph this walk takes far longer
     /// than reading the reflog, so it is also skipped while nothing that decides reachability has moved.
-    private func refreshUnreachable(of loaded: [ReflogEntry], generation: Int) async {
-        let inputs = ReachabilityInputs(shas: Set(loaded.map(\.sha)), refs: store.refs, head: store.headSHA,
-                                        stashes: store.stashes, worktrees: store.worktrees)
-        guard inputs != reachabilityInputs else { return }
+    private func refreshUnreachable(of loaded: [ReflogEntry], generation: Int, targetSession: ReflogSessionState) async {
+        let inputs = ReflogReachabilityInputs(shas: Set(loaded.map(\.sha)), refs: store.refs, head: store.headSHA,
+                                              stashes: store.stashes, worktrees: store.worktrees)
+        guard inputs != targetSession.reachabilityInputs else { return }
         // On failure the list is still right; only the "Dangling" tags are missing or old.
         guard let dangling = try? await store.repo.unreachableCommits(among: Array(inputs.shas)),
               !Task.isCancelled, generation == loadGeneration else { return }
-        reachabilityInputs = inputs
-        if unreachable != dangling { unreachable = dangling }
+        targetSession.reachabilityInputs = inputs
+        if targetSession.unreachable != dangling { targetSession.unreachable = dangling }
     }
-}
-
-private struct ReachabilityInputs: Equatable {
-    let shas: Set<String>
-    let refs: [GitRef]
-    let head: String?
-    let stashes: [Stash]
-    let worktrees: [GitWorktree]
 }
 
 // MARK: - Detail pane
@@ -520,7 +519,7 @@ private struct ReflogDetailPane: View {
                         .foregroundStyle(.secondary)
                 }
                 .padding(Spacing.m)
-                .glassCard(cornerRadius: Radius.control, tint: Palette.warning)
+                .glassCard(cornerRadius: Radius.control)
             }
         }
         .padding(Spacing.xl)

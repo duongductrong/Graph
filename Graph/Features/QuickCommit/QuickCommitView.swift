@@ -395,9 +395,11 @@ struct QuickCommitView: View {
                 .pointingHandCursor()
             }
         }
-        .padding(.horizontal, Spacing.xl)
+        .padding(.horizontal, Spacing.l)
         .padding(.vertical, Spacing.m)
-        .background(Palette.conflictBG)
+        .glassCard(cornerRadius: Radius.card)
+        .padding(.horizontal, Spacing.m)
+        .padding(.top, Spacing.s)
     }
 
     private var conflictBanner: some View {
@@ -416,9 +418,11 @@ struct QuickCommitView: View {
                 .pointingHandCursor()
             }
         }
-        .padding(.horizontal, Spacing.xl)
+        .padding(.horizontal, Spacing.l)
         .padding(.vertical, Spacing.m)
-        .background(Palette.conflictBG)
+        .glassCard(cornerRadius: Radius.card)
+        .padding(.horizontal, Spacing.m)
+        .padding(.top, Spacing.s)
     }
 
     private enum FeedbackKind { case error, success }
@@ -450,9 +454,11 @@ struct QuickCommitView: View {
             }
             .buttonStyle(.borderless)
         }
-        .padding(.horizontal, Spacing.xl)
+        .padding(.horizontal, Spacing.l)
         .padding(.vertical, Spacing.s)
-        .background(color.opacity(0.12))
+        .glassCard(cornerRadius: Radius.card)
+        .padding(.horizontal, Spacing.m)
+        .padding(.top, Spacing.s)
     }
 
     // MARK: - Body
@@ -1001,6 +1007,7 @@ struct QuickCommitView: View {
                 }
             }
             .frame(width: 20, height: 20)
+            .contentShape(Rectangle())
         }
         .buttonStyle(.borderless)
         .keyboardShortcut("g", modifiers: [.command, .shift])

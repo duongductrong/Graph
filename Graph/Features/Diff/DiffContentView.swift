@@ -9,6 +9,10 @@ struct DiffContentView: View {
     let source: DiffSource
     let refreshToken: String
     var findTriggerToken: Int = 0
+    var fileID: String? = nil
+    var changesSession: ChangesSessionState? = nil
+    let hunkActions: ((HunkAction, HunkEntry, String) -> Void)?
+    let lineActions: ((HunkAction, RawHunk, IndexSet, String) -> Void)?
     @State private var model: DiffViewModel
 
     /// - Parameters:
@@ -17,24 +21,60 @@ struct DiffContentView: View {
     ///   - refreshToken: changing it reloads the diff in place (scroll position is kept).
     init(repo: GitRepository, source: DiffSource, refreshToken: String = "",
          findTriggerToken: Int = 0,
+         fileID: String? = nil,
+         changesSession: ChangesSessionState? = nil,
          hunkActions: ((HunkAction, HunkEntry, String) -> Void)? = nil,
          lineActions: ((HunkAction, RawHunk, IndexSet, String) -> Void)? = nil) {
         self.repo = repo
         self.source = source
         self.refreshToken = refreshToken
         self.findTriggerToken = findTriggerToken
+        self.fileID = fileID
+        self.changesSession = changesSession
+        self.hunkActions = hunkActions
+        self.lineActions = lineActions
         let m = DiffViewModel(repo: repo, source: source, hunkEditing: hunkActions != nil)
         m.hunkHandler = hunkActions
         m.lineHandler = lineActions
+        if let changesSession {
+            m.bindSession(repo: repo, source: source, fileID: fileID, refreshToken: refreshToken, changesSession: changesSession)
+        }
         _model = State(initialValue: m)
+    }
+
+    private struct SessionBindKey: Equatable {
+        let repoURL: URL
+        let source: DiffSource
+        let fileID: String?
+        let refreshToken: String
+        let sessionID: ObjectIdentifier?
+    }
+
+    private var sessionBindKey: SessionBindKey {
+        SessionBindKey(
+            repoURL: repo.url,
+            source: source,
+            fileID: fileID,
+            refreshToken: refreshToken,
+            sessionID: changesSession.map(ObjectIdentifier.init)
+        )
     }
 
     var body: some View {
         DiffBody(model: model, embedded: true)
-            .onChange(of: source) { _, s in model.setSource(s, repo: repo) }
-            .onChange(of: repo.url) { _, _ in model.setSource(source, repo: repo) }
-            .onChange(of: refreshToken) { _, _ in model.reloadSoon() }
+            .onChange(of: sessionBindKey) { _, _ in
+                model.hunkHandler = hunkActions
+                model.lineHandler = lineActions
+                if let changesSession {
+                    model.bindSession(repo: repo, source: source, fileID: fileID, refreshToken: refreshToken, changesSession: changesSession)
+                } else if model.source != source || model.repo.url != repo.url {
+                    model.setSource(source, repo: repo)
+                } else {
+                    model.reloadSoon()
+                }
+            }
             .onChange(of: findTriggerToken) { _, _ in model.openFind() }
+            .onDisappear { model.saveCurrentSessionState() }
     }
 }
 
@@ -215,7 +255,10 @@ struct DiffRowsView: View {
         let snapshot = DiffTableSnapshot(document: document, version: model.resultVersion, mode: mode,
                                          expanded: model.expanded, wrap: model.wrapLines,
                                          horizontalOffset: model.horizontalOffset, currentChange: model.currentChange,
-                                         scrollRequest: model.scrollRequest, hunkEntries: model.hunkEntries,
+                                         scrollRequest: model.scrollRequest,
+                                         scrollRestoreToken: model.scrollRestoreToken,
+                                         restoredScrollY: model.restoredScrollY,
+                                         hunkEntries: model.hunkEntries,
                                          findResult: model.findResult, activeMatch: model.activeFindMatch,
                                          rowScrollTarget: model.rowScrollTarget,
                                          selectedLines: model.selectedLines,

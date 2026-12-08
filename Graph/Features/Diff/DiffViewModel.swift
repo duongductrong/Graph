@@ -68,7 +68,7 @@ final class DiffViewModel {
     var svgDisplayMode: SVGDisplayMode = .visual
     var ignoreWhitespace = DiffPreferences.defaultIgnoreWhitespace {
         didSet {
-            if oldValue != ignoreWhitespace {
+            if oldValue != ignoreWhitespace, !isRestoringSessionState {
                 reload()
                 if showBlame { loadBlame(force: true) }
             }
@@ -77,7 +77,7 @@ final class DiffViewModel {
     var wrapLines = DiffPreferences.defaultWrapLines
     var showBlame = false {
         didSet {
-            if oldValue != showBlame {
+            if oldValue != showBlame, !isRestoringSessionState {
                 if showBlame { loadBlame() }
                 else { cancelBlame() }
             }
@@ -96,6 +96,17 @@ final class DiffViewModel {
     var expandedSideBySide: Set<Int> = []
     var expandedUnified: Set<Int> = []
     var horizontalOffset: CGFloat = 0
+    /// Non-observable live vertical scroll offset written by `DiffTableView` during 120Hz scrolling.
+    @ObservationIgnored var verticalScrollOffset: CGFloat = 0
+    /// Target vertical offset to restore when returning to a previously viewed file/tab.
+    @ObservationIgnored var restoredScrollY: CGFloat?
+    /// Bumped when `restoredScrollY` should be applied by `DiffTableView`.
+    private(set) var scrollRestoreToken = 0
+    /// Optional Changes pane session state & LRU cache (nil for standalone Diff/Compare windows).
+    @ObservationIgnored var changesSession: ChangesSessionState?
+    @ObservationIgnored var sessionFileID: String?
+    @ObservationIgnored private var activeRefreshToken = ""
+    @ObservationIgnored private var isRestoringSessionState = false
 
     // MARK: Find in diff
     var isFindPresented = false
@@ -230,9 +241,174 @@ final class DiffViewModel {
 
     // MARK: Loading
 
-    /// Starts (or restarts) loading. Call from `.task`.
+    /// Starts (or restarts) loading. Call from `.task` / `.onAppear`.
     func start() {
-        if result == nil && loadTask == nil { reload() }
+        if result == nil && loadTask == nil {
+            if tryRestoreFromSessionCache() {
+                return
+            }
+            reload(keepPosition: restoredScrollY != nil)
+        }
+    }
+
+    func snapshotSessionState() -> DiffViewSessionState {
+        DiffViewSessionState(
+            mode: mode,
+            wrapLines: wrapLines,
+            ignoreWhitespace: ignoreWhitespace,
+            showBlame: showBlame,
+            svgDisplayMode: svgDisplayMode,
+            expandedSideBySide: expandedSideBySide,
+            expandedUnified: expandedUnified,
+            horizontalOffset: horizontalOffset,
+            verticalScrollY: verticalScrollOffset,
+            currentChange: currentChange,
+            isFindPresented: isFindPresented,
+            findQuery: findQuery,
+            findCaseSensitive: findCaseSensitive,
+            findWholeWord: findWholeWord
+        )
+    }
+
+    func saveCurrentSessionState() {
+        guard let changesSession, let sessionFileID else { return }
+        changesSession.saveDiffState(snapshotSessionState(), for: sessionFileID)
+    }
+
+    /// Switches the diff viewer to a file (possibly in a different repository), persisting the outgoing
+    /// file's scroll/view state and restoring the incoming file's state + cached `DiffLoadResult` at 0ms when fresh.
+    func bindSession(
+        repo: GitRepository,
+        source: DiffSource,
+        fileID: String?,
+        refreshToken: String,
+        changesSession: ChangesSessionState?
+    ) {
+        let sameSession = (self.changesSession === changesSession)
+            && (self.sessionFileID == fileID)
+            && (self.repo.url == repo.url)
+            && (self.source == source)
+
+        if sameSession {
+            if activeRefreshToken != refreshToken {
+                activeRefreshToken = refreshToken
+                reloadSoon(keepPosition: true)
+            }
+            return
+        }
+
+        // Persist outgoing file's interactive state before switching.
+        saveCurrentSessionState()
+
+        self.changesSession = changesSession
+        self.sessionFileID = fileID
+        self.repo = repo
+        self.source = source
+        self.activeRefreshToken = refreshToken
+        self.sidesResolved = false
+
+        cancelBlame()
+        loadTask?.cancel()
+        loadTask = nil
+        reloadDebounce?.cancel()
+        reloadDebounce = nil
+
+        let saved = fileID.flatMap { changesSession?.diffState(for: $0) }
+        applySessionState(saved)
+
+        if tryRestoreFromSessionCache() {
+            if showBlame { loadBlame(force: false) }
+            return
+        }
+
+        reload(keepPosition: saved != nil)
+    }
+
+    private func applySessionState(_ saved: DiffViewSessionState?) {
+        isRestoringSessionState = true
+        defer { isRestoringSessionState = false }
+        if let saved {
+            mode = saved.mode
+            wrapLines = saved.wrapLines
+            ignoreWhitespace = saved.ignoreWhitespace && !hunkEditing
+            showBlame = saved.showBlame
+            svgDisplayMode = saved.svgDisplayMode
+            expandedSideBySide = saved.expandedSideBySide
+            expandedUnified = saved.expandedUnified
+            horizontalOffset = saved.horizontalOffset
+            verticalScrollOffset = saved.verticalScrollY
+            restoredScrollY = saved.verticalScrollY
+            currentChange = saved.currentChange
+            isFindPresented = saved.isFindPresented
+            findQuery = saved.findQuery
+            findCaseSensitive = saved.findCaseSensitive
+            findWholeWord = saved.findWholeWord
+            selectedLines = []
+            lastSelectedLine = nil
+        } else {
+            let prefs = DiffPreferences.load()
+            mode = prefs.mode
+            wrapLines = prefs.wrapLines
+            ignoreWhitespace = prefs.ignoreWhitespace && !hunkEditing
+            showBlame = false
+            svgDisplayMode = .visual
+            restoredScrollY = nil
+            verticalScrollOffset = 0
+            isFindPresented = false
+            findQuery = ""
+            findCaseSensitive = false
+            findWholeWord = false
+            resetViewState()
+        }
+    }
+
+    private func cacheKey(token: String, ignoreWhitespace: Bool, highlight: Bool) -> String? {
+        guard !token.isEmpty else { return nil }
+        return "\(token)|ws=\(ignoreWhitespace ? 1 : 0)|syn=\(highlight ? 1 : 0)|tab=\(AppearanceSettings.tabWidth())"
+    }
+
+    @discardableResult
+    private func tryRestoreFromSessionCache() -> Bool {
+        guard let changesSession,
+              let key = cacheKey(token: activeRefreshToken, ignoreWhitespace: ignoreWhitespace, highlight: SyntaxSettings.isEnabled),
+              let cached = changesSession.diffCache.payload(forKey: key) else {
+            return false
+        }
+        generation += 1
+        sideA = cached.sideA
+        sideB = cached.sideB
+        sidesResolved = true
+        isLoading = false
+        publish(cached.result, entries: cached.hunkEntries, keepPosition: true, firstPublish: false)
+        if restoredScrollY != nil {
+            scrollRestoreToken &+= 1
+        }
+        return true
+    }
+
+    /// Prefetches a working-copy diff into `changesSession.diffCache` off the critical interaction path.
+    static func prefetch(
+        repo: GitRepository,
+        source: DiffSource,
+        refreshToken: String,
+        hunkEditing: Bool,
+        changesSession: ChangesSessionState
+    ) async {
+        let highlight = SyntaxSettings.isEnabled
+        let key = "\(refreshToken)|ws=0|syn=\(highlight ? 1 : 0)|tab=\(AppearanceSettings.tabWidth())"
+        if changesSession.diffCache.payload(forKey: key) != nil { return }
+        let (a, b) = await DiffLoader.sides(for: source, repo: repo)
+        guard !Task.isCancelled else { return }
+        let result = await DiffLoader.load(repo: repo, a: a, b: b, ignoreWhitespace: false, highlight: highlight)
+        guard !Task.isCancelled else { return }
+        let entries = await Self.hunkEntries(for: result, source: source, repo: repo, editing: hunkEditing, ignoreWhitespace: false)
+        guard !Task.isCancelled else { return }
+        switch result {
+        case .document, .binary, .svg, .submodule:
+            changesSession.diffCache.store(CachedDiffPayload(key: key, sideA: a, sideB: b, result: result, hunkEntries: entries))
+        case .notFound, .failed:
+            break
+        }
     }
 
     func setSource(_ source: DiffSource, repo: GitRepository? = nil) {
@@ -395,6 +571,18 @@ final class DiffViewModel {
             }
             guard gen == generation, !Task.isCancelled else { return }
             publish(r, entries: entries, keepPosition: keepPosition, firstPublish: !published)
+            if let changesSession = self.changesSession,
+               let key = self.cacheKey(token: self.activeRefreshToken, ignoreWhitespace: ws, highlight: highlight) {
+                switch r {
+                case .document, .binary, .svg, .submodule:
+                    changesSession.diffCache.store(CachedDiffPayload(key: key, sideA: a, sideB: b, result: r, hunkEntries: entries))
+                case .notFound, .failed:
+                    break
+                }
+            }
+            if keepPosition, self.restoredScrollY != nil {
+                self.scrollRestoreToken &+= 1
+            }
             isLoading = false
             loadTask = nil
             if showBlame {

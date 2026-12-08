@@ -91,6 +91,8 @@ struct CommitGraphProjection: Sendable {
 
 /// Immutable snapshot handed to the virtualized AppKit table view on each update.
 struct CommitGraphTableSnapshot {
+    let repoID: ObjectIdentifier?
+    let scrollOffset: ScrollOffsetBox?
     let commits: [CommitRowModel]
     let commitsVersion: Int
     let indexByID: [String: Int]
@@ -105,6 +107,8 @@ struct CommitGraphTableSnapshot {
     let focusListToken: Int
 
     init(
+        repoID: ObjectIdentifier? = nil,
+        scrollOffset: ScrollOffsetBox? = nil,
         commits: [CommitRowModel],
         commitsVersion: Int,
         indexByID: [String: Int],
@@ -118,6 +122,8 @@ struct CommitGraphTableSnapshot {
         scrollRequest: ScrollRequest?,
         focusListToken: Int
     ) {
+        self.repoID = repoID
+        self.scrollOffset = scrollOffset
         self.commits = commits
         self.commitsVersion = commitsVersion
         self.indexByID = indexByID
@@ -335,11 +341,13 @@ struct CommitGraphTableView: NSViewRepresentable {
         }
 
         scrollView.documentView = tableView
-        coordinator.syncInlineFilesLoading()
+        coordinator.syncInlineFilesLoading(refreshCell: false)
         tableView.reloadData()
 
         if let req = snapshot.scrollRequest {
             coordinator.handleScrollRequest(req)
+        } else {
+            coordinator.restoreSavedScrollOffset()
         }
         return scrollView
     }
@@ -365,6 +373,8 @@ struct CommitGraphTableView: NSViewRepresentable {
         private var lastScrollToken: UUID?
         private var lastFocusListToken: Int
         private var pendingScrollRequest: ScrollRequest?
+        private var pendingSavedScrollRestore = false
+        private var isRestoringScroll = false
         private var menuActions: [Int: () -> Void] = [:]
         private var inlineFilesCommitID: String?
         private var inlineFilesState: InlineCommitFilesState = .loading
@@ -407,8 +417,12 @@ struct CommitGraphTableView: NSViewRepresentable {
                 queue: .main
             ) { [weak self] _ in
                 Task { @MainActor in
-                    self?.tableView?.refreshHoverFromMouseLocation()
-                    self?.flushPendingScrollIfReady()
+                    guard let self else { return }
+                    if !self.isRestoringScroll, let clip = self.scrollView?.contentView {
+                        self.snapshot.scrollOffset?.y = max(0, clip.bounds.origin.y)
+                    }
+                    self.tableView?.refreshHoverFromMouseLocation()
+                    self.flushPendingScrollIfReady()
                 }
             }
         }
@@ -426,32 +440,55 @@ struct CommitGraphTableView: NSViewRepresentable {
 
         func apply(snapshot newSnapshot: CommitGraphTableSnapshot, actions newActions: CommitGraphTableActions) {
             let old = self.snapshot
+            let repoChanged = old.repoID != newSnapshot.repoID
+            if repoChanged, let clip = scrollView?.contentView, !isRestoringScroll {
+                old.scrollOffset?.y = max(0, clip.bounds.origin.y)
+            }
             let oldExpandedRow = old.expandedTableRow
             let newExpandedRow = newSnapshot.expandedTableRow
 
             self.snapshot = newSnapshot
             self.actions = newActions
+            if repoChanged {
+                localSelectionID = nil
+                flushedSelectionIDs.removeAll()
+                pendingFlush?.invalidate()
+                pendingFlush = nil
+                pendingScrollRequest = nil
+                inlineFilesTask?.cancel()
+                inlineFilesTask = nil
+                inlineFilesCommitID = nil
+                lastFocusListToken = newSnapshot.focusListToken
+                lastScrollToken = newSnapshot.scrollRequest?.token
+            }
             reconcileLocalSelection(with: newSnapshot)
 
             guard let tableView else { return }
 
-            let structureChanged = old.commitsVersion != newSnapshot.commitsVersion
+            let structureChanged = repoChanged
+                || old.commitsVersion != newSnapshot.commitsVersion
                 || old.hasUncommitted != newSnapshot.hasUncommitted
 
-            syncInlineFilesLoading()
+            // Prepare inline file loading state without touching table cell views while `tableView.numberOfRows`
+            // still reflects the previous repository/snapshot; `reloadData()` below will render the new cell.
+            syncInlineFilesLoading(refreshCell: !structureChanged)
 
             if structureChanged {
                 tableView.reloadData()
                 drawnSelection = desiredSelection()
+                if repoChanged {
+                    restoreSavedScrollOffset()
+                }
                 tableView.refreshHoverFromMouseLocation()
             } else {
                 // O(1) incremental updates without rebuilding the table.
                 if oldExpandedRow != newExpandedRow {
+                    let rowLimit = min(newSnapshot.totalRowCount, tableView.numberOfRows)
                     var changedRows = IndexSet()
-                    if let oldExpandedRow, oldExpandedRow < newSnapshot.totalRowCount {
+                    if let oldExpandedRow, oldExpandedRow >= 0, oldExpandedRow < rowLimit {
                         changedRows.insert(oldExpandedRow)
                     }
-                    if let newExpandedRow, newExpandedRow < newSnapshot.totalRowCount {
+                    if let newExpandedRow, newExpandedRow >= 0, newExpandedRow < rowLimit {
                         changedRows.insert(newExpandedRow)
                     }
                     if !changedRows.isEmpty {
@@ -528,7 +565,7 @@ struct CommitGraphTableView: NSViewRepresentable {
             }
         }
 
-        func syncInlineFilesLoading() {
+        func syncInlineFilesLoading(refreshCell: Bool = true) {
             guard let sha = snapshot.expandedCommitID else {
                 inlineFilesTask?.cancel()
                 inlineFilesTask = nil
@@ -543,12 +580,12 @@ struct CommitGraphTableView: NSViewRepresentable {
 
             if let cached = actions.cachedCommitFiles(sha) {
                 inlineFilesState = .loaded(cached)
-                refreshLiveInlineCell()
+                if refreshCell { refreshLiveInlineCell() }
                 return
             }
 
             inlineFilesState = .loading
-            refreshLiveInlineCell()
+            if refreshCell { refreshLiveInlineCell() }
 
             let loader = actions.loadCommitFiles
             inlineFilesTask = Task { @MainActor [weak self] in
@@ -572,12 +609,12 @@ struct CommitGraphTableView: NSViewRepresentable {
         }
 
         private func cellView(at row: Int) -> CommitGraphCellView? {
-            guard let tableView, row >= 0, row < snapshot.totalRowCount else { return nil }
+            guard let tableView, row >= 0, row < snapshot.totalRowCount, row < tableView.numberOfRows else { return nil }
             return tableView.view(atColumn: 0, row: row, makeIfNecessary: false) as? CommitGraphCellView
         }
 
         private func inlineCellView(at row: Int) -> InlineCommitDetailCellView? {
-            guard let tableView, row >= 0, row < snapshot.totalRowCount else { return nil }
+            guard let tableView, row >= 0, row < snapshot.totalRowCount, row < tableView.numberOfRows else { return nil }
             return tableView.view(atColumn: 0, row: row, makeIfNecessary: false) as? InlineCommitDetailCellView
         }
 
@@ -787,8 +824,29 @@ struct CommitGraphTableView: NSViewRepresentable {
 
         // MARK: Scrolling
 
+        func restoreSavedScrollOffset() {
+            guard let scrollOffset = snapshot.scrollOffset else { return }
+            guard let scrollView, let tableView, scrollView.contentView.bounds.height > 1 else {
+                pendingSavedScrollRestore = true
+                DispatchQueue.main.async { [weak self] in
+                    self?.flushPendingScrollIfReady()
+                }
+                return
+            }
+            pendingSavedScrollRestore = false
+            let clipView = scrollView.contentView
+            let contentHeight = tableView.frame.height + scrollView.contentInsets.bottom
+            let maxY = max(0, contentHeight - clipView.bounds.height)
+            let targetY = min(max(0, scrollOffset.y), maxY)
+            isRestoringScroll = true
+            clipView.setBoundsOrigin(NSPoint(x: 0, y: targetY))
+            scrollView.reflectScrolledClipView(clipView)
+            isRestoringScroll = false
+        }
+
         func handleScrollRequest(_ req: ScrollRequest) {
             lastScrollToken = req.token
+            pendingSavedScrollRestore = false
             guard let scrollView, scrollView.contentView.bounds.height > 1 else {
                 pendingScrollRequest = req
                 DispatchQueue.main.async { [weak self] in
@@ -803,18 +861,21 @@ struct CommitGraphTableView: NSViewRepresentable {
         }
 
         func flushPendingScrollIfReady() {
-            guard let req = pendingScrollRequest,
-                  let scrollView,
-                  scrollView.contentView.bounds.height > 1 else { return }
-            pendingScrollRequest = nil
-            if let row = snapshot.tableRow(forCommitID: req.id) {
-                scrollRowIntoView(row, centered: req.centered, animated: true)
+            guard let scrollView, scrollView.contentView.bounds.height > 1 else { return }
+            if let req = pendingScrollRequest {
+                pendingScrollRequest = nil
+                pendingSavedScrollRestore = false
+                if let row = snapshot.tableRow(forCommitID: req.id) {
+                    scrollRowIntoView(row, centered: req.centered, animated: true)
+                }
+            } else if pendingSavedScrollRestore {
+                restoreSavedScrollOffset()
             }
         }
 
         private func ensureExpandedRowVisible(_ row: Int) {
             guard let scrollView, let tableView,
-                  row >= 0, row < snapshot.totalRowCount else { return }
+                  row >= 0, row < snapshot.totalRowCount, row < tableView.numberOfRows else { return }
             let clipView = scrollView.contentView
             let visible = clipView.bounds
             guard visible.height > 1 else { return }
@@ -849,7 +910,7 @@ struct CommitGraphTableView: NSViewRepresentable {
         }
 
         private func scrollRowIntoView(_ row: Int, centered: Bool, animated: Bool) {
-            guard let scrollView, let tableView, row >= 0, row < snapshot.totalRowCount else { return }
+            guard let scrollView, let tableView, row >= 0, row < snapshot.totalRowCount, row < tableView.numberOfRows else { return }
             let clipView = scrollView.contentView
             let visible = clipView.bounds
             let rowRect = tableView.rect(ofRow: row)

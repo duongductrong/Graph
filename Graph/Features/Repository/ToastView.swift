@@ -9,14 +9,29 @@ struct ToastView: View {
 
     var body: some View {
         if toast.actions.isEmpty {
-            HStack(spacing: 8) {
+            HStack(spacing: Spacing.m) {
                 Image(systemName: icon).foregroundStyle(color)
                 Text(toast.message).appFont(.control).lineLimit(3)
             }
             .padding(.horizontal, 14).padding(.vertical, 9)
-            .glassCapsule(tint: toast.kind == .error ? color : nil)
+            .glassCapsule()
             .frame(maxWidth: Sizing.toastMaxWidth)
             .onTapGesture(perform: onDismiss)
+        } else if let action = singleCompactAction {
+            HStack(spacing: Spacing.m) {
+                Image(systemName: icon).foregroundStyle(color)
+                Text(toast.message)
+                    .appFont(.control)
+                    .lineLimit(2)
+                button(for: action)
+                    .controlSize(.small)
+                dismissButton
+            }
+            .padding(.leading, 14)
+            .padding(.trailing, 10)
+            .padding(.vertical, 7)
+            .glassCapsule()
+            .frame(maxWidth: Sizing.toastMaxWidth)
         } else {
             HStack(alignment: .firstTextBaseline, spacing: Spacing.m) {
                 Image(systemName: icon).foregroundStyle(color)
@@ -37,17 +52,27 @@ struct ToastView: View {
                     .controlSize(.small)
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
-                Button(action: onDismiss) { Image(systemName: "xmark").appFont(.caption, .semibold) }
-                    .buttonStyle(.plain)
-                    .foregroundStyle(.secondary)
-                    .help("Dismiss")
-                    .accessibilityLabel("Dismiss")
-                    .pointingHandCursor()
+                dismissButton
             }
             .padding(Spacing.xl)
             .frame(width: Sizing.toastMaxWidth)
-            .glassCard(cornerRadius: Radius.card, tint: color)
+            .glassCard(cornerRadius: Radius.card)
         }
+    }
+
+    private var singleCompactAction: ToastAction? {
+        guard toast.actions.count == 1, let action = toast.actions.first else { return nil }
+        if case .undoAction = action { return action }
+        return nil
+    }
+
+    private var dismissButton: some View {
+        Button(action: onDismiss) { Image(systemName: "xmark").appFont(.caption, .semibold) }
+            .buttonStyle(.plain)
+            .foregroundStyle(.secondary)
+            .help("Dismiss")
+            .accessibilityLabel("Dismiss")
+            .pointingHandCursor()
     }
 
     private func button(for action: ToastAction) -> some View {

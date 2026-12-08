@@ -294,10 +294,6 @@ private enum SidebarMetrics {
 struct SidebarView: View {
     @Bindable var store: RepositoryStore
 
-    @State private var filter = ""
-    @State private var expansion = SidebarExpansionState()
-    @State private var rows: [SidebarRow] = []
-
     @State private var branchToDelete: GitRef?
     @State private var stashAction: StashAction?
     @State private var createFrom: GitRef?
@@ -311,7 +307,6 @@ struct SidebarView: View {
     @State private var confirmPrune = false
     @State private var submoduleToDeinit: GitSubmodule?
     @State private var submoduleToRemove: GitSubmodule?
-    @State private var userToggledSubmodules = false
     @FocusState private var filterFocused: Bool
     @FocusState private var listFocused: Bool
 
@@ -322,34 +317,21 @@ struct SidebarView: View {
         let stash: Stash
     }
 
-    private struct RebuildKey: Equatable {
-        let refsVersion: Int
-        let stashesVersion: Int
-        let worktreesVersion: Int
-        let submodulesVersion: Int
-        let filter: String
-        let expansion: SidebarExpansionState
-    }
+    private var sidebarState: SidebarSessionState { store.sessionState.sidebar }
 
-    private var rebuildKey: RebuildKey {
-        RebuildKey(
-            refsVersion: store.sidebarRefsVersion,
-            stashesVersion: store.stashesVersion,
-            worktreesVersion: store.worktreesVersion,
-            submodulesVersion: store.submodulesVersion,
-            filter: filter,
-            expansion: expansion
-        )
+    private var currentRows: [SidebarRow] {
+        sidebarState.rows(for: store)
     }
 
     private var actions: SidebarRowActions {
-        SidebarRowActions(
+        let state = sidebarState
+        return SidebarRowActions(
             focusList: { listFocused = true },
             toggleSection: { section in
-                if section == .submodules { userToggledSubmodules = true }
-                expansion.toggle(section)
+                if section == .submodules { state.userToggledSubmodules = true }
+                state.expansion.toggle(section)
             },
-            toggleRemote: { expansion.toggleRemote($0) },
+            toggleRemote: { state.expansion.toggleRemote($0) },
             createBranchFrom: { newBranchName = ""; createFrom = $0 },
             renameBranch: { renameInput = $0.name; renaming = $0 },
             deleteBranch: { branchToDelete = $0 },
@@ -371,7 +353,8 @@ struct SidebarView: View {
     }
 
     private var sidebarList: some View {
-        ScrollViewReader { proxy in
+        let rows = currentRows
+        return ScrollViewReader { proxy in
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: SidebarMetrics.rowSpacing) {
                     WorkspaceSectionView(store: store, onFocus: { listFocused = true })
@@ -383,33 +366,25 @@ struct SidebarView: View {
                 .padding(.horizontal, Spacing.l)
                 .padding(.top, Spacing.xs)
                 .padding(.bottom, Spacing.m)
+                .background(SidebarScrollBridge(repoID: store.id, scroll: sidebarState.scroll))
             }
             .scrollContentBackground(.hidden)
             .focusable()
             .focused($listFocused)
             .focusEffectDisabled()
-            .onKeyPress(.downArrow) { moveSelection(1, proxy: proxy); return .handled }
-            .onKeyPress(.upArrow) { moveSelection(-1, proxy: proxy); return .handled }
+            .onKeyPress(.downArrow) { moveSelection(1, rows: rows, proxy: proxy); return .handled }
+            .onKeyPress(.upArrow) { moveSelection(-1, rows: rows, proxy: proxy); return .handled }
         }
         .safeAreaInset(edge: .bottom, spacing: 0) { filterField }
-        .onChange(of: store.repo.url) { _, _ in
-            userToggledSubmodules = false
-            expansion.submodules = !store.submodules.isEmpty
-        }
         .onChange(of: store.submodulesVersion, initial: true) { _, _ in
-            if !userToggledSubmodules {
-                expansion.submodules = !store.submodules.isEmpty
+            if !sidebarState.userToggledSubmodules {
+                sidebarState.expansion.submodules = !store.submodules.isEmpty
             }
         }
-        .onChange(of: rebuildKey, initial: true) { _, _ in
-            rows = SidebarRowsBuilder.build(
-                index: store.sidebarRefs,
-                stashes: store.stashes,
-                worktrees: store.worktrees,
-                submodules: store.submodules,
-                filter: filter,
-                expansion: expansion
-            )
+        .onChange(of: store.id) { _, _ in
+            if !sidebarState.userToggledSubmodules {
+                sidebarState.expansion.submodules = !store.submodules.isEmpty
+            }
         }
         .onChange(of: store.focusSidebarFilterToken) { _, _ in filterFocused = true }
     }
@@ -603,19 +578,20 @@ struct SidebarView: View {
     }
 
     private var filterField: some View {
-        HStack(spacing: Spacing.s) {
+        @Bindable var state = sidebarState
+        return HStack(spacing: Spacing.s) {
             Image(systemName: "line.3.horizontal.decrease").foregroundStyle(.secondary).appFont(.caption)
-            TextField("Filter branches & tags", text: $filter)
+            TextField("Filter branches & tags", text: $state.filter)
                 .textFieldStyle(.plain)
                 .appFont(.control)
                 .focused($filterFocused)
                 .onKeyPress(.escape) {
-                    if !filter.isEmpty { filter = "" }
+                    if !state.filter.isEmpty { state.filter = "" }
                     else { filterFocused = false }
                     return .handled
                 }
-            if !filter.isEmpty {
-                Button { filter = "" } label: { Image(systemName: "xmark.circle.fill").foregroundStyle(.secondary) }
+            if !state.filter.isEmpty {
+                Button { state.filter = "" } label: { Image(systemName: "xmark.circle.fill").foregroundStyle(.secondary) }
                     .buttonStyle(.plain)
             }
         }
@@ -625,7 +601,7 @@ struct SidebarView: View {
         .help("Filter branches & tags (⌥⌘F)")
     }
 
-    private func moveSelection(_ delta: Int, proxy: ScrollViewProxy) {
+    private func moveSelection(_ delta: Int, rows: [SidebarRow], proxy: ScrollViewProxy) {
         var selectable: [(id: String, item: SidebarItem)] = [
             ("workspace:history", .history),
             ("workspace:changes", .changes),
@@ -950,8 +926,8 @@ private struct SidebarRowHost: View {
                 .help(worktreeHelp(worktree))
                 .onTapGesture(count: 2) { if worktree.canOpen { store.openWorktree(at: worktree.path) } }
                 .contextMenu { worktreeMenu(worktree) }
-                // Re-checked after every reload of this repository.
-                .task(id: store.lastLoadedAt) { await store.checkWorktreeChanges(worktree) }
+                // Re-checked only when the worktree list changes or on explicit manual refresh.
+                .task(id: store.worktreeCheckVersion) { await store.checkWorktreeChanges(worktree) }
 
         case .submodule(let submodule):
             SubmoduleRow(submodule: submodule)
@@ -1632,5 +1608,122 @@ private struct SidebarRowBackground: View {
             return isWindowActive ? Palette.accent : Color.primary.opacity(0.12)
         }
         return hovering ? Color.primary.opacity(0.06) : .clear
+    }
+}
+
+/// Persists and restores the enclosing `NSScrollView`'s vertical scroll offset per repository on macOS 14+
+/// without writing into SwiftUI `@State` during scrolling.
+private struct SidebarScrollBridge: NSViewRepresentable {
+    let repoID: ObjectIdentifier
+    let scroll: ScrollOffsetBox
+
+    func makeCoordinator() -> Coordinator { Coordinator(repoID: repoID, scroll: scroll) }
+
+    func makeNSView(context: Context) -> BridgeView {
+        let view = BridgeView()
+        view.onAttach = { [weak coordinator = context.coordinator] scrollView in
+            coordinator?.attach(scrollView)
+        }
+        return view
+    }
+
+    func updateNSView(_ nsView: BridgeView, context: Context) {
+        context.coordinator.update(repoID: repoID, scroll: scroll, scrollView: nsView.enclosingScrollView)
+    }
+
+    static func dismantleNSView(_ nsView: BridgeView, coordinator: Coordinator) {
+        coordinator.detach()
+    }
+
+    final class BridgeView: NSView {
+        var onAttach: ((NSScrollView) -> Void)?
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            if let scrollView = enclosingScrollView {
+                onAttach?(scrollView)
+            }
+        }
+        override func viewDidMoveToSuperview() {
+            super.viewDidMoveToSuperview()
+            if let scrollView = enclosingScrollView {
+                onAttach?(scrollView)
+            }
+        }
+    }
+
+    @MainActor
+    final class Coordinator {
+        private var repoID: ObjectIdentifier
+        private var scroll: ScrollOffsetBox
+        private weak var scrollView: NSScrollView?
+        private var boundsObserver: NSObjectProtocol?
+        private var isRestoring = false
+
+        init(repoID: ObjectIdentifier, scroll: ScrollOffsetBox) {
+            self.repoID = repoID
+            self.scroll = scroll
+        }
+
+        func attach(_ scrollView: NSScrollView) {
+            if self.scrollView === scrollView { return }
+            detach()
+            self.scrollView = scrollView
+            let clipView = scrollView.contentView
+            clipView.postsBoundsChangedNotifications = true
+            boundsObserver = NotificationCenter.default.addObserver(
+                forName: NSView.boundsDidChangeNotification,
+                object: clipView,
+                queue: .main
+            ) { [weak self] _ in
+                MainActor.assumeIsolated { self?.recordScroll() }
+            }
+            restoreScroll()
+        }
+
+        func update(repoID: ObjectIdentifier, scroll: ScrollOffsetBox, scrollView: NSScrollView?) {
+            if let scrollView, self.scrollView !== scrollView {
+                attach(scrollView)
+            }
+            let repoChanged = self.repoID != repoID
+            if repoChanged {
+                recordScroll()
+                self.repoID = repoID
+                self.scroll = scroll
+                restoreScroll()
+            } else {
+                self.scroll = scroll
+            }
+        }
+
+        func detach() {
+            if let boundsObserver {
+                NotificationCenter.default.removeObserver(boundsObserver)
+                self.boundsObserver = nil
+            }
+            scrollView = nil
+        }
+
+        private func recordScroll() {
+            guard !isRestoring, let clipView = scrollView?.contentView else { return }
+            scroll.y = max(0, clipView.bounds.origin.y)
+        }
+
+        private func restoreScroll() {
+            guard let scrollView else { return }
+            let targetY = scroll.y
+            let apply = { [weak self, weak scrollView] in
+                guard let self, let scrollView, let docView = scrollView.documentView else { return }
+                let clipView = scrollView.contentView
+                let maxY = max(0, docView.frame.height - clipView.bounds.height)
+                let clamped = min(max(0, targetY), maxY)
+                self.isRestoring = true
+                clipView.setBoundsOrigin(NSPoint(x: clipView.bounds.origin.x, y: clamped))
+                scrollView.reflectScrolledClipView(clipView)
+                self.isRestoring = false
+            }
+            apply()
+            // Re-apply once layout of the new repo's rows settles (needed if the previous repo had shorter content).
+            DispatchQueue.main.async(execute: apply)
+        }
     }
 }

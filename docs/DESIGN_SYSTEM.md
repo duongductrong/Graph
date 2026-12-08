@@ -121,7 +121,7 @@ Every form sheet is built from these, at `Sizing.sheetWidth`. Don't lay out a he
 | `SheetScaffold` | title (and monospaced subtitle), content, footer: accessory left, Cancel + prominent primary right |
 | `SheetField(_:hint:)` | captioned control; `hint` says what it affects |
 | `SheetFolderField`, `SheetPathPreview` | choosing a parent folder, showing the resulting path |
-| `SheetNotice(kind:message:command:actions:)` | tinted card for errors, warnings and notes, with the buttons that deal with them |
+| `SheetNotice(kind:message:command:actions:)` | neutral glass card for errors, warnings and notes (status icon carries the hue), with the buttons that deal with them |
 | `SheetProgress` | spinner or bar with a label |
 
 Buttons in sheets, notices and toast cards are `glassButtonStyle` capsules, never link-styled text.

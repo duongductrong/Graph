@@ -193,7 +193,7 @@ struct SheetNotice<Actions: View>: View {
         .appFont(.control)
         .padding(Spacing.xl)
         .frame(maxWidth: .infinity)
-        .glassCard(cornerRadius: Radius.card, tint: color)
+        .glassCard(cornerRadius: Radius.card)
     }
 
     private var icon: String {

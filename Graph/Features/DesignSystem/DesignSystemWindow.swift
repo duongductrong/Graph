@@ -20,20 +20,28 @@ struct DesignSystemView: View {
     @Environment(\.appearance) private var appearance
 
     var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 28) {
-                typography
-                changeColours
-                lanes
-                status
-                shape
-                spacing
-                surfaces
-                components
-                sheets
+        ScrollViewReader { proxy in
+            ScrollView {
+                VStack(alignment: .leading, spacing: 28) {
+                    typography
+                    changeColours
+                    lanes
+                    status
+                    shape
+                    spacing
+                    surfaces
+                    components.id("components")
+                    sheets.id("sheets")
+                }
+                .padding(24)
+                .frame(maxWidth: .infinity, alignment: .leading)
             }
-            .padding(24)
-            .frame(maxWidth: .infinity, alignment: .leading)
+            .task {
+                if let target = ProcessInfo.processInfo.environment[DesignSystemWindow.launchVariable],
+                   ["components", "sheets", "toasts"].contains(target) {
+                    proxy.scrollTo(target, anchor: .top)
+                }
+            }
         }
         .frame(minWidth: 720, minHeight: 560)
         .background(.background)
@@ -231,6 +239,9 @@ struct DesignSystemView: View {
                 AskpassSheet(prompt: prompt, label: "repository · Fetching…", onAnswer: { _ in }, onCancel: {})
                     .glassCard(cornerRadius: Radius.sheet)
             }
+            ToastView(toast: Toast(kind: .success, message: "Deleted feat/security-phase-0",
+                                   actions: [.undoAction(UUID())]))
+                .id("toasts")
             ToastView(toast: Toast(kind: .error, message: "SSH key rejected. Choose a key that has access to this repository.",
                                    actions: [.chooseSSHKey, .retry, .copyDetails]))
         }

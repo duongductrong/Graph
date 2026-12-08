@@ -20,17 +20,65 @@ final class RepositoryWatcher: @unchecked Sendable {
         init(_ owner: RepositoryWatcher) { self.owner = owner }
     }
 
+    /// Owns the FSEventStream and debounce state so `start()` / `stop()` run asynchronously on `queue`
+    /// without blocking the main thread or strongly capturing `RepositoryWatcher`.
+    private final class StreamState: @unchecked Sendable {
+        private let lock = NSLock()
+        private var stopped = false
+        private var active = false
+
+        var stream: FSEventStreamRef?
+        var pendingScope: ChangeScope?
+        var pendingWorkItem: DispatchWorkItem?
+
+        var isStopped: Bool {
+            lock.lock()
+            defer { lock.unlock() }
+            return stopped
+        }
+
+        var isActive: Bool {
+            lock.lock()
+            defer { lock.unlock() }
+            return active && !stopped
+        }
+
+        func markStopped() {
+            lock.lock()
+            stopped = true
+            active = false
+            lock.unlock()
+        }
+
+        func setActive(_ value: Bool) {
+            lock.lock()
+            active = value && !stopped
+            lock.unlock()
+        }
+
+        func teardownOnQueue() {
+            pendingWorkItem?.cancel()
+            pendingWorkItem = nil
+            pendingScope = nil
+            if let stream {
+                FSEventStreamStop(stream)
+                FSEventStreamInvalidate(stream)
+                FSEventStreamRelease(stream)
+                self.stream = nil
+            }
+            setActive(false)
+        }
+    }
+
     private let workingTreePath: String
     private let gitDirPath: String
     private let commonDirPath: String
     private let debounce: TimeInterval
     private let queue: DispatchQueue
     private let onChange: @Sendable (ChangeScope) -> Void
+    private let state = StreamState()
 
-    private var stream: FSEventStreamRef?
-    private var pendingScope: ChangeScope?
-    private var pendingWorkItem: DispatchWorkItem?
-    private var isStopped = false
+    var isActive: Bool { state.isActive }
 
     init(
         workingTree: URL,
@@ -51,10 +99,17 @@ final class RepositoryWatcher: @unchecked Sendable {
         stop()
     }
 
-    /// Starts streaming file-system events. Safe to call once; subsequent calls are no-ops.
+    /// Starts streaming file-system events off the caller's thread. Safe to call once; subsequent calls are no-ops.
     func start() {
-        queue.sync {
-            guard !isStopped, stream == nil else { return }
+        let state = self.state
+        let workingTreePath = self.workingTreePath
+        let gitDirPath = self.gitDirPath
+        let commonDirPath = self.commonDirPath
+        let debounce = self.debounce
+        let queue = self.queue
+
+        queue.async { [weak self] in
+            guard let self, !state.isStopped, state.stream == nil else { return }
             let paths = Self.watchedRoots(workingTree: workingTreePath, gitDir: gitDirPath, commonDir: commonDirPath)
             guard !paths.isEmpty else { return }
 
@@ -102,9 +157,15 @@ final class RepositoryWatcher: @unchecked Sendable {
             }
             guard let created else { return }
 
+            if state.isStopped {
+                FSEventStreamRelease(created)
+                return
+            }
+
             FSEventStreamSetDispatchQueue(created, queue)
             if FSEventStreamStart(created) {
-                stream = created
+                state.stream = created
+                state.setActive(true)
             } else {
                 FSEventStreamInvalidate(created)
                 FSEventStreamRelease(created)
@@ -112,24 +173,17 @@ final class RepositoryWatcher: @unchecked Sendable {
         }
     }
 
-    /// Stops streaming and releases the FSEventStream and any pending timer. Idempotent.
+    /// Stops streaming immediately for callbacks and releases the FSEventStream asynchronously off the main thread.
     func stop() {
-        queue.sync {
-            isStopped = true
-            pendingWorkItem?.cancel()
-            pendingWorkItem = nil
-            pendingScope = nil
-            if let stream {
-                FSEventStreamStop(stream)
-                FSEventStreamInvalidate(stream)
-                FSEventStreamRelease(stream)
-                self.stream = nil
-            }
+        let state = self.state
+        state.markStopped()
+        queue.async {
+            state.teardownOnQueue()
         }
     }
 
     private func handleRawPaths(_ rawPaths: [String]) {
-        guard !isStopped else { return }
+        guard !state.isStopped else { return }
         guard let scope = Self.classify(
             paths: rawPaths,
             workingTree: workingTreePath,
@@ -137,16 +191,18 @@ final class RepositoryWatcher: @unchecked Sendable {
             commonDir: commonDirPath
         ) else { return }
 
-        pendingScope = pendingScope.map { $0.merged(with: scope) } ?? scope
-        pendingWorkItem?.cancel()
+        state.pendingScope = state.pendingScope.map { $0.merged(with: scope) } ?? scope
+        state.pendingWorkItem?.cancel()
 
-        let work = DispatchWorkItem { [weak self] in
-            guard let self, !self.isStopped, let scope = self.pendingScope else { return }
-            self.pendingScope = nil
-            self.pendingWorkItem = nil
-            self.onChange(scope)
+        let state = self.state
+        let onChange = self.onChange
+        let work = DispatchWorkItem {
+            guard !state.isStopped, let scope = state.pendingScope else { return }
+            state.pendingScope = nil
+            state.pendingWorkItem = nil
+            onChange(scope)
         }
-        pendingWorkItem = work
+        state.pendingWorkItem = work
         queue.asyncAfter(deadline: .now() + debounce, execute: work)
     }
 

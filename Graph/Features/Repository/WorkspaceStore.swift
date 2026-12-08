@@ -47,6 +47,9 @@ final class RepositoryTab: Identifiable {
     let id: UUID
     var content: Content
     var isPinned: Bool
+    /// Lightweight badge metadata for unloaded background tabs (single `git status --untracked-files=no`),
+    /// avoiding a full `RepositoryStore` + `git log` until the tab is hovered or selected.
+    var probedBadge: GitRepository.QuickBadgeStatus?
 
     init(id: UUID = UUID(), content: Content, isPinned: Bool = false) {
         self.id = id
@@ -79,20 +82,27 @@ final class RepositoryTab: Identifiable {
     }
 
     var branchLabel: String? {
-        guard let store else { return nil }
-        return store.status.branch ?? store.headSHA.map { "detached @ \($0.prefix(8))" }
+        if let store {
+            return store.status.branch ?? store.headSHA.map { "detached @ \($0.prefix(8))" }
+        }
+        return probedBadge?.branch
     }
 
     var isDirty: Bool {
-        !(store?.status.isClean ?? true)
+        if let store {
+            return !store.status.isClean
+        }
+        return probedBadge?.isDirty ?? false
     }
 
     var aheadCount: Int {
-        store?.status.ahead ?? 0
+        if let store { return store.status.ahead }
+        return probedBadge?.ahead ?? 0
     }
 
     var behindCount: Int {
-        store?.status.behind ?? 0
+        if let store { return store.status.behind }
+        return probedBadge?.behind ?? 0
     }
 
     /// Only user-initiated operations (fetch, pull, checkout…). Background refreshes stay silent so a tab
@@ -134,7 +144,10 @@ final class WorkspaceStore {
 
     private static let maxClosedTabs = 20
 
-    private(set) var tabs: [RepositoryTab] = []
+    private(set) var tabs: [RepositoryTab] = [] {
+        didSet { rebuildDisambiguatedTitles() }
+    }
+    @ObservationIgnored private var disambiguatedTitlesByID: [UUID: String] = [:]
     private(set) var closedTabs: [ClosedTab] = []
     var activeTabID: UUID? {
         didSet {
@@ -278,7 +291,9 @@ final class WorkspaceStore {
         if let replacingTabID, let index = tabs.firstIndex(where: { $0.id == replacingTabID }) {
             let tab = tabs[index]
             tab.content = .repository(url: standardized, store: nil, error: nil)
+            tab.probedBadge = nil
             targetTab = tab
+            rebuildDisambiguatedTitles()
         } else {
             let tab = RepositoryTab(content: .repository(url: standardized, store: nil, error: nil))
             tabs.append(tab)
@@ -494,6 +509,12 @@ final class WorkspaceStore {
     private func recordClosedTab(_ tab: RepositoryTab, at index: Int) {
         guard let url = tab.url?.standardizedFileURL else { return }
         closedTabs.removeAll { $0.url == url }
+        // Retain the live `RepositoryStore` only for the most recently closed tab so instant ⇧⌘T reopen stays warm
+        // without holding up to 20 closed repositories' full commit graphs in memory.
+        for i in closedTabs.indices where closedTabs[i].store != nil {
+            let old = closedTabs[i]
+            closedTabs[i] = ClosedTab(url: old.url, index: old.index, isPinned: old.isPinned, store: nil)
+        }
         closedTabs.append(ClosedTab(url: url, index: index, isPinned: tab.isPinned, store: tab.store))
         if closedTabs.count > Self.maxClosedTabs {
             closedTabs.removeFirst(closedTabs.count - Self.maxClosedTabs)
@@ -531,7 +552,38 @@ final class WorkspaceStore {
     }
 
     /// Returns `repoName` normally, or `parent/repoName` when multiple open tabs share the same folder name.
+    /// O(1) dictionary lookup precomputed whenever `tabs` changes.
     func disambiguatedTitle(for tab: RepositoryTab) -> String {
+        if let cached = disambiguatedTitlesByID[tab.id] { return cached }
+        return Self.computeDisambiguatedTitle(for: tab, among: tabs)
+    }
+
+    private func rebuildDisambiguatedTitles() {
+        var counts: [String: Int] = [:]
+        counts.reserveCapacity(tabs.count)
+        for tab in tabs {
+            guard let name = tab.url?.lastPathComponent.lowercased() else { continue }
+            counts[name, default: 0] += 1
+        }
+        var map: [UUID: String] = [:]
+        map.reserveCapacity(tabs.count)
+        for tab in tabs {
+            guard let url = tab.url else {
+                map[tab.id] = "New Tab"
+                continue
+            }
+            let name = url.lastPathComponent
+            if (counts[name.lowercased()] ?? 0) > 1 {
+                let parent = url.deletingLastPathComponent().lastPathComponent
+                map[tab.id] = parent.isEmpty ? name : "\(parent)/\(name)"
+            } else {
+                map[tab.id] = name
+            }
+        }
+        disambiguatedTitlesByID = map
+    }
+
+    private static func computeDisambiguatedTitle(for tab: RepositoryTab, among tabs: [RepositoryTab]) -> String {
         guard let url = tab.url else { return "New Tab" }
         let name = url.lastPathComponent
         let lower = name.lowercased()
@@ -549,14 +601,58 @@ final class WorkspaceStore {
             if refreshIfLoaded { refreshIfNeeded(existingStore) }
             return
         }
-        openStore(for: tab)
+        openStore(for: tab, loadHistory: true)
     }
 
-    /// Creates the store for every restored tab (a single `git rev-parse` each) without loading history,
-    /// so switching to any tab later swaps content in one frame instead of passing through a loading screen.
-    func hydrateStores() {
-        for tab in tabs where tab.store == nil && tab.error == nil {
-            openStore(for: tab)
+    /// Bootstraps the workspace window: loads ONLY the active tab in full, starts its watcher, and schedules
+    /// lightweight status badge probes for unloaded background tabs (zero `git log` until hovered or clicked).
+    func bootstrapOnAppear() {
+        if let active = activeTab {
+            ensureLoaded(for: active, refreshIfLoaded: false)
+        }
+        syncWatchers()
+        scheduleBackgroundBadgeProbe()
+    }
+
+    /// Prefetches an unloaded background tab on user intent (e.g., hovering its tab pill for >150ms).
+    func prefetchTab(_ id: UUID) {
+        guard id != activeTab?.id,
+              let tab = tabs.first(where: { $0.id == id }),
+              case .repository(_, let existingStore, let error) = tab.content,
+              error == nil else { return }
+        if let existingStore {
+            if !existingStore.hasLoadedOnce && !existingStore.isLoading {
+                Task { @MainActor in await existingStore.reload() }
+            }
+        } else {
+            openStore(for: tab, loadHistory: true)
+        }
+    }
+
+    @ObservationIgnored private var badgeProbeTask: Task<Void, Never>?
+
+    /// Sequentially probes unloaded background tabs with a single lightweight `git status --untracked-files=no`
+    /// so dirty/ahead/behind badges appear in the tab strip without allocating `RepositoryStore` or running `git log`.
+    func scheduleBackgroundBadgeProbe() {
+        guard ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] == nil else { return }
+        badgeProbeTask?.cancel()
+        badgeProbeTask = Task { @MainActor [weak self] in
+            // Let the active repository finish its initial load first.
+            try? await Task.sleep(for: .milliseconds(450))
+            guard !Task.isCancelled, let self else { return }
+            let targets = self.tabs.filter { $0.id != self.activeTab?.id && $0.store == nil && $0.error == nil && $0.url != nil }
+            for tab in targets {
+                guard !Task.isCancelled else { break }
+                guard tab.store == nil, tab.error == nil, let url = tab.url,
+                      self.tabs.contains(where: { $0.id == tab.id }) else { continue }
+                let badge = await Task.detached(priority: .utility) {
+                    try? await GitRepository(url: url).quickBadgeStatus()
+                }.value
+                guard !Task.isCancelled, tab.store == nil else { continue }
+                if let badge, tab.probedBadge != badge {
+                    tab.probedBadge = badge
+                }
+            }
         }
     }
 
@@ -574,6 +670,8 @@ final class WorkspaceStore {
     }
 
     func stopAllWatchers() {
+        badgeProbeTask?.cancel()
+        badgeProbeTask = nil
         for tab in tabs {
             tab.store?.stopWatching()
         }
@@ -596,29 +694,7 @@ final class WorkspaceStore {
         }
     }
 
-    private var prefetchQueue: [RepositoryStore] = []
-    private var isPrefetching = false
-
-    /// Loads background stores strictly one at a time (a `git log --all` per repository), never in parallel with
-    /// each other, and stops for any that became active or already loaded in the meantime.
-    private func enqueuePrefetch(_ store: RepositoryStore) {
-        prefetchQueue.append(store)
-        guard !isPrefetching else { return }
-        isPrefetching = true
-        Task { @MainActor [weak self] in
-            // Give the visible tab the first turns.
-            try? await Task.sleep(for: .milliseconds(300))
-            while let self, !self.prefetchQueue.isEmpty {
-                let next = self.prefetchQueue.removeFirst()
-                guard !next.hasLoadedOnce, !next.isLoading, self.tabs.contains(where: { $0.store === next }) else { continue }
-                await next.reload()
-                await Task.yield()
-            }
-            self?.isPrefetching = false
-        }
-    }
-
-    private func openStore(for tab: RepositoryTab) {
+    private func openStore(for tab: RepositoryTab, loadHistory: Bool) {
         guard case .repository(let url, _, _) = tab.content,
               !loadingTabIDs.contains(tab.id) else { return }
         loadingTabIDs.insert(tab.id)
@@ -639,13 +715,10 @@ final class WorkspaceStore {
                     }
                 }
                 tab.content = .repository(url: url, store: store, error: nil)
+                tab.probedBadge = nil
                 self?.syncWatchers()
-                // The visible tab loads now; background tabs load one after another behind it, so a later visit
-                // finds history already in place instead of starting a load.
-                if self?.activeTab?.id == tab.id {
+                if self?.activeTab?.id == tab.id || loadHistory {
                     await store.reload()
-                } else {
-                    self?.enqueuePrefetch(store)
                 }
             } catch {
                 guard let tab, tab.url?.standardizedFileURL == url.standardizedFileURL else { return }

@@ -69,7 +69,8 @@ final class AutoFetchScheduler {
         for store in stores {
             guard !Task.isCancelled else { break }
             guard store.hasLoadedOnce, !store.isBusy, !store.isLoading, !store.remotes.isEmpty else { continue }
-            if let snapshot = await store.backgroundFetch() {
+            let isActive = (workspace.activeStore === store)
+            if let snapshot = await store.backgroundFetch(isActiveTab: isActive) {
                 let canonical = GitRepository.canonicalPath(store.repo.url.path)
                 if let update = tracker.evaluate(
                     repoPath: canonical,

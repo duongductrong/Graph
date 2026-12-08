@@ -150,12 +150,15 @@ struct SubmoduleDiffView: View {
     }
 
     private func noticeCard(icon: String, tint: Color, message: String) -> some View {
-        Label(message, systemImage: icon)
-            .appFont(.control)
-            .foregroundStyle(tint)
-            .padding(.horizontal, Spacing.l)
-            .padding(.vertical, Spacing.m)
-            .glassCard(cornerRadius: Radius.card, tint: tint)
+        HStack(spacing: Spacing.m) {
+            Image(systemName: icon)
+                .foregroundStyle(tint)
+            Text(message)
+                .appFont(.control)
+        }
+        .padding(.horizontal, Spacing.l)
+        .padding(.vertical, Spacing.m)
+        .glassCard(cornerRadius: Radius.card)
     }
 
     // MARK: - Side cards
