@@ -2,6 +2,7 @@ import { useState } from 'react'
 import { DownloadButton } from '~/components/Chrome'
 import { GraphAppIcon, GraphMark, MonoIcon } from '~/components/Icons'
 import { withBase } from '~/lib/base'
+import { screenshot } from '~/lib/screenshots'
 import type { ReleaseMeta } from '~/lib/release'
 
 /* ============================================================================
@@ -14,19 +15,19 @@ const SURFACE_SHOTS: Record<
   { src: string; alt: string; compact?: boolean }
 > = {
   graph: {
-    src: withBase('/screenshots/history-light.png'),
-    alt: 'Graph Commit Graph in Light theme on macOS 26',
+    src: screenshot('history', { theme: 'light' }),
+    alt: 'Graph Commit Graph in Light theme',
   },
   diff: {
-    src: withBase('/screenshots/diff-window.png'),
+    src: screenshot('diff-window'),
     alt: 'Graph Side-by-Side Diff Window with Tree-sitter syntax and File History',
   },
   merge: {
-    src: withBase('/screenshots/merge.png'),
+    src: screenshot('merge'),
     alt: 'Graph Three-Way Merge Conflict Resolver',
   },
   settings: {
-    src: withBase('/screenshots/settings-diff.png'),
+    src: screenshot('settings-diff'),
     alt: 'Graph native macOS Diff Settings pane',
     compact: true,
   },
@@ -45,7 +46,7 @@ export function PlatformCraftPair() {
       <div className="bento-card pair-card">
         <div className="p-6 sm:p-9 pb-2 flex items-center justify-center min-h-[380px]">
           <div
-            className={`w-full ${active.compact ? 'max-w-[360px]' : 'max-w-[580px]'}`}
+            className={`w-full ${active.compact ? 'max-w-[480px]' : 'max-w-[580px]'}`}
           >
             <img
               key={active.src}
@@ -151,7 +152,7 @@ export function StagingHistoryPair() {
         <div className="p-6 sm:p-9 pb-2 flex items-center justify-center min-h-[390px]">
           <div className="w-full max-w-[590px]">
             <img
-              src={withBase('/screenshots/changes.png')}
+              src={screenshot('changes')}
               alt="Graph Working Copy staging view showing staged/unstaged files, inline hunk actions, and commit composer with AI sparkle"
               className="real-shot"
             />
@@ -175,7 +176,7 @@ export function StagingHistoryPair() {
         <div className="p-6 sm:p-9 pb-2 flex items-center justify-center min-h-[390px]">
           <div className="w-full max-w-[590px]">
             <img
-              src={withBase('/screenshots/diff-window.png')}
+              src={screenshot('diff-window')}
               alt="Graph standalone Diff Window showing Side by Side Swift diff and History of Surface.swift A/B selector"
               className="real-shot"
             />

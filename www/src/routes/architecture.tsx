@@ -1,7 +1,7 @@
 import { createFileRoute, Link, redirect } from '@tanstack/react-router'
 import { Footer, TopNav } from '~/components/Chrome'
 import { BottomCta } from '~/components/ShowcaseBottom'
-import { withBase } from '~/lib/base'
+import { screenshot } from '~/lib/screenshots'
 import { getReleaseMeta } from '~/lib/release'
 
 export const Route = createFileRoute('/architecture')({
@@ -132,7 +132,7 @@ function ArchitecturePage() {
           </div>
           <div className="p-6 sm:p-10 flex items-center justify-center">
             <img
-              src={withBase('/screenshots/design-system.png')}
+              src={screenshot('design-system')}
               alt="Graph living Design System window showing typography scale and adaptive Git change colors"
               className="real-shot max-w-[580px]"
             />

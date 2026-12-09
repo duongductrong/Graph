@@ -6,6 +6,7 @@ import {
 } from '~/components/Chrome'
 import { GraphAppIcon } from '~/components/Icons'
 import { withBase } from '~/lib/base'
+import { screenshot } from '~/lib/screenshots'
 import type { ReleaseMeta } from '~/lib/release'
 
 type HeroView = 'history' | 'diff' | 'changes' | 'merge'
@@ -32,30 +33,22 @@ export function HeroSection({ meta }: { meta: ReleaseMeta }) {
     switch (view) {
       case 'history':
         return {
-          src: withBase(
-            isDark
-              ? '/screenshots/history.png'
-              : '/screenshots/history-light.png',
-          ),
+          src: screenshot('history', { theme: isDark ? 'dark' : 'light' }),
           alt: 'Graph native macOS Git client showing multi-lane Commit Graph and Liquid Glass toolbar',
         }
       case 'diff':
         return {
-          src: withBase(
-            isDark
-              ? '/screenshots/diff-window.png'
-              : '/screenshots/diff-window-light.png',
-          ),
+          src: screenshot('diff-window', { theme: isDark ? 'dark' : 'light' }),
           alt: 'Graph Side-by-Side Diff Window with curved connector ribbons and File History',
         }
       case 'changes':
         return {
-          src: withBase('/screenshots/changes.png'),
+          src: screenshot('changes'),
           alt: 'Graph Working Copy staging view with inline hunk controls and AI commit composer',
         }
       case 'merge':
         return {
-          src: withBase('/screenshots/merge.png'),
+          src: screenshot('merge'),
           alt: 'Graph Three-Way Merge Conflict Resolver with Ours, Result, and Theirs panes',
         }
     }
