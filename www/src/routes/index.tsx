@@ -1,6 +1,7 @@
 import { createFileRoute } from '@tanstack/react-router'
 import { Footer, TopNav } from '~/components/Chrome'
 import { HeroSection } from '~/components/HeroSection'
+import { PricingSection } from '~/components/PricingSection'
 import {
   BottomCta,
   CapabilitiesGrid,
@@ -35,6 +36,7 @@ function HomePage() {
         <StagingHistoryPair />
         <IntegrationsCard />
         <CapabilitiesGrid />
+        <PricingSection meta={meta} />
         <BottomCta meta={meta} />
       </main>
       <Footer meta={meta} />

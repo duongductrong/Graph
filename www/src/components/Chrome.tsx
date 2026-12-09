@@ -199,6 +199,13 @@ export function TopNav({
             Features
           </Link>
           <Link
+            to="/"
+            hash="pricing"
+            className="hidden sm:inline-flex graph-nav-link"
+          >
+            Pricing
+          </Link>
+          <Link
             to="/changelog"
             className="inline-flex graph-nav-link"
             activeProps={{ className: 'inline-flex graph-nav-link is-active' }}
