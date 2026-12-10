@@ -16,11 +16,6 @@ struct WorkspaceWindow: View {
         // One view for every state, so the split view, toolbar and tab strip stay alive across tab switches.
         RepositoryContentView(store: workspace.activeStore, workspace: workspace)
             .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .safeAreaInset(edge: .top, spacing: 0) {
-                if let banner = licensing.statusBanner {
-                    LicenseStatusBanner(banner: banner)
-                }
-            }
             .openDesignSystemOnLaunch()
         .background(WorkspaceWindowAccessor(workspace: workspace))
         .focusedSceneValue(\.repositoryStore, workspace.activeStore)
@@ -208,6 +203,8 @@ struct RepositoryContentView: View {
                     PlaceholderSidebarView()
                 }
             }
+            // On the column, so the notice stays put across tab switches and under the placeholder sidebar too.
+            .safeAreaInset(edge: .bottom, spacing: 0) { LicenseNotice() }
             .navigationSplitViewColumnWidth(min: Sizing.sidebarWidth.min, ideal: Sizing.sidebarWidth.ideal, max: Sizing.sidebarWidth.max)
         } detail: {
             VStack(spacing: 0) {
@@ -220,6 +217,11 @@ struct RepositoryContentView: View {
                     }
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
+                // With the sidebar hidden the notice sits bottom-center here, so it can't go unseen. A row of its
+                // own rather than an overlay, so it never covers the commit button.
+                if workspace.columnVisibility == .detailOnly {
+                    LicenseNotice(isCentered: true)
+                }
             }
             // Attached to the whole detail column (tab strip included) so the panel runs up to the toolbar
             // and the tab strip only spans the content beside it.

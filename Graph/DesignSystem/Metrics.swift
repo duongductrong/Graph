@@ -52,6 +52,9 @@ enum Sizing {
     // Sidebar
     static let sidebarWidth = (min: CGFloat(220), ideal: CGFloat(250), max: CGFloat(340))
 
+    /// The license notice when it sits under the content because the sidebar is hidden.
+    static let licenseNoticeCenteredWidth: CGFloat = 300
+
     // Inspector
     /// Default width frames the trailing floating toolbar cleanly; `min`/`max` preserve user resizing.
     static let commitInspectorWidth = (min: CGFloat(270), ideal: CGFloat(380), max: CGFloat(520))

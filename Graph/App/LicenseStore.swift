@@ -27,6 +27,8 @@ final class LicenseStore {
     var paywallRequest: GraphEntitlement?
     /// Non-nil when a `graph://activate?key=...` deep link arrives; presents a confirmation sheet.
     var pendingDeepLinkKey: String?
+    /// Title of the notice the user closed. A changed title (one day less, a different state) shows again.
+    var dismissedBannerText: String?
     /// Optional closure injected by the active SwiftUI scene to open the Settings window.
     @ObservationIgnored var openSettingsAction: (() -> Void)?
 
@@ -283,6 +285,11 @@ final class LicenseStore {
                 showsPortalAction: true
             )
         }
+    }
+
+    /// `statusBanner` unless the user has closed it.
+    var visibleBanner: StatusBanner? {
+        statusBanner.flatMap { $0.text == dismissedBannerText ? nil : $0 }
     }
 
     // MARK: - Actions
