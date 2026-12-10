@@ -38,7 +38,7 @@ struct ProUpgradeSheet: View {
     }
 
     var body: some View {
-        VStack(spacing: Spacing.huge) {
+        VStack(spacing: Spacing.huge + Spacing.xs) {
             mark
 
             VStack(spacing: Spacing.xs) {
@@ -46,7 +46,7 @@ struct ProUpgradeSheet: View {
                     Text(headerTitle)
                         .appFont(.title, .bold)
                     if phase != .success {
-                        PlanBadge(text: "Pro", tint: Palette.accent)
+                        PlanBadge(text: "Pro")
                     }
                 }
                 .activationRevealed(isRevealed, beat: .title, by: choreography, when: phase == .success, reduceMotion: reduceMotion)
@@ -78,36 +78,7 @@ struct ProUpgradeSheet: View {
 
     private var mark: some View {
         ZStack {
-            Circle()
-                .fill(
-                    RadialGradient(
-                        colors: [Palette.accent.opacity(0.20), .clear],
-                        center: .center,
-                        startRadius: 0,
-                        endRadius: Sizing.aboutIconSize * 0.65
-                    )
-                )
-                .frame(width: Sizing.aboutIconSize + Spacing.m, height: Sizing.aboutIconSize + Spacing.m)
-                .blur(radius: Spacing.s)
-                .opacity(phase == .success ? 0 : 1)
-
-            Group {
-                if phase == .enterKey {
-                    Image(nsImage: NSApplication.shared.applicationIconImage)
-                        .resizable()
-                        .frame(width: Sizing.aboutIconSize - Spacing.m, height: Sizing.aboutIconSize - Spacing.m)
-                } else {
-                    ZStack {
-                        RoundedRectangle(cornerRadius: Radius.panel, style: .continuous)
-                            .fill(Palette.accent.opacity(0.12))
-                            .frame(width: 58, height: 58)
-                            .glassCard(cornerRadius: Radius.panel, tint: Palette.accent)
-                        Image(systemName: feature.symbol)
-                            .appFont(.title, .semibold)
-                            .foregroundStyle(Palette.accent)
-                    }
-                }
-            }
+            ProAppMark()
             .scaleEffect(phase == .success ? 0.82 : 1)
             .opacity(phase == .success ? 0 : 1)
             .accessibilityHidden(true)
@@ -159,52 +130,73 @@ struct ProUpgradeSheet: View {
     }
 
     private var capabilitiesGrid: some View {
-        VStack(alignment: .leading, spacing: Spacing.m) {
-            Text("Included with Graph Pro")
+        VStack(alignment: .leading, spacing: Spacing.xl) {
+            Text("Everything in Graph Pro")
                 .appFont(.caption, .semibold)
-                .foregroundStyle(.secondary)
-                .padding(.horizontal, Spacing.xs)
+                .textCase(.uppercase)
+                .tracking(0.8)
+                .foregroundStyle(.tertiary)
 
-            LazyVGrid(
-                columns: [GridItem(.flexible(), spacing: Spacing.m), GridItem(.flexible(), spacing: Spacing.m)],
-                alignment: .leading,
-                spacing: Spacing.s
-            ) {
-                ForEach(GraphEntitlement.shippedProFeatures) { item in
-                    let isHighlighted = item == feature
-                    HStack(spacing: Spacing.s) {
-                        Image(systemName: item.symbol)
-                            .appFont(.caption, isHighlighted ? .semibold : .regular)
-                            .foregroundStyle(isHighlighted ? Palette.accent : .secondary)
-                            .frame(width: 16)
-                        Text(item.title)
-                            .appFont(.control, isHighlighted ? .semibold : .regular)
-                            .foregroundStyle(isHighlighted ? .primary : .secondary)
-                            .lineLimit(1)
-                        Spacer(minLength: 0)
+            Grid(alignment: .topLeading, horizontalSpacing: Spacing.huge + Spacing.xs, verticalSpacing: Spacing.huge + Spacing.xs) {
+                ForEach(Array(featurePairs.enumerated()), id: \.offset) { _, pair in
+                    GridRow {
+                        ForEach(pair) { item in
+                            capabilityRow(item)
+                        }
+                        if pair.count == 1 { Color.clear.gridCellUnsizedAxes([.horizontal, .vertical]) }
                     }
-                    .padding(.horizontal, Spacing.m)
-                    .padding(.vertical, Spacing.s)
-                    .background(
-                        RoundedRectangle(cornerRadius: Radius.control, style: .continuous)
-                            .fill(isHighlighted ? Palette.accent.opacity(0.12) : Color.primary.opacity(0.04))
-                    )
-                    .overlay(
-                        RoundedRectangle(cornerRadius: Radius.control, style: .continuous)
-                            .strokeBorder(
-                                isHighlighted ? Palette.accent.opacity(0.32) : Color.primary.opacity(0.06),
-                                lineWidth: 0.75
-                            )
-                    )
                 }
             }
 
-            Text("Core Git stays free forever — no account required to try Pro for 14 days.")
+            Text(footnote)
                 .appFont(.caption)
                 .foregroundStyle(.tertiary)
-                .frame(maxWidth: .infinity, alignment: .center)
-                .padding(.top, Spacing.xxs)
+                .multilineTextAlignment(.center)
+                .frame(maxWidth: .infinity)
+                .padding(.top, Spacing.s)
         }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private var featurePairs: [[GraphEntitlement]] {
+        let items = GraphEntitlement.shippedProFeatures
+        return stride(from: 0, to: items.count, by: 2).map { Array(items[$0..<min($0 + 2, items.count)]) }
+    }
+
+    /// Icon, name and a short promise per capability. Hierarchy comes from
+    /// weight and opacity only; the capability that opened the sheet reads
+    /// at full strength while the rest sit one step back.
+    private func capabilityRow(_ item: GraphEntitlement) -> some View {
+        let isCurrent = item == feature
+        return HStack(alignment: .firstTextBaseline, spacing: Spacing.l) {
+            Image(systemName: item.symbol)
+                .appFont(.body, .medium)
+                .foregroundStyle(isCurrent ? .primary : .secondary)
+                .frame(width: 18)
+            VStack(alignment: .leading, spacing: Spacing.xxs) {
+                Text(item.title)
+                    .appFont(.control, .semibold)
+                    .foregroundStyle(.primary)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.9)
+                Text(item.tagline)
+                    .appFont(.detail)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(2)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+        .opacity(isCurrent ? 1 : 0.82)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .help(item.summary)
+        .accessibilityElement(children: .combine)
+        .accessibilityAddTraits(isCurrent ? .isSelected : [])
+    }
+
+    private var footnote: String {
+        licensing.trialEligibility == .eligible
+            ? "Try every Pro workflow free for 14 days. No account or card required."
+            : "One license, every Pro workflow. Core Git stays free."
     }
 
     private var keyEntrySlot: some View {
@@ -286,7 +278,7 @@ struct ProUpgradeSheet: View {
         HStack(spacing: Spacing.m) {
             switch phase {
             case .overview:
-                Button("Enter Key…") {
+                QuietLicenseLink(title: "I have a license key") {
                     licensing.clearError()
                     phase = .enterKey
                     Task { @MainActor in
@@ -294,8 +286,6 @@ struct ProUpgradeSheet: View {
                         isKeyFocused = true
                     }
                 }
-                .glassButtonStyle()
-                .pointingHandCursor()
 
                 Spacer(minLength: Spacing.m)
 
@@ -314,7 +304,7 @@ struct ProUpgradeSheet: View {
                             .keyboardShortcut(.defaultAction)
                             .pointingHandCursor()
                         } else if licensing.checkoutURL != nil {
-                            Button("Buy Graph Pro") {
+                            Button("Get Graph Pro") {
                                 licensing.openCheckout()
                             }
                             .glassButtonStyle(prominent: true)
@@ -438,35 +428,13 @@ struct ProFeatureGateView: View {
 
     var body: some View {
         VStack(spacing: Spacing.huge) {
-            ZStack {
-                Circle()
-                    .fill(
-                        RadialGradient(
-                            colors: [Palette.accent.opacity(0.18), .clear],
-                            center: .center,
-                            startRadius: 0,
-                            endRadius: 48
-                        )
-                    )
-                    .frame(width: 84, height: 84)
-                    .blur(radius: Spacing.s)
-
-                ZStack {
-                    RoundedRectangle(cornerRadius: Radius.panel, style: .continuous)
-                        .fill(Palette.accent.opacity(0.12))
-                        .frame(width: 58, height: 58)
-                        .glassCard(cornerRadius: Radius.panel, tint: Palette.accent)
-                    Image(systemName: feature.symbol)
-                        .appFont(.title, .semibold)
-                        .foregroundStyle(Palette.accent)
-                }
-            }
+            ProAppMark()
 
             VStack(spacing: Spacing.s) {
                 HStack(spacing: Spacing.s) {
                     Text(feature.title)
                         .appFont(.title, .bold)
-                    PlanBadge(text: "Pro", tint: Palette.accent)
+                    PlanBadge(text: "Pro")
                 }
 
                 Text(feature.summary)
@@ -507,5 +475,16 @@ struct ProFeatureGateView: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .padding(Spacing.huge)
+    }
+}
+
+/// The app's own icon, shown as-is on Pro surfaces.
+struct ProAppMark: View {
+    var body: some View {
+        Image(nsImage: NSApplication.shared.applicationIconImage)
+            .resizable()
+            .interpolation(.high)
+            .frame(width: Sizing.aboutIconSize, height: Sizing.aboutIconSize)
+            .accessibilityHidden(true)
     }
 }

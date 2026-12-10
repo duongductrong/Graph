@@ -51,6 +51,19 @@ enum GraphEntitlement: String, CaseIterable, Identifiable, Hashable, Sendable {
         }
     }
 
+    /// Short promise shown under the title in upgrade sheets.
+    var tagline: String {
+        switch self {
+        case .aiCommit: "Messages from your local CLI."
+        case .quickCommit: "Commit from anywhere."
+        case .mergeResolver: "Ours, theirs, and base."
+        case .interactiveRebase: "Drag to reorder and squash."
+        case .worktrees: "Many branches, one repo."
+        case .compare: "Any two refs, one window."
+        case .pullRequests: "Review pull requests inside Graph."
+        }
+    }
+
     var symbol: String {
         switch self {
         case .aiCommit: "sparkles"
