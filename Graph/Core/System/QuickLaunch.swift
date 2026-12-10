@@ -116,6 +116,7 @@ final class QuickLaunchStore {
         static let customAppPaths = "graph.quickLaunch.customAppPaths"
         static let preferredTerminalPath = "graph.quickLaunch.preferredTerminalPath"
         static let preferredEditorPath = "graph.quickLaunch.preferredEditorPath"
+        static let shortcutTerminalPath = "graph.quickLaunch.shortcutTerminalPath"
     }
 
     private let defaults: UserDefaults
@@ -127,6 +128,8 @@ final class QuickLaunchStore {
     private(set) var customApps: [QuickLaunchApp] = []
     private(set) var preferredTerminalPath: String?
     private(set) var preferredEditorPath: String?
+    /// The terminal Control-` opens, chosen in Settings. `nil` follows the last terminal used.
+    private(set) var shortcutTerminalPath: String?
 
     init(
         defaults: UserDefaults = .standard,
@@ -138,6 +141,7 @@ final class QuickLaunchStore {
         self.fileExists = fileExists
         self.preferredTerminalPath = defaults.string(forKey: Keys.preferredTerminalPath)
         self.preferredEditorPath = defaults.string(forKey: Keys.preferredEditorPath)
+        self.shortcutTerminalPath = defaults.string(forKey: Keys.shortcutTerminalPath)
         refreshInstalledApps()
     }
 
@@ -147,6 +151,25 @@ final class QuickLaunchStore {
             return match
         }
         return terminals.first
+    }
+
+    /// The terminal Control-` opens: the one fixed in Settings while it is installed, else the last terminal used.
+    var shortcutTerminal: QuickLaunchApp? {
+        if let shortcutTerminalPath,
+           let match = terminals.first(where: { $0.id == shortcutTerminalPath }) {
+            return match
+        }
+        return preferredTerminal
+    }
+
+    /// Fixes the terminal Control-` opens, or passes `nil` to follow the last terminal used.
+    func setShortcutTerminal(_ app: QuickLaunchApp?) {
+        shortcutTerminalPath = app?.id
+        if let app {
+            defaults.set(app.id, forKey: Keys.shortcutTerminalPath)
+        } else {
+            defaults.removeObject(forKey: Keys.shortcutTerminalPath)
+        }
     }
 
     var editorAndCustomApps: [QuickLaunchApp] {

@@ -245,6 +245,17 @@ struct GeneralSettingsView: View {
                 } label: {
                     SettingLabel("Terminal", detail: "Listed under Repository › Open In. Follows the last terminal you used.")
                 }
+                Picker(selection: Binding(get: { launcher.shortcutTerminalPath ?? "" }, set: { id in
+                    launcher.setShortcutTerminal(launcher.terminals.first(where: { $0.id == id }))
+                })) {
+                    Text("Last Used (\(preferred.name))").tag("")
+                    Divider()
+                    ForEach(launcher.terminals) { app in
+                        Text(app.name).tag(app.id)
+                    }
+                } label: {
+                    SettingLabel("Control-` opens", detail: "The terminal Repository › Open in Terminal uses. Last Used follows the terminal above.")
+                }
             }
             ForEach(launcher.customApps) { app in
                 HStack(spacing: Spacing.m) {

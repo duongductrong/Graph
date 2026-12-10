@@ -80,6 +80,12 @@ struct RepositoryCommands: Commands {
                 }
             }
             .disabled(store == nil)
+            // Opens the repository in the terminal chosen under Settings › General › Open In.
+            Button(launcher.shortcutTerminal.map { "Open in \($0.name)" } ?? "Open in Terminal") {
+                if let terminal = launcher.shortcutTerminal { launch(terminal) }
+            }
+            .keyboardShortcut("`", modifiers: .control)
+            .disabled(store == nil || launcher.shortcutTerminal == nil)
             Divider()
             Button("Fetch All") { run { await $0.fetch() } }
                 .keyboardShortcut("f", modifiers: [.command, .shift])

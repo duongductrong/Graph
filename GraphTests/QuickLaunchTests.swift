@@ -129,6 +129,46 @@ final class QuickLaunchTests: XCTestCase {
         XCTAssertEqual(store.preferredEditor?.name, "Cursor")
     }
 
+    func testShortcutTerminalIsIndependentOfLastUsed() {
+        var installed: [String: URL] = [
+            "com.apple.Terminal": URL(fileURLWithPath: "/System/Applications/Utilities/Terminal.app"),
+            "com.mitchellh.ghostty": URL(fileURLWithPath: "/Applications/Ghostty.app")
+        ]
+        let store = QuickLaunchStore(
+            defaults: defaults,
+            resolveBundleID: { installed[$0] },
+            fileExists: { path in installed.values.contains { $0.path == path } }
+        )
+        let terminal = store.terminals.first { $0.name == "Terminal" }!
+        let ghostty = store.terminals.first { $0.name == "Ghostty" }!
+
+        // Unset: follows the last terminal used.
+        store.noteLaunched(ghostty)
+        XCTAssertEqual(store.shortcutTerminal?.name, "Ghostty")
+
+        // Fixed: launching another terminal does not move it.
+        store.setShortcutTerminal(terminal)
+        store.noteLaunched(ghostty)
+        XCTAssertEqual(store.shortcutTerminal?.name, "Terminal")
+
+        // Persists across stores.
+        let reloaded = QuickLaunchStore(
+            defaults: defaults,
+            resolveBundleID: { installed[$0] },
+            fileExists: { path in installed.values.contains { $0.path == path } }
+        )
+        XCTAssertEqual(reloaded.shortcutTerminal?.name, "Terminal")
+
+        // Uninstalled: falls back to the last terminal used.
+        installed.removeValue(forKey: "com.apple.Terminal")
+        store.refreshInstalledApps()
+        XCTAssertEqual(store.shortcutTerminal?.name, "Ghostty")
+
+        // Cleared: follows the last terminal used again.
+        store.setShortcutTerminal(nil)
+        XCTAssertNil(store.shortcutTerminalPath)
+    }
+
     func testDisplayNameStripsAppExtension() {
         let url = URL(fileURLWithPath: "/Applications/My Custom Editor.app")
         XCTAssertEqual(QuickLaunchApp.displayName(for: url), "My Custom Editor")
