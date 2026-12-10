@@ -22,19 +22,24 @@ struct RepositoryToolbar: ToolbarContent {
         }
 
         ToolbarItemGroup(placement: .primaryAction) {
+            // While an operation runs its button stays enabled: a click shows its progress, with Cancel.
             Button {
-                Task { await store.fetch() }
+                if isFetching { store.remoteOperationPopover = .fetch } else { Task { await store.fetch() } }
             } label: {
                 toolbarIcon("Fetch", symbol: "arrow.triangle.2.circlepath", loading: isFetching)
             }
-            .disabled(isFetching)
-            .overlay { toolbarSpinner(visible: isFetching) }
-            .help(isFetching ? "Fetching…" : "Fetch all remotes (⇧⌘F)")
-            .pointingHandCursor(!isFetching)
+            .overlay { if isFetching { RemoteOperationIndicator(operation: store.remoteOperations[.fetch]) } }
+            .help(isFetching ? "Fetching… Click for progress or to cancel." : "Fetch all remotes (⇧⌘F)")
+            .pointingHandCursor()
+            .popover(isPresented: popoverBinding(.fetch), arrowEdge: .bottom) { progressPopover(.fetch) }
 
             Menu {
-                ForEach(GitRepository.PullMode.allCases) { mode in
-                    Button("Pull (\(mode.title))") { Task { await store.pull(mode) } }
+                if isPulling {
+                    runningItems(.pull)
+                } else {
+                    ForEach(GitRepository.PullMode.allCases) { mode in
+                        Button("Pull (\(mode.title))") { Task { await store.pull(mode) } }
+                    }
                 }
                 Divider()
                 Picker("Default Pull Behavior", selection: $pullModeRaw) {
@@ -43,26 +48,34 @@ struct RepositoryToolbar: ToolbarContent {
             } label: {
                 remoteLabel("Pull", symbol: "arrow.down", count: store.status.behind, loading: isPulling)
             } primaryAction: {
-                Task { await store.pull() }
+                if isPulling { store.remoteOperationPopover = .pull } else { Task { await store.pull() } }
             }
-            .disabled(isPulling)
-            .overlay(alignment: .leading) { toolbarSpinner(visible: isPulling, leading: 10) }
-            .help(isPulling ? "Pulling…" : pullHelp)
-            .pointingHandCursor(!isPulling)
+            .overlay(alignment: .leading) {
+                if isPulling { RemoteOperationIndicator(operation: store.remoteOperations[.pull], leading: 10) }
+            }
+            .help(isPulling ? "Pulling… Click for progress or to cancel." : pullHelp)
+            .pointingHandCursor()
+            .popover(isPresented: popoverBinding(.pull), arrowEdge: .bottom) { progressPopover(.pull) }
 
             Menu {
-                Button("Push") { Task { await store.push() } }
-                Button("Force Push (with Lease)…") { store.confirmForcePush = true }
-                    .disabled(store.status.branch == nil)
+                if isPushing {
+                    runningItems(.push)
+                } else {
+                    Button("Push") { Task { await store.push() } }
+                    Button("Force Push (with Lease)…") { store.confirmForcePush = true }
+                        .disabled(store.status.branch == nil)
+                }
             } label: {
                 remoteLabel("Push", symbol: "arrow.up", count: store.status.ahead, loading: isPushing)
             } primaryAction: {
-                Task { await store.push() }
+                if isPushing { store.remoteOperationPopover = .push } else { Task { await store.push() } }
             }
-            .disabled(isPushing)
-            .overlay(alignment: .leading) { toolbarSpinner(visible: isPushing, leading: 10) }
-            .help(isPushing ? "Pushing…" : pushHelp)
-            .pointingHandCursor(!isPushing)
+            .overlay(alignment: .leading) {
+                if isPushing { RemoteOperationIndicator(operation: store.remoteOperations[.push], leading: 10) }
+            }
+            .help(isPushing ? "Pushing… Click for progress or to cancel." : pushHelp)
+            .pointingHandCursor()
+            .popover(isPresented: popoverBinding(.push), arrowEdge: .bottom) { progressPopover(.push) }
         }
 
         ToolbarItemGroup(placement: .primaryAction) {
@@ -112,6 +125,31 @@ struct RepositoryToolbar: ToolbarContent {
                 .pointingHandCursor(!isRefreshing)
             }
         }
+    }
+
+    private func popoverBinding(_ action: RepositoryStore.ToolbarAction) -> Binding<Bool> {
+        Binding(get: { store.remoteOperationPopover == action && store.remoteOperations[action] != nil },
+                set: { if !$0, store.remoteOperationPopover == action { store.remoteOperationPopover = nil } })
+    }
+
+    @ViewBuilder
+    private func progressPopover(_ action: RepositoryStore.ToolbarAction) -> some View {
+        if let operation = store.remoteOperations[action] {
+            RemoteOperationPopover(operation: operation) {
+                store.remoteOperationPopover = nil
+                store.showRemoteLog(for: action)
+            }
+        }
+    }
+
+    /// Menu items of a busy Pull or Push button.
+    @ViewBuilder
+    private func runningItems(_ action: RepositoryStore.ToolbarAction) -> some View {
+        let operation = store.remoteOperations[action]
+        Button("Show Progress") { store.remoteOperationPopover = action }
+        Button("Show Log") { store.showRemoteLog(for: action) }
+        Button("Cancel \(operation?.title ?? "")") { store.cancelRemoteOperation(action) }
+            .disabled(operation?.canCancel != true || operation?.cancelledByUser == true)
     }
 
     @ViewBuilder

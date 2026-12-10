@@ -13,6 +13,8 @@ enum ToastAction: Hashable {
     case retry
     case undoAction(UUID)
     case copyDetails
+    /// The full output of the last fetch, pull or push.
+    case showLog
 
     var title: String {
         switch self {
@@ -26,6 +28,7 @@ enum ToastAction: Hashable {
         case .retry: "Retry"
         case .undoAction: "Undo"
         case .copyDetails: "Copy Details"
+        case .showLog: "Show Log"
         }
     }
 }
@@ -122,6 +125,9 @@ extension RepositoryStore {
         case .copyDetails:
             copyToPasteboard(toast.details ?? toast.message)
             info("Copied error details")
+        case .showLog:
+            self.toast = nil
+            showRemoteLog()
         }
     }
 

@@ -131,7 +131,8 @@ struct GitRunner: Sendable {
     @discardableResult
     func runCancellable(_ args: [String], stdin: String? = nil, environment: [String: String] = [:],
                         timeout: TimeInterval? = nil,
-                        onErrorOutput: (@Sendable (String) -> Void)? = nil) async throws -> String {
+                        onErrorOutput: (@Sendable (String) -> Void)? = nil,
+                        onOutput: (@Sendable (String) -> Void)? = nil) async throws -> String {
         let session = AskpassSession.current
         let result = try await ProcessRunner.run(executable: GitRunner.gitPath,
                                                  arguments: GitRunner.baseArguments + args,
@@ -140,10 +141,14 @@ struct GitRunner: Sendable {
                                                  timeout: timeout,
                                                  // Time spent waiting for the user's answer doesn't count.
                                                  isTimeoutPaused: { session?.isPrompting ?? false },
-                                                 onErrorOutput: onErrorOutput)
+                                                 onErrorOutput: onErrorOutput,
+                                                 onOutput: onOutput)
         guard result.status == 0 else {
-            throw GitError(command: args.joined(separator: " "), status: result.status,
-                           stderr: result.stderr.isEmpty ? result.stdout : result.stderr)
+            // Progress lines share stderr with the failure: keep only the failure, so it is classified and shown
+            // as without `--progress`. Some failures (merge conflicts) are reported on stdout only.
+            let stderr = TransferProgress.removing(from: result.stderr)
+            let detail = stderr.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? result.stdout : stderr
+            throw GitError(command: args.joined(separator: " "), status: result.status, stderr: detail)
         }
         return result.stdout
     }

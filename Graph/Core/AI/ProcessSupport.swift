@@ -104,7 +104,7 @@ enum ProcessRunner {
 
     /// Runs a child process off the main actor. Cancelling the calling task terminates the process
     /// and throws `CancellationError`; exceeding `timeout` terminates it and throws `ProcessRunError.timedOut`.
-    /// `onErrorOutput` receives stderr as it arrives (progress), on a background queue.
+    /// `onErrorOutput` and `onOutput` receive stderr and stdout as they arrive (progress), on background threads.
     static func run(executable: String,
                     arguments: [String],
                     environment: [String: String],
@@ -112,7 +112,8 @@ enum ProcessRunner {
                     stdin: String? = nil,
                     timeout: TimeInterval?,
                     isTimeoutPaused: (@Sendable () -> Bool)? = nil,
-                    onErrorOutput: (@Sendable (String) -> Void)? = nil) async throws -> ProcessOutput {
+                    onErrorOutput: (@Sendable (String) -> Void)? = nil,
+                    onOutput: (@Sendable (String) -> Void)? = nil) async throws -> ProcessOutput {
         _ = ignoreSIGPIPE
         try Task.checkCancellation()
         let control = ProcessControl()
@@ -152,7 +153,18 @@ enum ProcessRunner {
                     let outBox = DataBox(), errBox = DataBox()
                     let group = DispatchGroup()
                     // Not on the dispatch pool: this block holds one of its threads while it waits for them.
-                    group.spawnThread { outBox.append(out.fileHandleForReading.readDataToEndOfFile()) }
+                    group.spawnThread {
+                        if let onOutput {
+                            while true {
+                                let chunk = out.fileHandleForReading.availableData
+                                if chunk.isEmpty { break }
+                                outBox.append(chunk)
+                                onOutput(String(decoding: chunk, as: UTF8.self))
+                            }
+                        } else {
+                            outBox.append(out.fileHandleForReading.readDataToEndOfFile())
+                        }
+                    }
                     group.spawnThread {
                         while true {
                             let chunk = err.fileHandleForReading.availableData

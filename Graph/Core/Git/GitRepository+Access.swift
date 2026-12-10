@@ -47,31 +47,3 @@ extension GitRepository {
         return value.isEmpty ? nil : value
     }
 }
-
-/// One line of `git clone --progress`.
-struct CloneProgress: Equatable, Sendable {
-    let phase: String
-    let fraction: Double
-
-    private static let linePattern = #"^(?:remote: )?([A-Z][A-Za-z ]+):\s+(\d{1,3})%"#
-
-    /// The last progress line in a chunk of stderr (git redraws a line with carriage returns).
-    static func latest(in chunk: String) -> CloneProgress? {
-        guard let regex = try? NSRegularExpression(pattern: linePattern) else { return nil }
-        for line in chunk.split(whereSeparator: \.isNewline).reversed() {
-            let s = String(line)
-            guard let m = regex.firstMatch(in: s, range: NSRange(s.startIndex..., in: s)),
-                  let phase = Range(m.range(at: 1), in: s), let percent = Range(m.range(at: 2), in: s),
-                  let value = Double(s[percent]) else { continue }
-            return CloneProgress(phase: String(s[phase]), fraction: min(value / 100, 1))
-        }
-        return nil
-    }
-
-    /// Stderr without progress lines.
-    static func removing(from stderr: String) -> String {
-        stderr.split(whereSeparator: \.isNewline)
-            .filter { latest(in: String($0)) == nil }
-            .joined(separator: "\n")
-    }
-}

@@ -104,6 +104,11 @@ struct RepositoryCommands: Commands {
                 .disabled(store == nil || store?.isRunning(.push) == true)
             Button("Force Push (with Lease)…") { store?.confirmForcePush = true }
                 .disabled(store?.status.branch == nil || store?.isRunning(.push) == true)
+            Button("Stop Fetch, Pull or Push") { store?.cancelRemoteOperations() }
+                .keyboardShortcut(".", modifiers: .command)
+                .disabled(store?.canCancelRemoteOperation != true)
+            Button("Show Remote Log") { store?.showRemoteLog() }
+                .disabled(store?.hasRemoteLog != true)
             Menu("Remotes") {
                 Button("Add Remote…") { store?.presentAddRemote() }
                 Button("SSH Key…") { store?.presentSSHKey() }

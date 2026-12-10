@@ -543,6 +543,9 @@ private struct RepositoryPrompts: View {
             } message: {
                 Text("Undoing a pushed commit rewrites history. You'll need to force push afterwards, and anyone who pulled it will be affected.")
             }
+            .sheet(item: $store.remoteLogSheet) { log in
+                RemoteLogSheet(log: log)
+            }
             .sheet(item: $store.remoteEditor) { mode in
                 RemoteEditorSheet(store: store, mode: mode)
             }

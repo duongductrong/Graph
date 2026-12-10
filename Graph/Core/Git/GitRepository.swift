@@ -809,21 +809,63 @@ struct GitRepository: Sendable {
     }
 
     /// Without `prune` the flag is left off, so git's own `fetch.prune` setting decides.
-    func fetch(prune: Bool = true) async throws { try await git.run(["fetch", "--all"] + (prune ? ["--prune"] : [])) }
+    /// Like every foreground remote operation, cancelling the calling task stops git (`CancellationError`).
+    func fetch(prune: Bool = true, progress: RemoteOpHandler? = nil) async throws {
+        try await runRemote(["fetch", "--all"] + (prune ? ["--prune"] : []), progress: progress)
+    }
 
     /// Non-interactive background fetch with a timeout; never prompts for credentials and cancels cleanly.
     func fetchSilent(prune: Bool = true, timeout: TimeInterval = 45) async throws {
         try await git.runCancellable(["fetch", "--all"] + (prune ? ["--prune"] : []), timeout: timeout)
     }
 
-    func fetch(remote: String, prune: Bool = true) async throws {
-        try await git.run(["fetch"] + (prune ? ["--prune"] : []) + ["--", remote])
+    func fetch(remote: String, prune: Bool = true, progress: RemoteOpHandler? = nil) async throws {
+        try await runRemote(["fetch"] + (prune ? ["--prune"] : []) + ["--", remote], progress: progress)
     }
 
-    func pull(mode: PullMode = .merge) async throws {
+    func pull(mode: PullMode = .merge, progress: RemoteOpHandler? = nil) async throws {
         var args = ["pull", mode.flag]
         if mode == .merge { args.append("--no-edit") }
-        try await git.run(args)
+        try await runRemote(args, progress: progress)
+    }
+
+    /// Runs a command that talks to a remote. No timeout: the user cancels a hang. With a `progress` handler git
+    /// is asked for `--progress`, and its output is streamed to it line by line, redacted.
+    private func runRemote(_ args: [String], progress: RemoteOpHandler?) async throws {
+        guard let progress, let command = args.first else {
+            try await git.runCancellable(args)
+            return
+        }
+        let parser = RemoteOutputParser(handler: progress)
+        defer { parser.finish() }
+        try await git.runCancellable([command, "--progress"] + args.dropFirst(),
+                                     onErrorOutput: parser.stderr, onOutput: parser.stdout)
+    }
+
+    /// Absolute path of a file in this worktree's git directory, such as `FETCH_HEAD`.
+    func gitPath(_ name: String) async -> URL? {
+        guard let path = try? await git.run(["rev-parse", "--path-format=absolute", "--git-path", name])
+            .trimmingCharacters(in: .whitespacesAndNewlines), !path.isEmpty else { return nil }
+        return URL(fileURLWithPath: path)
+    }
+
+    /// Lock files under the common git directory that were created at or after `date`: those a stopped remote
+    /// operation may have left behind (a killed git can't clean up). Doesn't look at `index.lock`: fetch and
+    /// push never take it, and pull is only stopped before it merges.
+    func remoteOperationLocks(since date: Date) async -> [URL] {
+        guard let common = try? await git.run(["rev-parse", "--path-format=absolute", "--git-common-dir"])
+            .trimmingCharacters(in: .whitespacesAndNewlines), !common.isEmpty else { return [] }
+        let root = URL(fileURLWithPath: common, isDirectory: true)
+        let fm = FileManager.default
+        var candidates = ["packed-refs.lock", "shallow.lock", "FETCH_HEAD.lock", "config.lock"]
+            .map { root.appendingPathComponent($0) }
+        if let walker = fm.enumerator(at: root.appendingPathComponent("refs"), includingPropertiesForKeys: nil) {
+            for case let file as URL in walker where file.pathExtension == "lock" { candidates.append(file) }
+        }
+        return candidates.filter { file in
+            guard let modified = (try? fm.attributesOfItem(atPath: file.path))?[.modificationDate] as? Date else { return false }
+            return modified >= date.addingTimeInterval(-1)
+        }
     }
 
     /// Upstream of a local branch as `remote/branch`, or nil when it has none.
@@ -856,26 +898,26 @@ struct GitRepository: Sendable {
     /// Pushes the current branch. Branches without an upstream are published with `--set-upstream`
     /// to their default remote. Returns the upstream that was newly configured, if any.
     @discardableResult
-    func push(forceWithLease: Bool = false) async throws -> String? {
+    func push(forceWithLease: Bool = false, progress: RemoteOpHandler? = nil) async throws -> String? {
         guard let branch = try await currentBranch() else {
             throw GitError(command: "push", status: 1, stderr: "HEAD is detached. Check out a branch before pushing.")
         }
         var args = ["push"]
         if forceWithLease { args.append("--force-with-lease") }
         if try await upstream(of: branch) != nil {
-            try await git.run(args)
+            try await runRemote(args, progress: progress)
             return nil
         }
         let remote = try await defaultRemote(for: branch)
         args += ["--set-upstream", remote, branch]
-        try await git.run(args)
+        try await runRemote(args, progress: progress)
         return "\(remote)/\(branch)"
     }
 
     /// Pushes `branch` to `remote` and sets it as upstream (sidebar "Push (Set Upstream)").
-    func push(setUpstream branch: String) async throws {
+    func push(setUpstream branch: String, progress: RemoteOpHandler? = nil) async throws {
         let remote = try await defaultRemote(for: branch)
-        try await git.run(["push", "--set-upstream", remote, branch])
+        try await runRemote(["push", "--set-upstream", remote, branch], progress: progress)
     }
 
     func rebase(onto ref: String) async throws { try await git.run(["rebase", ref]) }

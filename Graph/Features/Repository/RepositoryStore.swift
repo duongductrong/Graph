@@ -220,6 +220,13 @@ final class RepositoryStore {
     var busyOperation: String?             // "Checking out…" etc. (non-toolbar operations shown in the center pill)
     private var runningToolbarActions: [ToolbarAction: Int] = [:]
     var toast: Toast?
+    /// Fetch, pull and push while they run: progress, log and Cancel. At most one per action.
+    private(set) var remoteOperations: [ToolbarAction: RemoteOperation] = [:]
+    /// The log of the last fetch, pull or push, for "Show Log" after it ended.
+    private(set) var lastRemoteLog: RemoteOperationLog?
+    var remoteLogSheet: RemoteOperationLog?
+    /// The toolbar button whose progress popover is open.
+    var remoteOperationPopover: ToolbarAction?
 
     func isRunning(_ action: ToolbarAction) -> Bool {
         (runningToolbarActions[action] ?? 0) > 0
@@ -953,6 +960,8 @@ final class RepositoryStore {
     func perform(_ label: String, success: String? = nil, reload scope: ReloadScope = .full,
                  remote: String? = nil, failurePrefix: String? = nil,
                  toolbarAction: ToolbarAction? = nil,
+                 operation: RemoteOperation? = nil,
+                 retry retryOverride: (@MainActor () async -> Void)? = nil,
                  _ op: @escaping @Sendable (GitRepository) async throws -> Void) async -> Bool {
         if let toolbarAction {
             beginToolbarAction(toolbarAction)
@@ -976,8 +985,21 @@ final class RepositoryStore {
         let startedAt = ContinuousClock.now
         do {
             let repo = repo
-            try await AskpassSession.interactive(scope: .window, label: "\(name) · \(label)",
-                                                 onUnsaved: { unsavedHost = $0 }) { try await op(repo) }
+            let askpassLabel = "\(name) · \(label)"
+            if let operation {
+                // Its own task, so Cancel can stop it without stopping whoever awaits `perform`.
+                let task = Task { @MainActor () -> String? in
+                    var host: String?
+                    try await AskpassSession.interactive(scope: .window, label: askpassLabel,
+                                                         onUnsaved: { host = $0 }) { try await op(repo) }
+                    return host
+                }
+                operation.attach { task.cancel() }
+                unsavedHost = try await withTaskCancellationHandler { try await task.value } onCancel: { task.cancel() }
+            } else {
+                try await AskpassSession.interactive(scope: .window, label: askpassLabel,
+                                                     onUnsaved: { unsavedHost = $0 }) { try await op(repo) }
+            }
             succeeded = true
             if toolbarAction == .fetch || toolbarAction == .pull {
                 lastFetchedAt = Date()
@@ -985,12 +1007,26 @@ final class RepositoryStore {
             if let success { toast = Toast(kind: .success, message: success) }
             if let unsavedHost { toast = .unsavedSignIn(host: unsavedHost) }
         } catch is CancellationError {
-            // The user dismissed a sign-in: nothing to report.
+            if let operation, operation.cancelledByUser {
+                await clearStaleLocks(after: operation)
+                toast = Toast(kind: .info, message: operation.action == .push
+                              ? "Push cancelled. It may have reached the remote: check the ahead count."
+                              : "\(operation.title) cancelled",
+                              actions: [.showLog])
+            }
+            // Otherwise the user dismissed a sign-in: nothing to report.
         } catch {
             failed = true
             failureDetail = error.localizedDescription
-            show(error, remote: remote, prefix: failurePrefix) { [weak self] in
+            show(error, remote: remote, prefix: failurePrefix, retry: retryOverride ?? { [weak self] in
                 await self?.perform(label, success: success, reload: scope, remote: remote, failurePrefix: failurePrefix, toolbarAction: toolbarAction, op)
+            })
+            if operation != nil, var shown = toast, shown.kind == .error {
+                // Before "Copy Details", which sits apart at the end.
+                if let i = shown.actions.firstIndex(of: .copyDetails) { shown.actions.insert(.showLog, at: i) }
+                else { shown.actions.append(.showLog) }
+                if shown.details == nil { shown.details = (error as? GitError)?.rawMessage }
+                toast = shown
             }
         }
         switch scope {
@@ -1161,22 +1197,23 @@ final class RepositoryStore {
 
     func fetch() async {
         let prune = GitSettings.prunesOnFetch()
-        await perform("Fetching…", success: "Fetched all remotes", toolbarAction: .fetch) { try await $0.fetch(prune: prune) }
+        await performRemote(.fetch, "Fetching…", success: "Fetched all remotes") { try await $0.fetch(prune: prune, progress: $1) }
     }
 
     func fetch(remote name: String, failurePrefix: String? = nil) async {
         let prune = GitSettings.prunesOnFetch()
-        await perform("Fetching \(name)…", success: "Fetched \(name)", remote: name, failurePrefix: failurePrefix, toolbarAction: .fetch) {
-            try await $0.fetch(remote: name, prune: prune)
+        await performRemote(.fetch, "Fetching \(name)…", success: "Fetched \(name)", remote: name, failurePrefix: failurePrefix) {
+            try await $0.fetch(remote: name, prune: prune, progress: $1)
         }
     }
 
     func pull(_ mode: GitRepository.PullMode? = nil) async {
         let mode = mode ?? pullMode
-        await perform("Pulling (\(mode.title.lowercased()))…", success: "Pulled", toolbarAction: .pull) { try await $0.pull(mode: mode) }
+        await performRemote(.pull, "Pulling (\(mode.title.lowercased()))…", success: "Pulled") { try await $0.pull(mode: mode, progress: $1) }
     }
 
     func push(forceWithLease: Bool = false) async {
+        guard remoteOperations[.push] == nil else { return }
         if remotes.isEmpty {
             let liveRemotes = (try? await repo.remoteInfos()) ?? []
             if liveRemotes.isEmpty {
@@ -1187,16 +1224,87 @@ final class RepositoryStore {
             remotes = liveRemotes
         }
         let publishing = status.upstream == nil
-        await perform(forceWithLease ? "Force pushing…" : "Pushing…",
-                      success: forceWithLease ? "Force pushed" : (publishing ? "Pushed and set upstream" : "Pushed"),
-                      toolbarAction: .push) {
-            try await $0.push(forceWithLease: forceWithLease)
+        await performRemote(.push, forceWithLease ? "Force pushing…" : "Pushing…",
+                            success: forceWithLease ? "Force pushed" : (publishing ? "Pushed and set upstream" : "Pushed")) {
+            try await $0.push(forceWithLease: forceWithLease, progress: $1)
         }
     }
 
     func push(setUpstream branch: String) async {
-        await perform("Pushing…", success: "Pushed \(branch)", toolbarAction: .push) {
-            try await $0.push(setUpstream: branch)
+        await performRemote(.push, "Pushing…", success: "Pushed \(branch)") {
+            try await $0.push(setUpstream: branch, progress: $1)
+        }
+    }
+
+    /// Runs a fetch, pull or push with live progress, Cancel and a log. A second request for an action that is
+    /// already running is ignored, so Cancel always has one operation to stop.
+    @discardableResult
+    func performRemote(_ action: ToolbarAction, _ label: String, success: String? = nil,
+                       remote: String? = nil, failurePrefix: String? = nil,
+                       _ op: @escaping @Sendable (GitRepository, @escaping RemoteOpHandler) async throws -> Void) async -> Bool {
+        guard remoteOperations[action] == nil else {
+            // Already running (a menu, the sidebar, a shortcut): show it instead.
+            remoteOperationPopover = action
+            return false
+        }
+        let operation = RemoteOperation(action: action, label: label)
+        remoteOperations[action] = operation
+        if action == .pull { operation.fetchHead = await repo.gitPath("FETCH_HEAD") }
+        defer {
+            lastRemoteLog = operation.log
+            remoteOperations[action] = nil
+            if remoteOperationPopover == action { remoteOperationPopover = nil }
+        }
+        let handler = operation.handler
+        return await perform(label, success: success, remote: remote, failurePrefix: failurePrefix,
+                             toolbarAction: action, operation: operation,
+                             retry: { [weak self] in
+                                 await self?.performRemote(action, label, success: success, remote: remote,
+                                                           failurePrefix: failurePrefix, op)
+                             }) { try await op($0, handler) }
+    }
+
+    func cancelRemoteOperation(_ action: ToolbarAction) {
+        remoteOperations[action]?.cancel()
+    }
+
+    /// ⌘.: stops every running fetch, pull and push of this tab that can be stopped.
+    func cancelRemoteOperations() {
+        for operation in remoteOperations.values { operation.cancel() }
+    }
+
+    var canCancelRemoteOperation: Bool {
+        remoteOperations.values.contains { $0.canCancel && !$0.cancelledByUser }
+    }
+
+    var hasRemoteLog: Bool { lastRemoteLog != nil || !remoteOperations.isEmpty }
+
+    /// The running operation's log, or the last one's.
+    func showRemoteLog(for action: ToolbarAction? = nil) {
+        if let running = action.flatMap({ remoteOperations[$0] }) ?? remoteOperations.values.first {
+            remoteLogSheet = running.log
+        } else {
+            remoteLogSheet = lastRemoteLog
+        }
+    }
+
+    /// git removes its lock files when stopped with SIGTERM, but not after the SIGKILL that follows if it
+    /// ignores that. Removes locks the stopped operation created, unless another operation of this tab is running
+    /// and may own them.
+    private func clearStaleLocks(after operation: RemoteOperation) async {
+        // Give a terminating git a moment to clean up after itself.
+        try? await Task.sleep(for: .milliseconds(300))
+        let locks = await repo.remoteOperationLocks(since: operation.startedAt)
+        guard !locks.isEmpty else { return }
+        let othersRunning = busyOperation != nil || runningToolbarActions.keys.contains { $0 != operation.action }
+        if othersRunning {
+            operation.buffer.append(line: "Left in place, another operation is running: "
+                                    + locks.map(\.lastPathComponent).joined(separator: ", "))
+            return
+        }
+        for lock in locks {
+            try? FileManager.default.removeItem(at: lock)
+            operation.buffer.append(line: "Removed stale lock \(lock.path)")
         }
     }
 
