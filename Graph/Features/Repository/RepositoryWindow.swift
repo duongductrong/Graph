@@ -70,6 +70,23 @@ struct WorkspaceWindow: View {
                     }
                 }
         )
+        // Folders opened from Finder, the Dock or the CLI that need an answer or couldn't be opened.
+        .alert(folderPromptTitle, isPresented: folderPromptBinding, presenting: workspace.folderPrompt) { prompt in
+            switch prompt {
+            case .initialize(let folder):
+                Button("Initialize Repository") { Task { await workspace.initializeRepository(at: folder) } }
+                Button("Cancel", role: .cancel) {}
+            case .error:
+                Button("OK", role: .cancel) {}
+            }
+        } message: { prompt in
+            switch prompt {
+            case .initialize:
+                Text("Graph can start tracking this folder with Git on a “main” branch. Your existing files are left as they are.")
+            case .error(_, let message):
+                Text(message)
+            }
+        }
         .sheet(item: $workspace.activeSheet) { sheet in
             let defaultParent = workspace.activeStore?.repo.url.deletingLastPathComponent()
                 ?? appState.recentRepositories.first?.deletingLastPathComponent()
@@ -92,6 +109,18 @@ struct WorkspaceWindow: View {
         }
     }
 
+    private var folderPromptTitle: String {
+        switch workspace.folderPrompt {
+        case .initialize(let folder): "“\(folder.lastPathComponent)” isn't a Git repository"
+        case .error(let title, _): title
+        case nil: ""
+        }
+    }
+
+    private var folderPromptBinding: Binding<Bool> {
+        Binding(get: { workspace.folderPrompt != nil }, set: { if !$0 { workspace.folderPrompt = nil } })
+    }
+
     @MainActor private static var handledLaunchArgument = false
 
     /// Supports `open -a Graph --env GRAPH_OPEN_REPO=/path/to/repo`.
@@ -101,7 +130,7 @@ struct WorkspaceWindow: View {
         var isDir: ObjCBool = false
         guard let path = ProcessInfo.processInfo.environment["GRAPH_OPEN_REPO"],
               FileManager.default.fileExists(atPath: path, isDirectory: &isDir), isDir.boolValue else { return }
-        workspace.openRepositoryReplacingNewTab(URL(fileURLWithPath: path))
+        Task { await workspace.openFolder(URL(fileURLWithPath: path)) }
     }
 }
 

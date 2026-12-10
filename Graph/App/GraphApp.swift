@@ -28,7 +28,9 @@ struct GraphApp: App {
         }
         .defaultSize(width: 1440, height: 900)
         .windowToolbarStyle(.unified(showsTitle: false))
-        .handlesExternalEvents(matching: ["open", "open-repo"])
+        // `graph://open…` links, and folders dropped on the Dock icon or opened with Finder's Open With. The
+        // delegate's `application(_:open:)` does the work; matching here only keeps SwiftUI from creating windows.
+        .handlesExternalEvents(matching: ["graph://open", "file://"])
         .commands {
             GraphCommands(sharedWorkspace: workspace)
             RepositoryCommands()
@@ -50,6 +52,8 @@ struct GraphApp: App {
         }
         .defaultSize(width: 1400, height: 860)
         .windowToolbarStyle(.unified(showsTitle: true))
+        // Opened only with `openWindow(value:)`: an external event must never create an empty one.
+        .handlesExternalEvents(matching: [])
 
         WindowGroup("Compare", id: "compare", for: CompareRequest.self) { $request in
             if let request {
@@ -63,6 +67,8 @@ struct GraphApp: App {
         }
         .defaultSize(width: 1440, height: 880)
         .windowToolbarStyle(.unified(showsTitle: true))
+        // Opened only with `openWindow(value:)`: an external event must never create an empty one.
+        .handlesExternalEvents(matching: [])
 
         #if DEBUG
         Window("Design System", id: DesignSystemWindow.id) {
@@ -107,6 +113,11 @@ final class GraphAppDelegate: NSObject, NSApplicationDelegate {
     func application(_ application: NSApplication, open urls: [URL]) {
         let isColdLaunch = Date().timeIntervalSince(launchedAt) < 1.5
         for url in urls {
+            // A folder (or a file inside a repository) from the Dock icon, Finder's Open With or `open -a`.
+            if url.isFileURL {
+                openFolder(url)
+                continue
+            }
             guard let deepLink = GraphDeepLink.parse(url) else { continue }
             switch deepLink {
             case .quickCommit(let path):
@@ -115,13 +126,76 @@ final class GraphAppDelegate: NSObject, NSApplicationDelegate {
                 }
                 QuickCommitController.shared.present(repoURL: path)
             case .openRepo(let path):
-                WorkspaceStore.shared.openRepositoryReplacingNewTab(path)
-                QuickCommitController.shared.activateWorkspaceWindow()
+                openFolder(path)
             case .activateLicense(let key):
                 QuickCommitController.shared.activateWorkspaceWindow()
                 LicenseStore.shared.handleActivateDeepLink(key: key)
             }
         }
+    }
+}
+
+extension GraphAppDelegate {
+    /// Brings the workspace forward and opens `url` there, resolved to its repository root.
+    @MainActor
+    func openFolder(_ url: URL) {
+        QuickCommitController.shared.activateWorkspaceWindow()
+        Task { @MainActor in await WorkspaceStore.shared.openFolder(url) }
+    }
+
+    /// The Dock icon's menu: recent repositories (named as the tab strip names them), then New Tab and Open.
+    /// Built fresh from `AppState`'s Recents on every right-click, the only recents list Graph keeps.
+    @MainActor
+    func applicationDockMenu(_ sender: NSApplication) -> NSMenu? {
+        let menu = NSMenu()
+        for entry in DockMenuModel.entries(from: AppState.shared.recentRepositories) {
+            let item = NSMenuItem(title: entry.title, action: #selector(openRecentFromDock(_:)), keyEquivalent: "")
+            item.target = self
+            item.representedObject = entry.url
+            item.toolTip = (entry.url.path as NSString).abbreviatingWithTildeInPath
+            let icon = NSWorkspace.shared.icon(forFile: entry.url.path)
+            icon.size = NSSize(width: 16, height: 16)
+            item.image = icon
+            menu.addItem(item)
+        }
+        if !menu.items.isEmpty { menu.addItem(.separator()) }
+        let newTab = NSMenuItem(title: "New Tab", action: #selector(newTabFromDock(_:)), keyEquivalent: "")
+        newTab.target = self
+        menu.addItem(newTab)
+        let open = NSMenuItem(title: "Open Repository…", action: #selector(openRepositoryFromDock(_:)), keyEquivalent: "")
+        open.target = self
+        menu.addItem(open)
+        return menu
+    }
+
+    @MainActor @objc private func openRecentFromDock(_ sender: NSMenuItem) {
+        guard let url = sender.representedObject as? URL else { return }
+        openFolder(url)
+    }
+
+    @MainActor @objc private func newTabFromDock(_ sender: NSMenuItem) {
+        QuickCommitController.shared.activateWorkspaceWindow()
+        WorkspaceStore.shared.openNewTab()
+    }
+
+    @MainActor @objc private func openRepositoryFromDock(_ sender: NSMenuItem) {
+        QuickCommitController.shared.activateWorkspaceWindow()
+        WorkspaceStore.shared.presentOpenRepository()
+    }
+}
+
+/// What the Dock menu lists: existing recent repositories, at most `limit`, with tab-strip titles.
+enum DockMenuModel {
+    struct Entry: Equatable {
+        let title: String
+        let url: URL
+    }
+
+    static let limit = 10
+
+    static func entries(from recents: [URL], fileExists: (String) -> Bool = { FileManager.default.fileExists(atPath: $0) }) -> [Entry] {
+        let urls = Array(recents.filter { fileExists($0.path) }.prefix(limit))
+        return zip(WorkspaceStore.disambiguatedTitles(for: urls), urls).map { Entry(title: $0, url: $1) }
     }
 }
 

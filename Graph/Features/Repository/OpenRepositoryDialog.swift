@@ -329,10 +329,10 @@ struct OpenRepositoryDialog: View {
         isResolvingFolder = true
         Task { @MainActor in
             defer { isResolvingFolder = false }
-            if let repo = try? await GitRepository.open(url) {
-                open(repo.url)
-            } else {
-                nonRepositoryFolder = url
+            switch await WorkspaceStore.resolveFolder(url) {
+            case .repository(let root): open(root)
+            case .notARepository(let folder): nonRepositoryFolder = folder
+            case .failed(_, let message): errorMessage = message
             }
         }
     }

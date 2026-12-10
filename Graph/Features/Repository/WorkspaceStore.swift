@@ -312,6 +312,77 @@ final class WorkspaceStore {
         openRepository(url, replacingTabID: replacing)
     }
 
+    /// What a folder handed to Graph from outside (Finder, the Dock, `open -a`, the CLI) turned out to be.
+    enum FolderResolution: Equatable, Sendable {
+        /// The root of the repository containing the folder, at its canonical path.
+        case repository(URL)
+        case notARepository(URL)
+        case failed(URL, message: String)
+    }
+
+    /// A question or error about a folder opened from outside, shown by the workspace window.
+    enum FolderPrompt: Identifiable, Equatable {
+        case initialize(URL)
+        case error(title: String, message: String)
+
+        var id: String {
+            switch self {
+            case .initialize(let url): "init:\(url.path)"
+            case .error(let title, let message): "error:\(title):\(message)"
+            }
+        }
+    }
+
+    /// Resolves any folder (or a file inside one) to the root of its repository. A subfolder or a file opens its
+    /// repository; symlinked spellings resolve to one canonical path.
+    nonisolated static func resolveFolder(_ url: URL) async -> FolderResolution {
+        var folder = url.standardizedFileURL
+        var isDirectory: ObjCBool = false
+        guard FileManager.default.fileExists(atPath: folder.path, isDirectory: &isDirectory) else {
+            return .failed(folder, message: "“\(folder.path)” no longer exists.")
+        }
+        if !isDirectory.boolValue { folder = folder.deletingLastPathComponent() }
+        do {
+            let repo = try await GitRepository.open(folder)
+            return .repository(URL(fileURLWithPath: GitRepository.canonicalPath(repo.url.path)))
+        } catch let error as GitError where error.stderr.lowercased().contains("not a git repository") {
+            return .notARepository(folder)
+        } catch {
+            return .failed(folder, message: error.localizedDescription)
+        }
+    }
+
+    /// Set when a folder opened from outside needs an answer (initialize it?) or could not be opened.
+    var folderPrompt: FolderPrompt?
+
+    /// Opens a folder handed to Graph from outside: every entry point (Finder, the Dock icon and menu, `open -a`,
+    /// `graph open`, `graph://open`) goes through here so they all land on the repository root.
+    @discardableResult
+    func openFolder(_ url: URL) async -> FolderResolution {
+        let resolution = await Self.resolveFolder(url)
+        // A folder from outside supersedes the Open Repository dialog (shown on launch with no tabs).
+        if activeSheet == .open { activeSheet = nil }
+        switch resolution {
+        case .repository(let root):
+            openRepositoryReplacingNewTab(root)
+        case .notARepository(let folder):
+            folderPrompt = .initialize(folder)
+        case .failed(let folder, let message):
+            folderPrompt = .error(title: "Couldn't Open “\(folder.lastPathComponent)”", message: message)
+        }
+        return resolution
+    }
+
+    /// Runs `git init` in `folder` (on a "main" branch, leaving its files as they are) and opens it.
+    func initializeRepository(at folder: URL) async {
+        do {
+            let repo = try await GitRepository.create(at: folder)
+            openRepositoryReplacingNewTab(repo.url)
+        } catch {
+            folderPrompt = .error(title: "Couldn't Initialize Repository", message: error.localizedDescription)
+        }
+    }
+
     /// Opens a worktree folder, reusing a tab that already shows it under another spelling of the path.
     func openWorktree(_ url: URL) {
         let path = GitRepository.canonicalPath(url.path)
@@ -559,38 +630,33 @@ final class WorkspaceStore {
     }
 
     private func rebuildDisambiguatedTitles() {
-        var counts: [String: Int] = [:]
-        counts.reserveCapacity(tabs.count)
-        for tab in tabs {
-            guard let name = tab.url?.lastPathComponent.lowercased() else { continue }
-            counts[name, default: 0] += 1
-        }
+        let repositoryTabs = tabs.filter { $0.url != nil }
+        let titles = Self.disambiguatedTitles(for: repositoryTabs.compactMap(\.url))
         var map: [UUID: String] = [:]
         map.reserveCapacity(tabs.count)
-        for tab in tabs {
-            guard let url = tab.url else {
-                map[tab.id] = "New Tab"
-                continue
-            }
-            let name = url.lastPathComponent
-            if (counts[name.lowercased()] ?? 0) > 1 {
-                let parent = url.deletingLastPathComponent().lastPathComponent
-                map[tab.id] = parent.isEmpty ? name : "\(parent)/\(name)"
-            } else {
-                map[tab.id] = name
-            }
-        }
+        for tab in tabs where tab.url == nil { map[tab.id] = "New Tab" }
+        for (tab, title) in zip(repositoryTabs, titles) { map[tab.id] = title }
         disambiguatedTitlesByID = map
     }
 
     private static func computeDisambiguatedTitle(for tab: RepositoryTab, among tabs: [RepositoryTab]) -> String {
         guard let url = tab.url else { return "New Tab" }
-        let name = url.lastPathComponent
-        let lower = name.lowercased()
-        let duplicates = tabs.filter { $0.url?.lastPathComponent.lowercased() == lower }.count
-        guard duplicates > 1 else { return name }
-        let parent = url.deletingLastPathComponent().lastPathComponent
-        return parent.isEmpty ? name : "\(parent)/\(name)"
+        let others = tabs.compactMap(\.url)
+        guard let index = others.firstIndex(of: url) else { return url.lastPathComponent }
+        return disambiguatedTitles(for: others)[index]
+    }
+
+    /// Folder names, with `parent/name` for names that appear more than once (case-insensitively). Shared by the tab
+    /// strip and the Dock menu so a repository reads the same in both.
+    nonisolated static func disambiguatedTitles(for urls: [URL]) -> [String] {
+        var counts: [String: Int] = [:]
+        for url in urls { counts[url.lastPathComponent.lowercased(), default: 0] += 1 }
+        return urls.map { url in
+            let name = url.lastPathComponent
+            guard (counts[name.lowercased()] ?? 0) > 1 else { return name }
+            let parent = url.deletingLastPathComponent().lastPathComponent
+            return parent.isEmpty || parent == "/" ? name : "\(parent)/\(name)"
+        }
     }
 
     /// Opens the repository for `tab` if needed, and refreshes it when `refreshIfLoaded` is set and its data is stale.
