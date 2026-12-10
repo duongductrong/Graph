@@ -78,7 +78,7 @@ See [`docs/DESIGN_SYSTEM.md`](docs/DESIGN_SYSTEM.md) and [`docs/ARCHITECTURE.md`
 
 ## Download
 
-Signed and notarized DMG builds are published on the [Releases](https://github.com/duongductrong/Graph/releases) page with automatic in-app updates via Sparkle.
+Signed and notarized DMG builds are published on the [Releases](https://github.com/atcharm/Graph/releases) page with automatic in-app updates via Sparkle.
 
 ## Project layout
 

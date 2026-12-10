@@ -518,5 +518,22 @@ class TestEd25519(unittest.TestCase):
             shutil.rmtree(tmp, ignore_errors=True)
 
 
+class SplitHostingTests(AppcastTestCase):
+    """DMGs are GitHub release assets; the feed is a file in the same repository, on another host."""
+
+    def test_link_is_the_feed_url_not_under_the_download_base(self):
+        base = "https://github.com/o/r/releases/download"
+        feed = "https://raw.githubusercontent.com/o/r/main/appcast.xml"
+        code, _, err = run(
+            "--appcast", self.feed, "add", "--version", "1.0.0", "--build", "2",
+            "--url", f"{base}/v1.0.0/Graph-1.0.0.dmg", "--length", "1", "--ed-signature", SIG,
+            "--channel", "stable", "--app", self.app, "--notes-html", self.notes,
+            "--base-url", base, "--feed-url", feed)
+        self.assertEqual(code, 0, err)
+        self.assertEqual(ET.parse(self.feed).getroot().findtext("channel/link"), feed)
+        code, _, err = run("--appcast", self.feed, "validate", "--base-url", base, "--feed-url", feed)
+        self.assertEqual(code, 0, err)
+        self.assertNotIn("warning", err)
+
 if __name__ == "__main__":
     unittest.main()

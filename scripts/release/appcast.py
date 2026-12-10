@@ -416,7 +416,7 @@ def cmd_add(args: argparse.Namespace) -> int:
     if base:
         link = channel_el(tree).find("link")
         if link is not None:
-            link.text = base + "/appcast.xml"
+            link.text = args.feed_url or base + "/appcast.xml"
 
     insert_newest_first(tree, make_item(
         version=version, build=build, url=url, length=int(args.length), signature=sig,
@@ -441,9 +441,9 @@ def cmd_validate(args: argparse.Namespace) -> int:
     tree = load(args.appcast)
     with open(args.appcast, encoding="utf-8") as fh:
         raw = fh.read()
-    base = args.base_url if args.base_url is not None else os.environ.get("GRAPH_UPDATES_BASE_URL")
+    base = args.base_url if args.base_url is not None else os.environ.get("GRAPH_DOWNLOAD_BASE_URL")
     if not base:
-        print("warning: GRAPH_UPDATES_BASE_URL not set; enclosure URL prefix not checked", file=sys.stderr)
+        print("warning: GRAPH_DOWNLOAD_BASE_URL not set; enclosure URL prefix not checked", file=sys.stderr)
     problems = validate_tree(tree, raw, base)
     if problems:
         print(f"{args.appcast}: INVALID", file=sys.stderr)
@@ -452,7 +452,7 @@ def cmd_validate(args: argparse.Namespace) -> int:
         return 1
     if base:
         link = channel_el(tree).find("link")
-        expected = base.rstrip("/") + "/appcast.xml"
+        expected = args.feed_url or base.rstrip("/") + "/appcast.xml"
         if link is not None and (link.text or "").strip() != expected:
             print(f"warning: <link> is {link.text!r}, expected {expected!r}", file=sys.stderr)
     n = len(items(tree))
@@ -975,13 +975,15 @@ def build_parser() -> argparse.ArgumentParser:
     a.add_argument("--min-system-version", help="override instead of --app")
     a.add_argument("--notes-html", help="file with the full description HTML (see `notes`)")
     a.add_argument("--pub-date", help="RFC 2822 date (default: now, UTC)")
-    a.add_argument("--base-url", default=os.environ.get("GRAPH_UPDATES_BASE_URL"),
-                   help="require the URL under this base and set <link> (default: $GRAPH_UPDATES_BASE_URL)")
+    a.add_argument("--base-url", default=os.environ.get("GRAPH_DOWNLOAD_BASE_URL"),
+                   help="require the URL under this base and set <link> (default: $GRAPH_DOWNLOAD_BASE_URL)")
+    a.add_argument("--feed-url", default=None, help="URL written to <link> (default: <base-url>/appcast.xml)")
     a.set_defaults(func=cmd_add)
 
     v = sub.add_parser("validate", help="check structure and content")
     v.add_argument("--base-url", default=None,
-                   help="required enclosure URL prefix (default: $GRAPH_UPDATES_BASE_URL)")
+                   help="required enclosure URL prefix (default: $GRAPH_DOWNLOAD_BASE_URL)")
+    v.add_argument("--feed-url", default=None, help="expected <link> (default: <base-url>/appcast.xml)")
     v.set_defaults(func=cmd_validate)
 
     m = sub.add_parser("max-build", help="print the highest sparkle:version")

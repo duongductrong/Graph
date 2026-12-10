@@ -10,14 +10,13 @@ usage() {
   cat <<'EOF'
 Usage: scripts/release/release.sh --channel stable|beta (--bump patch|minor|major | --version X.Y.Z[-beta.N])
                                   [--dry-run] [--no-notarize] [--no-upload] [--no-push]
-                                  [--no-github-release]
 
 Steps:
    1. preflight     clean tree; stable only from master, beta from master or beta;
                     git fetch --tags; refuse if behind upstream; tools, env and
                     Sparkle key match the project's SPARKLE_PUBLIC_ED_KEY
    2. appcast sync  merge items from origin/master + origin/beta appcast.xml;
-                    refuse if the live R2 feed has items git does not know
+                    refuse if the live feed has items git does not know
    3. version       version.sh --write (MARKETING_VERSION + build number in project.yml
                    and the pbxproj)
    4. build         build.sh (unsigned archive -> inside-out Developer ID signing)
@@ -26,14 +25,14 @@ Steps:
    7. notes         release-notes/<version>.md, else git log since the previous tag:
                     HTML for the appcast, markdown for CHANGELOG.md + the GitHub Release
    8. appcast       appcast.py add + validate
-   9. upload        r2.sh upload-dmg (+ public URL check)
+   9. upload        github-release.sh: release vX.Y.Z on the public repository (pre-release for
+                    betas) with the notes, SHA-256 and the DMG
   10. commit + tag  chore(release): vX.Y.Z[-beta.N]  (project.yml + pbxproj + appcast.xml +
                    CHANGELOG.md),
                     annotated tag
   11. push          git push --atomic origin <branch> <tag>
-  12. publish feed  sync-appcast.sh — the feed never points at a missing DMG
-  13. gh release    github-release.sh: GitHub Release vX.Y.Z (pre-release for betas) with
-                    the notes, contributors, SHA-256 and the DMG attached
+  12. publish feed  sync-appcast.sh: appcast.xml to the public repository, last, so the feed never
+                    points at a missing DMG
 
 Options:
   --channel NAME   stable | beta (required)
@@ -44,10 +43,8 @@ Options:
                    shown as a diff of a temp copy; no upload/commit/push; project.yml
                    and the pbxproj are restored afterwards. Tree/branch problems are only warnings.
   --no-notarize    skip notarization (only together with --dry-run or --no-upload)
-  --no-upload      no R2 upload and no feed sync; commit + tag stay local (implies --no-push)
+  --no-upload      no public release and no feed sync; commit + tag stay local (implies --no-push)
   --no-push        upload the DMG, commit + tag locally, but do not push or sync the feed
-  --no-github-release
-                   skip step 13 (run scripts/release/github-release.sh --version V later)
   -h, --help       show this help
 
 Environment: see .env.release.example (loaded automatically when not on CI).
@@ -61,7 +58,6 @@ DRY_RUN=0
 NOTARIZE=1
 UPLOAD=1
 PUSH=1
-GH_RELEASE=1
 while (($#)); do
   case "$1" in
     --channel) CHANNEL="${2:?--channel needs a value}"; shift 2 ;;
@@ -71,7 +67,6 @@ while (($#)); do
     --no-notarize) NOTARIZE=0; shift ;;
     --no-upload) UPLOAD=0; shift ;;
     --no-push) PUSH=0; shift ;;
-    --no-github-release) GH_RELEASE=0; shift ;;
     -h | --help) usage; exit 0 ;;
     *) usage >&2; die "unknown argument: $1" ;;
   esac
@@ -158,34 +153,26 @@ on_exit() {
         printf '  Nothing was published. Undo the local changes, fix the problem, re-run:\n'
         printf '    %s\n' "$restore" ;;
       upload)
-        printf '  The DMG upload failed or could not be verified. Nothing references it yet.\n'
-        printf '  Check: scripts/release/r2.sh exists releases/%s\n' "$(basename "${DMG:-Graph-$VERSION.dmg}")"
-        printf '  If it exists, delete it in the Cloudflare dashboard (no feed points at it), then:\n'
+        printf '  Publishing the DMG failed or could not be verified. The feed does not offer it yet.\n'
+        printf '  Check https://github.com/%s/releases and delete a partial %s release, then:\n' "$GRAPH_RELEASES_REPO" "$TAG"
         printf '    %s\n' "$restore"
         printf '  and run the release again.\n' ;;
       commit)
-        printf '  The DMG is on R2 (%s). Finish by hand:\n' "$DMG_URL"
+        printf '  The DMG is published (%s). Finish by hand:\n' "$DMG_URL"
         printf '    git commit -m "chore(release): %s" -- %s %s %s %s\n' "$TAG" "$PROJECT_YML_REL" "$PBXPROJ_REL" "$APPCAST_REL" "$CHANGELOG_REL"
         printf '    git tag -a %s -m "Graph %s"\n' "$TAG" "$VERSION"
         printf '    %s\n' "$(push_cmd)"
-        printf '    scripts/release/sync-appcast.sh\n'
-        printf '    scripts/release/github-release.sh --version %s\n' "$VERSION" ;;
+        printf '    scripts/release/sync-appcast.sh\n' ;;
       push)
-        printf '  Commit and tag %s exist locally; the DMG is on R2. Push, then publish the feed:\n' "$TAG"
+        printf '  Commit and tag %s exist locally; the DMG is published. Push, then publish the feed:\n' "$TAG"
         printf '    %s\n' "$(push_cmd)"
         printf '    scripts/release/sync-appcast.sh\n'
         printf '  If the push was rejected because %s moved: git pull --rebase (keep every <item>\n' "$BRANCH"
         printf '  in appcast.xml), re-point the tag (git tag -f -a %s -m "Graph %s"), push, sync.\n' "$TAG" "$VERSION"
-        printf '  Branch protection on master blocks the CI token: allow the bot or push from a workstation.\n'
-        printf '  Then: scripts/release/github-release.sh --version %s\n' "$VERSION" ;;
+        printf '  Branch protection on master blocks the CI token: allow the bot or push from a workstation.\n' ;;
       sync)
-        printf '  Everything is committed, tagged and pushed; only the feed is not published:\n'
-        printf '    scripts/release/sync-appcast.sh\n'
-        printf '    scripts/release/github-release.sh --version %s\n' "$VERSION" ;;
-      github-release)
-        printf '  The release is LIVE (DMG on R2, commit + tag pushed, feed published).\n'
-        printf '  Only the GitHub Release is missing or incomplete. Re-run (safe to repeat):\n'
-        printf '    scripts/release/github-release.sh --version %s --dmg %s\n' "$VERSION" "${DMG#"$GRAPH_REPO_ROOT"/}" ;;
+        printf '  The DMG is published, the release is committed, tagged and pushed; only the feed is not:\n'
+        printf '    scripts/release/sync-appcast.sh\n' ;;
       *)
         printf '  Inspect git status and the log above.\n' ;;
     esac
@@ -198,7 +185,7 @@ trap 'exit 130' INT TERM
 
 log_step "Preflight"
 require_cmd git python3 xcodebuild xcrun codesign security ditto xattr plutil create-dmg hdiutil spctl curl
-((UPLOAD)) && require_cmd aws md5
+((UPLOAD)) && require_cmd gh shasum
 ((DRY_RUN)) && log_warn "DRY RUN: nothing will be notarized, uploaded, committed or pushed"
 
 BRANCH="$(git symbolic-ref --quiet --short HEAD || true)"
@@ -237,17 +224,6 @@ else
   ((AHEAD == 0)) || log_warn "$BRANCH is $AHEAD commit(s) ahead of $UPSTREAM; they will be pushed with the release"
 fi
 
-BASE_URL="$(updates_base_url)"
-if [[ -z "$BASE_URL" || "$BASE_URL" == "$GRAPH_PLACEHOLDER_BASE_URL" ]]; then
-  if ((UPLOAD)); then
-    die "GRAPH_UPDATES_BASE_URL is not set (public R2 domain, e.g. https://updates.<domain>)"
-  fi
-  BASE_URL="${BASE_URL:-$GRAPH_PLACEHOLDER_BASE_URL}"
-  log_warn "GRAPH_UPDATES_BASE_URL not set; using $BASE_URL for the appcast item"
-fi
-export GRAPH_UPDATES_BASE_URL="$BASE_URL"
-((UPLOAD)) && require_env R2_ACCOUNT_ID R2_ACCESS_KEY_ID R2_SECRET_ACCESS_KEY R2_BUCKET
-
 # The build reads the committed pbxproj, people edit project.yml: they have to say the same thing.
 DRIFT="$(project_settings_drift)"
 [[ -z "$DRIFT" ]] || die "project.yml and the Xcode project disagree (run 'xcodegen generate' and commit):"$'\n'"$DRIFT"
@@ -258,8 +234,8 @@ fi
 # Build settings the app ships with (contract with the app target).
 PROJECT_FEED_URL="$(yml_value GRAPH_UPDATE_FEED_URL)"
 PROJECT_PUBLIC_KEY="$(yml_value SPARKLE_PUBLIC_ED_KEY)"
-if [[ "$PROJECT_FEED_URL" != "$BASE_URL/appcast.xml" ]]; then
-  soft_fail "build setting GRAPH_UPDATE_FEED_URL is '$PROJECT_FEED_URL', expected '$BASE_URL/appcast.xml'"
+if [[ "$PROJECT_FEED_URL" != "$GRAPH_FEED_URL" ]]; then
+  soft_fail "build setting GRAPH_UPDATE_FEED_URL is '$PROJECT_FEED_URL', expected '$GRAPH_FEED_URL' (./release setup)"
 fi
 if [[ -z "$PROJECT_PUBLIC_KEY" ]]; then
   soft_fail "build setting SPARKLE_PUBLIC_ED_KEY is empty (run scripts/release/sparkle-tool.sh generate_keys)"
@@ -295,13 +271,10 @@ if [[ "$SIGN_SHA" == "-" ]] && ! ((DRY_RUN)); then
   die "GRAPH_SIGN_IDENTITY=- (ad-hoc) is only for --dry-run; a release must be signed with Developer ID"
 fi
 export GRAPH_SIGN_IDENTITY="$SIGN_SHA" # pin for the sub-scripts (one warning, same cert everywhere)
-if ((GH_RELEASE)); then
-  # Step 13 runs after the release is live; check gh now so it cannot fail late for a
-  # missing tool or login. CI passes GH_TOKEN (contents: write).
-  if ! command -v gh >/dev/null 2>&1; then
-    soft_fail "gh (GitHub CLI) is required for the GitHub Release step (brew install gh, or --no-github-release)"
-  elif [[ -z "${GH_TOKEN:-}${GITHUB_TOKEN:-}" ]] && ! gh auth status >/dev/null 2>&1; then
-    soft_fail "gh is not authenticated (gh auth login; on CI set GH_TOKEN), or pass --no-github-release"
+if ((UPLOAD)); then
+  # CI passes GH_TOKEN with contents:write on the public repository.
+  if [[ "$(gh repo view "$GRAPH_RELEASES_REPO" --json visibility --jq .visibility 2>/dev/null)" != "PUBLIC" ]]; then
+    die "$GRAPH_RELEASES_REPO is not a public repository this gh login can see (docs/RELEASE_GUIDE.md)"
   fi
 fi
 [[ -f "$CHANGELOG" ]] || log_warn "$CHANGELOG_REL does not exist yet; it will be created"
@@ -325,20 +298,19 @@ for ref in origin/master origin/beta; do
       die "could not merge appcast items from $ref"
   fi
 done
-if [[ "$BASE_URL" != "$GRAPH_PLACEHOLDER_BASE_URL" ]]; then
-  live="$TMP_DIR/appcast-live.xml"
-  http_code="$(curl -s --max-time 30 -o "$live" -w '%{http_code}' "$BASE_URL/appcast.xml?ts=$STARTED_AT" || true)"
-  if [[ "$http_code" == "200" ]]; then
+live="$TMP_DIR/appcast-live.xml"
+live_rc=0
+live_feed "$live" || live_rc=$?
+case "$live_rc" in
+  0)
     if ! python3 -I "$GRAPH_APPCAST_PY" --appcast "$WORK_APPCAST" merge --check "$live"; then
-      soft_fail "the live feed at $BASE_URL/appcast.xml has items that are not in git — commit them first (git is the source of truth)"
-    fi
-  elif [[ "$http_code" == "404" ]]; then
-    log_info "no live feed yet at $BASE_URL/appcast.xml (first release)"
-  else
-    soft_fail "could not read the live feed $BASE_URL/appcast.xml (HTTP ${http_code:-none})"
-  fi
-fi
-python3 -I "$GRAPH_APPCAST_PY" --appcast "$WORK_APPCAST" validate --base-url "$BASE_URL" ||
+      soft_fail "the live feed at $GRAPH_FEED_URL has items that are not in git — commit them first (git is the source of truth)"
+    fi ;;
+  1) log_info "no live feed yet on $GRAPH_RELEASES_REPO (first release)" ;;
+  *) soft_fail "could not read the live feed on $GRAPH_RELEASES_REPO" ;;
+esac
+python3 -I "$GRAPH_APPCAST_PY" --appcast "$WORK_APPCAST" validate \
+  --base-url "$GRAPH_DOWNLOAD_BASE_URL" --feed-url "$GRAPH_FEED_URL" ||
   die "appcast.xml is invalid before the release; fix it first"
 
 # --- 3. version ------------------------------------------------------------------------
@@ -377,8 +349,7 @@ dmg_args=(--version "$VERSION")
 ((NOTARIZE)) || dmg_args+=(--no-notarize)
 DMG="$("$SCRIPT_DIR/dmg.sh" "${dmg_args[@]}" | sed -n 's/^dmg=//p')"
 [[ -f "$DMG" ]] || die "dmg.sh did not produce a DMG"
-DMG_NAME="$(basename "$DMG")"
-DMG_URL="$BASE_URL/releases/$DMG_NAME"
+DMG_URL="$(dmg_url "$VERSION")"
 
 # --- 6. sparkle-sign -------------------------------------------------------------------
 
@@ -436,8 +407,10 @@ python3 -I "$GRAPH_APPCAST_PY" --appcast "$WORK_APPCAST" add \
   --channel "$CHANNEL" \
   --app "$GRAPH_APP_PATH" \
   --notes-html "$NOTES_HTML" \
-  --base-url "$BASE_URL"
-python3 -I "$GRAPH_APPCAST_PY" --appcast "$WORK_APPCAST" validate --base-url "$BASE_URL"
+  --base-url "$GRAPH_DOWNLOAD_BASE_URL" \
+  --feed-url "$GRAPH_FEED_URL"
+python3 -I "$GRAPH_APPCAST_PY" --appcast "$WORK_APPCAST" validate \
+  --base-url "$GRAPH_DOWNLOAD_BASE_URL" --feed-url "$GRAPH_FEED_URL"
 
 if ((DRY_RUN)); then
   log_info "appcast.xml change (preview on a temp copy):"
@@ -448,8 +421,12 @@ fi
 
 if ((UPLOAD)); then
   STAGE="upload"
-  log_step "Uploading DMG to R2"
-  "$SCRIPT_DIR/r2.sh" upload-dmg "$DMG" >/dev/null
+  GH_RELEASE_URL="$("$SCRIPT_DIR/github-release.sh" --version "$VERSION" --dmg "$DMG" --notes "$NOTES_MD" \
+    --appcast "$WORK_APPCAST")"
+elif ((DRY_RUN)); then
+  log_step "GitHub Release (preview)"
+  "$SCRIPT_DIR/github-release.sh" --version "$VERSION" --dmg "$DMG" --notes "$NOTES_MD" \
+    --appcast "$WORK_APPCAST" --dry-run || log_warn "GitHub Release preview failed"
 fi
 
 # --- 10. commit + tag ------------------------------------------------------------------
@@ -479,19 +456,6 @@ if ((PUSH)); then
   "$SCRIPT_DIR/sync-appcast.sh"
 fi
 
-# --- 13. GitHub Release (after the release is live) -------------------------------------
-
-if ((GH_RELEASE)); then
-  if ((DRY_RUN)); then
-    log_step "GitHub Release (preview)"
-    "$SCRIPT_DIR/github-release.sh" --version "$VERSION" --dmg "$DMG" --notes "$NOTES_MD" \
-      --appcast "$WORK_APPCAST" --dry-run || log_warn "GitHub Release preview failed"
-  elif ((PUSH)); then
-    STAGE="github-release"
-    GH_RELEASE_URL="$("$SCRIPT_DIR/github-release.sh" --version "$VERSION" --dmg "$DMG" --notes "$NOTES_MD")"
-  fi
-fi
-
 STAGE="done"
 log_step_end
 
@@ -512,26 +476,22 @@ summary="$(
   printf '  branch       %s\n' "$BRANCH"
   printf '  dmg          %s (%s bytes%s)\n' "${DMG#"$GRAPH_REPO_ROOT"/}" "$LENGTH" "$( ((NOTARIZE)) && printf ', notarized' || printf ', NOT notarized')"
   printf '  dmg url      %s\n' "$DMG_URL"
-  printf '  feed         %s/appcast.xml\n' "$BASE_URL"
+  printf '  feed         %s\n' "$GRAPH_FEED_URL"
   printf '  notes        %s\n' "${NOTES_HTML#"$GRAPH_REPO_ROOT"/}"
   printf '  changelog    %s%s\n' "$CHANGELOG_REL" "$( ((DRY_RUN)) && printf ' (not touched)')"
-  if ((GH_RELEASE)); then
-    printf '  gh release   %s\n' "${GH_RELEASE_URL:-not created}"
-  fi
+  printf '  gh release   %s\n' "${GH_RELEASE_URL:-not created}"
   printf '  took         %dm%02ds\n' $((elapsed / 60)) $((elapsed % 60))
   if ((DRY_RUN)); then
     printf '\n  %s and %s were restored; appcast.xml and %s were not touched.\n' "$PROJECT_YML_REL" "$PBXPROJ_REL" "$CHANGELOG_REL"
   elif ((UPLOAD == 0)); then
     printf '\nNext steps (in order):\n'
-    printf '  scripts/release/r2.sh upload-dmg %s\n' "${DMG#"$GRAPH_REPO_ROOT"/}"
+    printf '  scripts/release/github-release.sh --version %s\n' "$VERSION"
     printf '  %s\n' "$(push_cmd)"
     printf '  scripts/release/sync-appcast.sh\n'
-    printf '  scripts/release/github-release.sh --version %s\n' "$VERSION"
   elif ((PUSH == 0)); then
     printf '\nNext steps (in order):\n'
     printf '  %s\n' "$(push_cmd)"
     printf '  scripts/release/sync-appcast.sh\n'
-    printf '  scripts/release/github-release.sh --version %s\n' "$VERSION"
   fi
 )"
 printf '\n%s\n' "$summary" >&2

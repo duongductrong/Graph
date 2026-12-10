@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# sync-appcast.sh — publish the committed appcast.xml to R2 (also the rollback path).
+# sync-appcast.sh — publish the committed appcast.xml to the public repository (also the rollback path).
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -10,7 +10,8 @@ usage() {
   cat <<'EOF'
 Usage: scripts/release/sync-appcast.sh
 
-Validates the repo-root appcast.xml and uploads it to R2 as appcast.xml.
+Validates the repo-root appcast.xml and commits it as appcast.xml on the public repository
+(GRAPH_RELEASES_REPO in lib.sh), which is the feed installed copies read.
 Refuses when appcast.xml has uncommitted changes: what users receive must be
 exactly what is in git. Warns when the commit is not pushed yet.
 
@@ -29,7 +30,8 @@ case "${1:-}" in
   *) usage >&2; die "unknown argument: $1" ;;
 esac
 
-require_cmd git
+load_env_release
+require_cmd git gh curl python3 base64
 cd "$GRAPH_REPO_ROOT"
 
 git ls-files --error-unmatch appcast.xml >/dev/null 2>&1 || die "appcast.xml is not tracked by git"
@@ -47,5 +49,32 @@ else
   log_warn "$branch has no upstream branch; make sure this appcast.xml is pushed"
 fi
 
+python3 -I "$GRAPH_APPCAST_PY" --appcast "$GRAPH_APPCAST" validate \
+  --base-url "$GRAPH_DOWNLOAD_BASE_URL" --feed-url "$GRAPH_FEED_URL" || die "appcast is invalid — not publishing"
+
+# The feed must never point at a file that is not there.
+while IFS=$'\t' read -r channel version build url; do
+  [[ -n "$url" ]] || continue
+  log_info "newest $channel item: $version ($build)"
+  curl -sfIL --max-time 60 --retry 3 -o /dev/null "$url" || die "not publicly reachable: $url"
+done < <(python3 -I "$GRAPH_APPCAST_PY" --appcast "$GRAPH_APPCAST" latest)
+
+tmp="$(mktemp -d "${TMPDIR:-/tmp}/graph-appcast.XXXXXX")"
+trap 'rm -rf "$tmp"' EXIT
+endpoint="repos/$GRAPH_RELEASES_REPO/contents/appcast.xml"
+# Replacing a file needs the blob SHA of the current one; a new file has none.
+sha="$(gh api "$endpoint?ref=$GRAPH_RELEASES_BRANCH" --jq .sha 2>/dev/null)" || sha=""
 log_info "publishing appcast.xml from $(git rev-parse --short HEAD) ($branch)"
-exec "$SCRIPT_DIR/r2.sh" sync-appcast "$GRAPH_APPCAST"
+python3 -I - "$GRAPH_APPCAST" "$GRAPH_RELEASES_BRANCH" "$sha" >"$tmp/body.json" <<'PY'
+import base64, json, sys
+path, branch, sha = sys.argv[1:]
+with open(path, "rb") as fh:
+    body = {"message": "Update appcast.xml", "branch": branch, "content": base64.b64encode(fh.read()).decode()}
+if sha:
+    body["sha"] = sha
+print(json.dumps(body))
+PY
+gh api --method PUT "$endpoint" --input "$tmp/body.json" >/dev/null || die "appcast upload failed"
+live_feed "$tmp/live.xml" && cmp -s "$tmp/live.xml" "$GRAPH_APPCAST" ||
+  die "the published appcast does not match the local file"
+log_ok "published: $GRAPH_FEED_URL"

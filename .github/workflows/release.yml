@@ -1,7 +1,7 @@
 # Release Graph. All release logic lives in scripts/release/release.sh; this workflow only prepares
 # the runner (Xcode, certificate, key files) and calls it, exactly as `./release ship` does on a Mac:
-# version bump, build and sign, notarized DMG, Sparkle signature, CHANGELOG.md, DMG on R2,
-# commit + tag + push, appcast on R2, GitHub Release. It then runs `./release verify`.
+# version bump, build and sign, notarized DMG, Sparkle signature, CHANGELOG.md, release + DMG
+# on atcharm/Graph, commit + tag + push, appcast.xml on atcharm/Graph. It then runs `./release verify`.
 #
 # Two ways to start it:
 #   - Actions > Release > Run workflow (tick "dry_run" to test the pipeline without publishing)
@@ -39,7 +39,7 @@ on:
     branches: [master, beta]
 
 permissions:
-  contents: write # release commit, tag and GitHub Release
+  contents: write # release commit and tag
 
 jobs:
   release:
@@ -112,17 +112,12 @@ jobs:
           ASC_API_KEY_ID: ${{ secrets.ASC_API_KEY_ID }}
           ASC_API_ISSUER_ID: ${{ secrets.ASC_API_ISSUER_ID }}
           SPARKLE_PRIVATE_KEY: ${{ secrets.SPARKLE_PRIVATE_KEY }}
-          R2_ACCOUNT_ID: ${{ secrets.R2_ACCOUNT_ID }}
-          R2_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
-          R2_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
-          R2_BUCKET: ${{ vars.R2_BUCKET }}
-          GRAPH_UPDATES_BASE_URL: ${{ vars.GRAPH_UPDATES_BASE_URL }}
+          RELEASES_TOKEN: ${{ secrets.RELEASES_TOKEN }}
         run: |
           set -euo pipefail
           missing=()
           for name in DEVELOPER_ID_P12 DEVELOPER_ID_P12_PASSWORD ASC_API_KEY_P8 ASC_API_KEY_ID \
-            ASC_API_ISSUER_ID SPARKLE_PRIVATE_KEY R2_ACCOUNT_ID R2_ACCESS_KEY_ID R2_SECRET_ACCESS_KEY \
-            R2_BUCKET GRAPH_UPDATES_BASE_URL; do
+            ASC_API_ISSUER_ID SPARKLE_PRIVATE_KEY RELEASES_TOKEN; do
             [ -n "${!name:-}" ] || missing+=("$name")
           done
           if [ "${#missing[@]}" -gt 0 ]; then
@@ -163,7 +158,6 @@ jobs:
         run: |
           set -euo pipefail
           command -v create-dmg >/dev/null || brew install create-dmg
-          command -v aws >/dev/null || brew install awscli
           # Fresh images can ship a stale SwiftPM artifact entry for Sparkle's binary target
           # ("... already exists in file system").
           rm -rf "$HOME/Library/Caches/org.swift.swiftpm/artifacts"
@@ -229,18 +223,13 @@ jobs:
         env:
           ASC_API_KEY_ID: ${{ secrets.ASC_API_KEY_ID }}
           ASC_API_ISSUER_ID: ${{ secrets.ASC_API_ISSUER_ID }}
-          R2_ACCOUNT_ID: ${{ secrets.R2_ACCOUNT_ID }}
-          R2_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
-          R2_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
-          R2_BUCKET: ${{ vars.R2_BUCKET }}
-          GRAPH_UPDATES_BASE_URL: ${{ vars.GRAPH_UPDATES_BASE_URL }}
           GRAPH_POLAR_ORG_ID: ${{ vars.GRAPH_POLAR_ORG_ID }}
           GRAPH_POLAR_BENEFIT_PERSONAL_ID: ${{ vars.GRAPH_POLAR_BENEFIT_PERSONAL_ID }}
           GRAPH_POLAR_BENEFIT_LIFETIME_ID: ${{ vars.GRAPH_POLAR_BENEFIT_LIFETIME_ID }}
           GRAPH_POLAR_BENEFIT_TEAM_ID: ${{ vars.GRAPH_POLAR_BENEFIT_TEAM_ID }}
           GRAPH_POLAR_CHECKOUT_URL: ${{ vars.GRAPH_POLAR_CHECKOUT_URL }}
           GRAPH_POLAR_PORTAL_URL: ${{ vars.GRAPH_POLAR_PORTAL_URL }}
-          GH_TOKEN: ${{ github.token }}
+          GH_TOKEN: ${{ secrets.RELEASES_TOKEN }} # contents:write on atcharm/Graph
           CHANNEL: ${{ steps.target.outputs.channel }}
           BUMP: ${{ steps.target.outputs.bump }}
           VERSION: ${{ steps.target.outputs.version }}
@@ -255,12 +244,10 @@ jobs:
       - name: Verify the published release
         if: steps.target.outputs.dry_run != 'true'
         env:
-          GH_TOKEN: ${{ github.token }}
-          GRAPH_UPDATES_BASE_URL: ${{ vars.GRAPH_UPDATES_BASE_URL }}
+          GH_TOKEN: ${{ secrets.RELEASES_TOKEN }}
           VERSION: ${{ steps.release.outputs.version }}
         run: |
           set -euo pipefail
-          sleep 60 # appcast.xml is served with max-age=60
           ./release verify "$VERSION"
 
       - name: Upload the DMG

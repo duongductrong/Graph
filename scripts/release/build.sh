@@ -16,7 +16,8 @@ Usage: scripts/release/build.sh [--expect-version V] [--expect-build N] [--allow
 3. codesign inside-out with hardened runtime + secure timestamp:
    Sparkle Installer.xpc, Downloader.xpc (--preserve-metadata=entitlements),
    Autoupdate, Updater.app, Sparkle.framework, any other embedded code, the helper
-   executables beside the app's own (Contents/MacOS/graph-askpass), the app
+   executables beside the app's own (Contents/MacOS/graph-askpass),
+   Contents/SharedSupport/graph-cli, the app
 4. codesign --verify --deep --strict, then every Mach-O file must be universal,
    hardened and signed by the same team; Info.plist checks
 
@@ -30,7 +31,7 @@ Options:
   --expect-version V     fail unless CFBundleShortVersionString == V
   --expect-build N       fail unless CFBundleVersion == N
   --allow-placeholders   only warn (instead of failing) when SUPublicEDKey is empty or
-                         SUFeedURL is still the example.com placeholder (dry runs)
+                         SUFeedURL is not the release feed yet (dry runs)
   -h, --help             show this help
 EOF
 }
@@ -97,7 +98,7 @@ if ! xcodebuild archive \
   CODE_SIGNING_REQUIRED=NO \
   CODE_SIGNING_ALLOWED=NO \
   ONLY_ACTIVE_ARCH=NO \
-  "${POLAR_BUILD_ARGS[@]}" \
+  ${POLAR_BUILD_ARGS[@]+"${POLAR_BUILD_ARGS[@]}"} \
   >"$LOG_DIR/archive.log" 2>&1; then
   grep -E "error:|\*\* ARCHIVE FAILED" "$LOG_DIR/archive.log" | head -40 >&2 || true
   tail -60 "$LOG_DIR/archive.log" >&2
@@ -165,6 +166,11 @@ while IFS= read -r -d '' extra; do
   sign "$extra" --identifier "$identifier"
 done < <(find "$GRAPH_APP_PATH/Contents/MacOS" -mindepth 1 -maxdepth 1 -type f -print0)
 
+# The `graph` CLI, which the app copies into Contents/SharedSupport.
+GRAPH_CLI="$GRAPH_APP_PATH/Contents/SharedSupport/graph-cli"
+[[ -x "$GRAPH_CLI" ]] || die "Contents/SharedSupport/graph-cli is missing: the graph command could not be installed"
+sign "$GRAPH_CLI" --identifier "$GRAPH_BUNDLE_ID.cli"
+
 # No entitlements file: App Sandbox is off and hardened runtime needs no exceptions.
 sign "$GRAPH_APP_PATH"
 
@@ -217,10 +223,8 @@ placeholder_problem() {
 if [[ -z "$PUBLIC_KEY" || "$PUBLIC_KEY" == '$('* ]]; then
   placeholder_problem "SUPublicEDKey is empty — set the SPARKLE_PUBLIC_ED_KEY build setting (./release setup; see docs/RELEASE_GUIDE.md)"
 fi
-if [[ "$FEED_URL" != https://* || "$FEED_URL" == "$GRAPH_PLACEHOLDER_BASE_URL"* ]]; then
-  placeholder_problem "SUFeedURL is '$FEED_URL' — set the GRAPH_UPDATE_FEED_URL build setting to the real https feed"
-elif [[ -n "$(updates_base_url)" && "$FEED_URL" != "$(updates_base_url)/appcast.xml" ]]; then
-  placeholder_problem "SUFeedURL ($FEED_URL) does not match \$GRAPH_UPDATES_BASE_URL/appcast.xml ($(updates_base_url)/appcast.xml)"
+if [[ "$FEED_URL" != "$GRAPH_FEED_URL" ]]; then
+  placeholder_problem "SUFeedURL is '$FEED_URL', expected $GRAPH_FEED_URL (./release setup)"
 fi
 
 POLAR_ORG="$(plist_value "$INFO" GraphPolarOrganizationID)"

@@ -38,8 +38,12 @@ GRAPH_BUILD_DIR="$GRAPH_REPO_ROOT/build/release"
 GRAPH_DERIVED_DATA="$GRAPH_BUILD_DIR/DerivedData"
 GRAPH_APP_PATH="$GRAPH_BUILD_DIR/$GRAPH_APP_NAME.app"
 GRAPH_APPCAST_PY="$GRAPH_RELEASE_DIR/appcast.py"
-# Placeholder used before the real R2 custom domain exists.
-GRAPH_PLACEHOLDER_BASE_URL="https://updates.example.com"
+# Public repository that carries the DMGs (GitHub Releases) and the update feed. The source repository
+# is private. The feed URL ships inside every copy of the app: changing it strands installed copies.
+GRAPH_RELEASES_REPO="atcharm/Graph"
+GRAPH_RELEASES_BRANCH="master"
+GRAPH_FEED_URL="https://raw.githubusercontent.com/$GRAPH_RELEASES_REPO/$GRAPH_RELEASES_BRANCH/appcast.xml"
+GRAPH_DOWNLOAD_BASE_URL="https://github.com/$GRAPH_RELEASES_REPO/releases/download"
 # A notarytool keychain profile belongs to an Apple ID + team, not to one app, so the profile already
 # made for Lens works here too.
 GRAPH_DEFAULT_NOTARY_PROFILE="lensformac-notary"
@@ -225,15 +229,21 @@ project_settings_drift() {
 # xcodeproj_in_sync — true when `xcodegen generate` would leave the committed pbxproj unchanged.
 # Generates into a temporary copy; the working tree is not touched.
 xcodeproj_in_sync() {
-  local tmp rc=0
+  local tmp copy rc=0
   tmp="$(mktemp -d "${TMPDIR:-/tmp}/graph-xcodegen.XXXXXX")"
+  # Same layout as the checkout: project.yml reaches LicenseKit as ../LicenseKit.
+  copy="$tmp/$(basename "$GRAPH_REPO_ROOT")"
+  mkdir -p "$copy"
+  [[ -d "$GRAPH_REPO_ROOT/../LicenseKit" ]] && ln -s "$GRAPH_REPO_ROOT/../LicenseKit" "$tmp/LicenseKit"
   (cd "$GRAPH_REPO_ROOT" && git ls-files -z --cached --others --exclude-standard -- \
-    project.yml Graph AskpassHelper GraphTests Vendor Config Graph.xcodeproj |
+    project.yml Graph AskpassHelper GraphCLI GraphTests Vendor Config Graph.xcodeproj |
     while IFS= read -r -d '' f; do [[ -e "$f" ]] && printf '%s\0' "$f"; done |
-    xargs -0 tar -cf - --) | tar -xf - -C "$tmp" || rc=1
+    xargs -0 tar -cf - --) | tar -xf - -C "$copy" || rc=1
   if ((rc == 0)); then
-    (cd "$tmp" && xcodegen generate --quiet) >/dev/null 2>&1 &&
-      cmp -s "$tmp/Graph.xcodeproj/project.pbxproj" "$GRAPH_PBXPROJ" || rc=1
+    (cd "$copy" && xcodegen generate --quiet) >/dev/null 2>&1 &&
+      # Compare as sorted lines: XcodeGen orders the two copy phases (graph-askpass, graph-cli)
+      # differently from run to run.
+      cmp -s <(LC_ALL=C sort "$copy/Graph.xcodeproj/project.pbxproj") <(LC_ALL=C sort "$GRAPH_PBXPROJ") || rc=1
   fi
   rm -rf "$tmp"
   return "$rc"
@@ -245,9 +255,21 @@ plist_value() { # plist_value PLIST KEY
   plutil -extract "$2" raw -o - "$1" 2>/dev/null || true
 }
 
-updates_base_url() {
-  local base="${GRAPH_UPDATES_BASE_URL:-}"
-  printf '%s' "${base%/}"
+# dmg_url VERSION — public download URL of a release's DMG.
+dmg_url() { printf '%s/v%s/%s-%s.dmg' "$GRAPH_DOWNLOAD_BASE_URL" "$1" "$GRAPH_DMG_PREFIX" "$1"; }
+
+# live_feed FILE — fetch the published appcast through the API (raw.githubusercontent.com caches for
+# minutes). 0: written; 1: the repository has no feed yet; 2: could not read it.
+live_feed() {
+  local err
+  if err="$(gh api -H 'Accept: application/vnd.github.raw' \
+    "repos/$GRAPH_RELEASES_REPO/contents/appcast.xml?ref=$GRAPH_RELEASES_BRANCH" 2>&1 >/dev/null)"; then
+    gh api -H 'Accept: application/vnd.github.raw' \
+      "repos/$GRAPH_RELEASES_REPO/contents/appcast.xml?ref=$GRAPH_RELEASES_BRANCH" >"$1" 2>/dev/null || return 2
+    return 0
+  fi
+  grep -q 'HTTP 404' <<<"$err" && return 1
+  return 2
 }
 
 # resolve_sign_identity — prints the SHA-1 of the Developer ID Application

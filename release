@@ -31,17 +31,17 @@ Usage: ./release <command> [channel] [bump|version] [options]
 
 Commands:
   status                      current version, live feed, commits not yet released
-  setup  [--url https://…]    one-time, safe to re-run: create .env.release, create (or read) the
+  setup                       one-time, safe to re-run: create .env.release, create (or read) the
                               Sparkle key in the login Keychain and write its public half plus the
                               feed URL into project.yml and the Xcode project (commit the result)
-  doctor                      check the environment (tools, certificate, notarization, keys, R2, git)
+  doctor                      check the environment (tools, certificate, notarization, keys, public repo, git)
   preview [channel] [bump]    show the version/build/tag that would be produced; writes nothing
   notes   [channel] [bump]    scaffold release-notes/<version>.md for you to write
   dry-run [channel] [bump]    full local test run, publishes nothing (same as `ship --dry-run`, ~3 min)
   ship    [channel] [bump]    publish for real: doctor > notes > dry-run > confirm > release > verify
   verify  [version] [--quick] check the feed, DMG, notarization and the version inside the app
   github-release [version]    create/complete the GitHub Release of a pushed tag (recovery; safe to re-run)
-  sync                        upload the committed appcast.xml to R2 (used when recovering)
+  sync                        publish the committed appcast.xml to the public repository (used when recovering)
   smoke-polar [path]          run LicenseKit's live Polar Sandbox smoke tests using POLAR_SANDBOX_*
                               from .env.release (default LicenseKit path: ../LicenseKit)
   test                        run the release tooling's unit tests
@@ -62,7 +62,6 @@ Options for `ship`:
                     uploads, commits or pushes; problems the real run would reject are warnings
   --yes             skip typing the version back to confirm (only when you are sure)
   --skip-dry-run    do not require a successful dry run first
-  --no-github-release  publish without the GitHub Release (create it later: ./release github-release)
   --require-notes   fail when release-notes/<version>.md is missing instead of generating the
                     notes from commit messages (feat/fix) since the previous tag
 
@@ -71,8 +70,8 @@ are generated from git log, exactly as scripts/release/release.sh does, and prev
 
 What a real `ship` publishes (the same scripts/release/release.sh the CI workflow runs):
   version bump > build + sign > DMG notarized + stapled > Sparkle EdDSA signature >
-  release notes (appcast HTML + CHANGELOG.md) > DMG on R2 > commit "chore(release): vX.Y.Z"
-  + annotated tag > push > appcast.xml on R2 > GitHub Release (notes + DMG) > verify
+  release notes (appcast HTML + CHANGELOG.md) > release + DMG on atcharm/Graph > commit
+  "chore(release): vX.Y.Z" + annotated tag > push > appcast.xml on atcharm/Graph > verify
 
 Examples:
   ./release doctor
@@ -202,7 +201,7 @@ version_field() {
 
 parse_args() { # split flags from positional arguments
   POSITIONAL=() OPT_YES=0 OPT_SKIP_DRY=0 OPT_REQUIRE_NOTES=0 OPT_QUICK=0 OPT_DRY=0
-  OPT_CHANNEL="" OPT_BUMP="" OPT_EXACT="" OPT_NO_GH=0 OPT_URL=""
+  OPT_CHANNEL="" OPT_BUMP="" OPT_EXACT=""
   while (($#)); do
     case "$1" in
       --yes) OPT_YES=1 ;;
@@ -210,9 +209,6 @@ parse_args() { # split flags from positional arguments
       --require-notes) OPT_REQUIRE_NOTES=1 ;;
       --quick) OPT_QUICK=1 ;;
       --dry-run) OPT_DRY=1 ;;
-      --no-github-release) OPT_NO_GH=1 ;;
-      --url) shift; [[ $# -gt 0 ]] || die "--url needs a value (https://updates.example.com)"; OPT_URL="$1" ;;
-      --url=*) OPT_URL="${1#*=}" ;;
       --stable) OPT_CHANNEL=stable ;;
       --beta) OPT_CHANNEL=beta ;;
       --channel) shift; [[ $# -gt 0 ]] || die "--channel needs a value (stable|beta)"; OPT_CHANNEL="$1" ;;
@@ -229,7 +225,6 @@ parse_args() { # split flags from positional arguments
   done
 }
 
-feed_url() { printf '%s/appcast.xml' "$(updates_base_url)"; }
 
 # ---------------------------------------------------------------------------
 # doctor
@@ -240,13 +235,13 @@ doctor_checks() {
 
   log_step "Tools"
   local t
-  for t in git python3 xcodebuild xcrun codesign security ditto plutil hdiutil spctl curl create-dmg aws md5 caffeinate; do
+  for t in git python3 xcodebuild xcrun codesign security ditto plutil hdiutil spctl curl create-dmg caffeinate; do
     if command -v "$t" >/dev/null 2>&1; then :; else
       fail "missing '$t'"
-      case "$t" in create-dmg | aws) hint "brew install create-dmg awscli" ;; esac
+      case "$t" in create-dmg) hint "brew install create-dmg" ;; esac
     fi
   done
-  ((ERRORS)) || pass "all tools present (git, python3, xcodebuild, create-dmg, aws, ...)"
+  ((ERRORS)) || pass "all tools present (git, python3, xcodebuild, create-dmg, ...)"
   command -v xcodegen >/dev/null 2>&1 || { warn "'xcodegen' is not installed: cannot check that the Xcode project matches project.yml"; hint "brew install xcodegen"; }
   if command -v xcodebuild >/dev/null 2>&1; then
     pass "$(xcodebuild -version 2>/dev/null | tr '\n' ' ')· macOS SDK $(xcrun --sdk macosx --show-sdk-version 2>/dev/null)"
@@ -269,7 +264,7 @@ doctor_checks() {
     hint "./release setup, then fill in .env.release"
   fi
   local v missing=()
-  for v in GRAPH_SIGN_IDENTITY R2_ACCOUNT_ID R2_ACCESS_KEY_ID R2_SECRET_ACCESS_KEY R2_BUCKET GRAPH_UPDATES_BASE_URL; do
+  for v in GRAPH_SIGN_IDENTITY; do
     [[ -n "${!v:-}" ]] || missing+=("$v")
   done
   if ((${#missing[@]})); then
@@ -277,14 +272,6 @@ doctor_checks() {
   else
     pass "all required variables set (values are never printed)"
   fi
-  local base
-  base="$(updates_base_url)"
-  if [[ -n "$base" && "$base" != https://* ]]; then
-    fail "GRAPH_UPDATES_BASE_URL must be https (is '$base')"
-  elif [[ "$base" == "$GRAPH_PLACEHOLDER_BASE_URL" || "$base" == "https://graph-updates.example.com" ]]; then
-    fail "GRAPH_UPDATES_BASE_URL is still a placeholder ($base)"
-  fi
-
   log_step "Signing and notarization"
   local sha
   if sha="$(resolve_sign_identity 2>/dev/null)" && [[ -n "$sha" ]]; then
@@ -341,11 +328,9 @@ doctor_checks() {
   fi
   local feed_setting
   feed_setting="$(yml_value GRAPH_UPDATE_FEED_URL | head -1)"
-  if [[ -z "$base" ]]; then
-    warn "cannot check the feed URL: GRAPH_UPDATES_BASE_URL is not set"
-  elif [[ "$feed_setting" != "$base/appcast.xml" ]]; then
-    fail "GRAPH_UPDATE_FEED_URL in project.yml ('$feed_setting') differs from '$base/appcast.xml'"
-    hint "./release setup --url $base"
+  if [[ "$feed_setting" != "$GRAPH_FEED_URL" ]]; then
+    fail "GRAPH_UPDATE_FEED_URL in project.yml ('$feed_setting') differs from '$GRAPH_FEED_URL'"
+    hint "./release setup"
   else
     pass "feed URL in the project matches"
   fi
@@ -370,32 +355,32 @@ doctor_checks() {
     fi
   fi
 
-  log_step "Cloudflare R2"
-  if [[ -n "${R2_ACCOUNT_ID:-}" && -n "${R2_ACCESS_KEY_ID:-}" && -n "${R2_SECRET_ACCESS_KEY:-}" && -n "${R2_BUCKET:-}" ]] && command -v aws >/dev/null 2>&1; then
-    if (
-      unset AWS_PROFILE AWS_SESSION_TOKEN AWS_SECURITY_TOKEN AWS_DEFAULT_PROFILE
-      export AWS_ACCESS_KEY_ID="$R2_ACCESS_KEY_ID" AWS_SECRET_ACCESS_KEY="$R2_SECRET_ACCESS_KEY"
-      export AWS_REGION=auto AWS_DEFAULT_REGION=auto AWS_EC2_METADATA_DISABLED=true AWS_PAGER=""
-      export AWS_CONFIG_FILE=/dev/null AWS_SHARED_CREDENTIALS_FILE=/dev/null
-      export AWS_REQUEST_CHECKSUM_CALCULATION=when_required AWS_RESPONSE_CHECKSUM_VALIDATION=when_required
-      aws --endpoint-url "https://${R2_ACCOUNT_ID}.r2.cloudflarestorage.com" --region auto --no-cli-pager \
-        s3api head-bucket --bucket "$R2_BUCKET" >/dev/null 2>&1
-    ); then
-      pass "R2 token can access bucket '$R2_BUCKET'"
-    else
-      fail "R2 token cannot access bucket '$R2_BUCKET' (wrong key, wrong account, or offline)"
-    fi
+  log_step "Public repository"
+  local facts
+  facts="$(gh repo view "$GRAPH_RELEASES_REPO" --json visibility,viewerPermission,defaultBranchRef \
+    --jq '[.visibility, .viewerPermission, .defaultBranchRef.name // ""] | join(" ")' 2>/dev/null || true)"
+  local visibility permission default_branch
+  read -r visibility permission default_branch <<<"$facts" || true
+  if [[ -z "$facts" ]]; then
+    fail "$GRAPH_RELEASES_REPO does not exist (or this gh login cannot see it)"
+    hint "gh repo create $GRAPH_RELEASES_REPO --public --add-readme"
+  elif [[ "$visibility" != PUBLIC ]]; then
+    fail "$GRAPH_RELEASES_REPO is $visibility: users cannot download from it"
+  elif [[ ! "$permission" =~ ^(ADMIN|MAINTAIN|WRITE)$ ]]; then
+    fail "gh cannot write to $GRAPH_RELEASES_REPO"
+  elif [[ "$default_branch" != "$GRAPH_RELEASES_BRANCH" ]]; then
+    fail "$GRAPH_RELEASES_REPO needs a first commit on '$GRAPH_RELEASES_BRANCH' (default branch: '${default_branch:-none}')"
   else
-    warn "skipping the R2 check (missing variables or aws)"
-  fi
-  if [[ -n "$base" ]]; then
-    local code
-    code="$(curl -s -o /dev/null -w '%{http_code}' --max-time 15 "$base/appcast.xml" || true)"
-    case "$code" in
-      200) pass "public feed answers 200: $base/appcast.xml" ;;
-      404) warn "no feed on R2 yet (expected before the first release)" ;;
-      *) fail "public feed answers '$code' ($base/appcast.xml)" ;;
+    pass "$GRAPH_RELEASES_REPO is public and writable"
+    local tmp_feed rc=0
+    tmp_feed="$(mktemp)"
+    live_feed "$tmp_feed" || rc=$?
+    case "$rc" in
+      0) pass "public feed exists: $GRAPH_FEED_URL" ;;
+      1) warn "no feed published yet (expected before the first release)" ;;
+      *) fail "could not read the feed on $GRAPH_RELEASES_REPO" ;;
     esac
+    rm -f "$tmp_feed"
   fi
 
   log_step "Git and appcast"
@@ -465,16 +450,8 @@ cmd_setup() {
   fi
 
   log_step "Update feed URL"
-  local base="${OPT_URL:-$(updates_base_url)}"
-  base="${base%/}"
-  if [[ -z "$base" || "$base" == *.example.com ]]; then
-    warn "no public URL yet: set GRAPH_UPDATES_BASE_URL in .env.release, or pass --url https://…, then run setup again"
-  else
-    [[ "$base" =~ ^https://[A-Za-z0-9.-]+(:[0-9]+)?(/[A-Za-z0-9._~/-]*)?$ ]] || die "not a usable https URL: $base"
-    set_project_setting GRAPH_UPDATE_FEED_URL "$base/appcast.xml"
-    pass "feed URL: $base/appcast.xml"
-    [[ "$(updates_base_url)" == "$base" ]] || warn "set GRAPH_UPDATES_BASE_URL=$base in .env.release too"
-  fi
+  set_project_setting GRAPH_UPDATE_FEED_URL "$GRAPH_FEED_URL"
+  pass "feed URL: $GRAPH_FEED_URL"
 
   log_step "Sparkle key (Keychain account ${GRAPH_SPARKLE_ACCOUNT:-$GRAPH_BUNDLE_ID})"
   local project_key public_key
@@ -552,14 +529,10 @@ cmd_status() {
   fi
 
   log_step "Live feed"
-  local base live
-  base="$(updates_base_url)"
-  if [[ -z "$base" ]]; then
-    echo "  GRAPH_UPDATES_BASE_URL is not set" >&2
-  else
-    live="$(curl -sf --max-time 15 "$base/appcast.xml" || true)"
+  local live
+    live="$(curl -sf --max-time 15 "$GRAPH_FEED_URL" || true)"
     if [[ -z "$live" ]]; then
-      echo "  no public feed yet ($base/appcast.xml)" >&2
+      echo "  no public feed yet ($GRAPH_FEED_URL)" >&2
     else
       printf '%s' "$live" | python3 -I -c '
 import sys, re
@@ -573,7 +546,6 @@ for it in items[:3]:
     print("   - %s (build %s, %s)" % (v and v.group(1), b and b.group(1), c.group(1) if c else "stable"))
 ' >&2
     fi
-  fi
 
   log_step "Next"
   if [[ -n "$(git status --porcelain)" ]]; then
@@ -689,7 +661,6 @@ cmd_ship() {
   notes="$(notes_path "$version")"
 
   EXTRA_ARGS=()
-  ((OPT_NO_GH)) && EXTRA_ARGS+=(--no-github-release)
   local total=5
   ((OPT_DRY)) && total=3
   ((OPT_DRY)) && log_warn "DRY RUN: nothing will be notarized, uploaded, committed or pushed"
@@ -763,14 +734,14 @@ cmd_ship() {
     version   $version  (build $build, channel $CHANNEL)
     tag       $tag
     branch    $branch
-    DMG       $(updates_base_url)/releases/Graph-$version.dmg
-    feed      $(feed_url)
+    DMG       $(dmg_url "$version")
+    feed      $GRAPH_FEED_URL
 
-  What happens: notarize with Apple (a few minutes) > upload the DMG to R2 >
-  CHANGELOG.md entry > commit "chore(release): $tag" + tag > push to origin >
-  publish the feed > GitHub Release $tag$( [[ "$CHANNEL" == beta ]] && printf ' (pre-release)') with the DMG > verify.
+  What happens: notarize with Apple (a few minutes) > publish release $tag$( [[ "$CHANNEL" == beta ]] && printf ' (pre-release)') with the
+  DMG on $GRAPH_RELEASES_REPO (PUBLIC) > CHANGELOG.md entry > commit "chore(release): $tag" + tag >
+  push to origin > publish the feed > verify.
   Right after the last step, users will be offered this version on update check.
-  Users who already updated cannot be downgraded; a DMG on R2 is never overwritten.
+  Users who already updated cannot be downgraded; a published DMG is never overwritten.
 
 EOF
   if ((OPT_YES)); then
@@ -800,7 +771,7 @@ ${_C_RED}The release stopped part-way.${_C_RST}
   - release.sh printed the exact recovery commands for the failed step: scroll up and follow them.
   - Before upload  -> git checkout -- project.yml Graph.xcodeproj/project.pbxproj appcast.xml CHANGELOG.md, then run again.
   - After upload   -> commit/tag/push as instructed, then ./release sync
-  - Only the GitHub Release failed -> the release is live; run ./release github-release $version
+  - GitHub Release incomplete -> ./release github-release $version (safe to repeat)
   - Details: docs/RELEASE_GUIDE.md
 EOF
     return 1
@@ -819,11 +790,9 @@ cmd_verify() {
     log_info "verifying the latest release: $version"
   fi
   ERRORS=0 WARNINGS=0
-  local base tag="v$version" dmg_url tmp live code length tmp_gh line
+  local tag="v$version" dmg_url tmp live code length tmp_gh line
   tmp_gh="$(mktemp)"
-  base="$(updates_base_url)"
-  [[ -n "$base" ]] || die "GRAPH_UPDATES_BASE_URL is not set"
-  dmg_url="$base/releases/Graph-$version.dmg"
+  dmg_url="$(dmg_url "$version")"
 
   log_step "Git"
   git fetch --quiet --tags origin 2>/dev/null || warn "git fetch failed"
@@ -848,7 +817,7 @@ cmd_verify() {
   [[ "$version" == *-beta.* ]] && expect_pre=true
   if ! command -v gh >/dev/null 2>&1; then
     fail "gh is not installed; cannot check the GitHub Release"
-  elif gh_json="$(gh release view "$tag" --json url,isPrerelease,isDraft,assets 2>/dev/null)"; then
+  elif gh_json="$(gh release view "$tag" --repo "$GRAPH_RELEASES_REPO" --json url,isPrerelease,isDraft,assets 2>/dev/null)"; then
     pass "GitHub Release $tag exists: $(printf '%s' "$gh_json" | python3 -I -c 'import json,sys; print(json.load(sys.stdin)["url"])')"
     printf '%s' "$gh_json" | python3 -I -c '
 import json, sys
@@ -879,19 +848,19 @@ sys.exit(1 if problems else 0)
   # The trap removes itself: a RETURN trap would otherwise fire again in the caller, where $tmp is gone.
   trap 'hdiutil detach "$tmp/mnt" -quiet >/dev/null 2>&1 || true; rm -rf "$tmp"; trap - RETURN' RETURN
   live="$tmp/live-appcast.xml"
-  if curl -sf --max-time 20 -o "$live" "$base/appcast.xml"; then
+  if live_feed "$live"; then
     if grep -q "shortVersionString>$version<" "$live"; then pass "public feed contains $version"; else fail "public feed does NOT contain $version yet"; fi
     if diff -q "$live" "$GRAPH_APPCAST" >/dev/null 2>&1; then
       pass "public feed is identical to appcast.xml in git"
     else
-      warn "public feed differs from appcast.xml in git (CDN cache is 60s? retry in a minute)"
+      warn "public feed differs from appcast.xml in git (./release sync)"
     fi
   else
-    fail "could not download $base/appcast.xml"
+    fail "could not read the feed on $GRAPH_RELEASES_REPO"
   fi
 
   log_step "DMG"
-  code="$(curl -sI --max-time 20 -o /dev/null -w '%{http_code}' "$dmg_url" || true)"
+  code="$(curl -sIL --max-time 30 -o /dev/null -w '%{http_code}' "$dmg_url" || true)"
   if [[ "$code" == 200 ]]; then pass "DMG answers 200: $dmg_url"; else fail "DMG answers '$code': $dmg_url"; fi
 
   if ((OPT_QUICK)); then

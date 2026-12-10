@@ -5,7 +5,7 @@ Có hai cách phát hành, cùng chạy một script `scripts/release/release.sh
 | | Thủ công trên máy | CI/CD (GitHub Actions) |
 |---|---|---|
 | Kích hoạt | `./release ship` | Nút **Run workflow**, hoặc push commit `release(patch): …` |
-| Cấu hình | `.env.release` + Keychain | secrets và variables trên GitHub |
+| Cấu hình | `.env.release` + Keychain + `gh auth login` | secrets và variables trên GitHub |
 | Chi phí | Miễn phí | Tốn phút macOS (repo private bị tính đắt) |
 
 Chỉ chạy **một** cách cho mỗi bản phát hành, vì cả hai đều đẩy commit và tag lên `master`.
@@ -17,13 +17,18 @@ Chỉ chạy **một** cách cho mỗi bản phát hành, vì cả hai đều đ
 3. Build universal (arm64 + x86_64), ký Developer ID từ trong ra ngoài (Sparkle, `graph-askpass`, app).
 4. Đóng DMG, ký, notarize, staple.
 5. Ký EdDSA cho Sparkle, tạo release notes, thêm item vào `appcast.xml` và `CHANGELOG.md`.
-6. Upload DMG lên Cloudflare R2.
-7. Commit `chore(release): vX.Y.Z`, tạo tag, push.
-8. Đưa `appcast.xml` lên R2. Từ lúc này người dùng thấy bản mới.
-9. Tạo GitHub Release đính kèm DMG.
+6. Tạo release `vX.Y.Z` kèm DMG trên repo public `atcharm/Graph`.
+7. Commit `chore(release): vX.Y.Z`, tạo tag, push (repo source).
+8. Đưa `appcast.xml` lên `atcharm/Graph`. Từ lúc này người dùng thấy bản mới.
 
-**Vì sao cần R2:** repo Graph đang private, nên Sparkle không tải được feed hay DMG từ GitHub.
-GitHub Release chỉ để lưu trữ cho bạn; link tải công khai là link R2.
+**Hai repo:** source nằm ở `duongductrong/Graph` (private). `atcharm/Graph` (public) chỉ chứa
+README, `appcast.xml` và các GitHub Release. Hai địa chỉ nằm trong `scripts/release/lib.sh`:
+
+- Feed: `https://raw.githubusercontent.com/atcharm/Graph/master/appcast.xml`
+- DMG: `https://github.com/atcharm/Graph/releases/download/vX.Y.Z/Graph-X.Y.Z.dmg`
+
+> URL feed được nhúng vào mọi bản app đã phát hành. Đừng đổi tên repo, đổi nhánh `master` hay chuyển
+> repo về private. `raw.githubusercontent.com` cache vài phút, nên bản mới có thể hiện chậm một chút.
 
 ---
 
@@ -32,24 +37,22 @@ GitHub Release chỉ để lưu trữ cho bạn; link tải công khai là link 
 ### A1. Công cụ
 
 ```bash
-brew install create-dmg awscli gh xcodegen
+brew install create-dmg gh xcodegen
 ```
 
 ```bash
 gh auth status || gh auth login
 ```
 
-### A2. Cloudflare R2
+### A2. Repo phát hành
 
-1. Cloudflare dashboard → **R2** → **Create bucket**, ví dụ `graph-updates`.
-2. Bucket → **Settings** → **Public access** → **Custom Domains** → thêm một domain bạn quản lý
-   trên Cloudflare, ví dụ `graph-updates.<domain-của-bạn>`. Đừng dùng địa chỉ `r2.dev` (bị giới
-   hạn tốc độ).
-3. R2 → **Manage API tokens** → **Create API token**: quyền **Object Read & Write**, chỉ cho bucket
-   vừa tạo. Ghi lại **Access Key ID** và **Secret Access Key** (secret chỉ hiện một lần).
-4. Ghi lại **Account ID** (trang Overview của R2).
+Tạo một lần. `--add-readme` bắt buộc vì release cần có sẵn commit trên `master`.
 
-> URL này được nhúng vào mọi bản app đã phát hành. Chọn domain bạn sẽ giữ lâu dài.
+```bash
+gh repo create atcharm/Graph --public --add-readme
+```
+
+Tài khoản `gh` của bạn cần quyền ghi vào repo này.
 
 ### A3. `.env.release`
 
@@ -63,9 +66,6 @@ Lệnh tạo `.env.release` (đã gitignore). Mở file đó và điền:
 |---|---|
 | `GRAPH_SIGN_IDENTITY` | SHA-1 của chứng chỉ Developer ID. Máy bạn có hai chứng chỉ team XMHV5GH2Z7; Lens đang dùng `AF10AF9C57A53470D88DEDF53196A0927B3E7CEF` |
 | `GRAPH_NOTARY_PROFILE` | Giữ `lensformac-notary` (profile gắn với Apple ID + team nên dùng chung được) |
-| `R2_ACCOUNT_ID`, `R2_ACCESS_KEY_ID`, `R2_SECRET_ACCESS_KEY` | Từ bước A2 |
-| `R2_BUCKET` | `graph-updates` |
-| `GRAPH_UPDATES_BASE_URL` | `https://graph-updates.<domain-của-bạn>` (không có `/` cuối) |
 | `GRAPH_POLAR_ORG_ID` | Organization UUID trên Polar (`polar.sh`) — public, nhúng vào `Info.plist` |
 | `GRAPH_POLAR_BENEFIT_PERSONAL_ID` / `_LIFETIME_ID` / `_TEAM_ID` | Benefit UUID từng gói trên Polar |
 | `GRAPH_POLAR_CHECKOUT_URL` / `GRAPH_POLAR_PORTAL_URL` | Link mua license và Customer Portal trên Polar |
@@ -79,15 +79,9 @@ security find-identity -v -p codesigning | grep "Developer ID Application"
 
 ### A4. Khoá Sparkle và URL feed
 
-Sau khi đã điền `GRAPH_UPDATES_BASE_URL`, chạy lại:
-
-```bash
-./release setup
-```
-
-Lệnh này tạo cặp khoá EdDSA **riêng cho Graph** trong login Keychain (account
+`./release setup` (ở A3) cũng tạo cặp khoá EdDSA **riêng cho Graph** trong login Keychain (account
 `com.trongduong.graph`, không đụng khoá của Lens), rồi ghi `SPARKLE_PUBLIC_ED_KEY` và
-`GRAPH_UPDATE_FEED_URL` vào `project.yml` và `Graph.xcodeproj`.
+`GRAPH_UPDATE_FEED_URL` vào `project.yml` và `Graph.xcodeproj`. Chạy lại khi bạn đổi giá trị Polar.
 
 **Sao lưu private key ngay** và cất vào password manager:
 
@@ -116,7 +110,7 @@ git push
 ./release doctor
 ```
 
-`doctor` phải báo **Ready**. Cảnh báo "no feed on R2 yet" là bình thường trước bản đầu tiên.
+`doctor` phải báo **Ready**. Cảnh báo "no feed published yet" là bình thường trước bản đầu tiên.
 
 ---
 
@@ -159,7 +153,7 @@ git add release-notes && git commit -m "docs: release notes 1.0.0" && git push
 | `./release ship beta minor` | Phát hành bản beta |
 | `./release verify` | Kiểm tra bản mới nhất: feed, DMG, Gatekeeper, staple, GitHub Release |
 | `./release github-release <version>` | Tạo lại GitHub Release nếu bước cuối lỗi |
-| `./release sync` | Đẩy `appcast.xml` đã commit lên R2 |
+| `./release sync` | Đẩy `appcast.xml` đã commit lên `atcharm/Graph` |
 | `./release smoke-polar` | Chạy smoke test thật với Polar Sandbox dùng biến `POLAR_SANDBOX_*` trong `.env.release` |
 | `./release test` | Unit test của tooling |
 
@@ -207,33 +201,21 @@ gh secret set ASC_API_ISSUER_ID
 gh secret set SPARKLE_PRIVATE_KEY < ~/graph_sparkle_private_key.txt
 ```
 
-**R2:**
+**Quyền ghi vào repo phát hành:** `GITHUB_TOKEN` mặc định không ghi được sang repo khác. Tạo
+fine-grained token (Resource owner `atcharm`, chỉ repo `Graph`, quyền **Contents: Read and write**):
 
 ```bash
-gh secret set R2_ACCOUNT_ID
-```
-
-```bash
-gh secret set R2_ACCESS_KEY_ID
-```
-
-```bash
-gh secret set R2_SECRET_ACCESS_KEY
+gh secret set RELEASES_TOKEN
 ```
 
 **Variables** (không bí mật):
 
 ```bash
-gh variable set R2_BUCKET --body graph-updates
-```
-
-```bash
-gh variable set GRAPH_UPDATES_BASE_URL --body https://graph-updates.<domain-của-bạn>
-```
-
-```bash
 gh variable set GRAPH_SIGN_IDENTITY --body AF10AF9C57A53470D88DEDF53196A0927B3E7CEF
 ```
+
+> Hiện CI chưa build được: `project.yml` lấy package `LicenseKit` từ `../LicenseKit`, còn workflow
+> chỉ checkout repo Graph. Dùng cách thủ công cho tới khi sửa phần này.
 
 **Variables cho Polar licensing** *(tuỳ chọn nếu đã chạy `./release setup` và commit vào `project.yml`; đặt trên GitHub Variables sẽ tự động override khi CI build)*:
 
@@ -332,7 +314,7 @@ git commit
 
 - Sau khi CI phát hành, chạy `git pull --tags` ở máy bạn.
 - Hiện `master` không có branch protection. Nếu sau này bắt buộc PR, push của CI sẽ bị từ chối ở
-  bước push khi DMG đã lên R2: cho `github-actions` bypass, hoặc phát hành thủ công.
+  bước push khi DMG đã public: cho `github-actions` bypass, hoặc phát hành thủ công.
 - Nếu thêm package có **build tool plugin**, build dòng lệnh sẽ dừng ở bước xin trust plugin. Khi
   đó thêm `-skipPackagePluginValidation` vào lệnh `xcodebuild archive` trong
   `scripts/release/build.sh` (sau khi đã đọc plugin đó).
@@ -354,8 +336,8 @@ Script in sẵn lệnh khôi phục cho đúng bước bị lỗi. Tóm tắt:
 | Dừng ở | Tình trạng | Làm gì |
 |---|---|---|
 | Trước upload | Chưa publish gì | `git checkout -- project.yml Graph.xcodeproj/project.pbxproj appcast.xml CHANGELOG.md`, sửa lỗi, chạy lại |
-| Commit / push | DMG đã lên R2, feed chưa đổi | Làm theo lệnh script in, rồi `./release sync` và `./release github-release <version>` |
-| GitHub Release / verify | Bản phát hành **đã live** | `./release github-release <version>`, rồi `./release verify <version>` |
+| Commit / push | DMG đã public, feed chưa đổi | Làm theo lệnh script in, rồi `./release sync` |
+| Publish feed / verify | Đã commit và tag | `./release sync`, rồi `./release verify <version>` |
 
 Log nằm ở `build/release/logs/` (CI: artifact `release-logs-<run id>`).
 
@@ -363,7 +345,7 @@ Log nằm ở `build/release/logs/` (CI: artifact `release-logs-<run id>`).
 
 - Người dùng **chưa** cập nhật: xoá item lỗi khỏi `appcast.xml`, commit, push, `./release sync`.
 - Người dùng **đã** cập nhật: Sparkle không hạ cấp; hãy phát hành bản sửa mới.
-- Không xoá DMG đã publish trên R2 và không revert số build.
+- Không xoá DMG đã publish trên `atcharm/Graph` và không revert số build.
 
 ## Quy tắc version
 

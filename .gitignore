@@ -11,6 +11,9 @@ xcuserdata/
 
 # Release tooling (scripts/release)
 .env.release
+# Editor swap and backup copies of it hold the same secrets.
+.env.release.*
+!.env.release.example
 *.p8
 *.p12
 sparkle_private_key*
