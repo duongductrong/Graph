@@ -116,6 +116,8 @@ struct CommitGraphView: View {
     @State private var showNamePrompt = false
     @State private var hardResetTarget: Commit?
     @State private var showHardReset = false
+    /// A drop that moves a branch off commits it holds: confirmed first.
+    @State private var pendingBranchMove: BranchMove?
     @State private var detachTarget: Commit?
     @State private var showDetachConfirm = false
     @State private var showSearchFilters = false
@@ -243,6 +245,7 @@ struct CommitGraphView: View {
         } message: {
             Text("This moves the current branch to \(hardResetTarget?.shortID ?? "") and discards all uncommitted changes. You can recover the previous commit from Reflog.")
         }
+        .modifier(BranchMoveConfirmation(pending: $pendingBranchMove, store: store))
     }
 
     // MARK: Header bar
@@ -730,8 +733,69 @@ struct CommitGraphView: View {
             },
             loadCommitFiles: { sha in
                 try await store.loadCommitFiles(for: sha)
-            }
+            },
+            dropContext: { store.graphDropContext },
+            dropFacts: { item, target in await store.graphDropFacts(for: item, on: target) },
+            onDropAction: { performDrop($0) }
         )
+    }
+
+    // MARK: Drag and drop
+
+    /// Runs what was picked in the drop menu, through the same store calls as the context menus.
+    private func performDrop(_ action: GraphDropAction) {
+        switch action.kind {
+        case let .merge(source, into, checkoutFirst, noFastForward):
+            Task {
+                if checkoutFirst {
+                    await store.checkoutThen(into) { await store.merge(source, noFastForward: noFastForward) }
+                } else {
+                    await store.merge(source, noFastForward: noFastForward)
+                }
+            }
+        case .fastForwardCurrent(let source):
+            Task { await store.merge(source, fastForwardOnly: true) }
+        case let .fastForwardBranch(name, toSHA, fromSHA, sourceLabel):
+            Task { await store.moveBranch(name, to: toSHA, from: fromSHA, success: "Fast-forwarded \(name) to \(sourceLabel)") }
+        case let .rebase(branch, onto, checkoutFirst):
+            Task {
+                if checkoutFirst {
+                    await store.checkoutThen(branch) { await store.rebase(onto: onto) }
+                } else {
+                    await store.rebase(onto: onto)
+                }
+            }
+        case let .moveBranch(name, toSHA, fromSHA, losesCommits):
+            if losesCommits {
+                pendingBranchMove = BranchMove(name: name, toSHA: toSHA, fromSHA: fromSHA)
+            } else {
+                Task { await store.moveBranch(name, to: toSHA, from: fromSHA) }
+            }
+        case let .resetCurrent(sha, mode):
+            if mode == "--hard" {
+                guard let commit = store.commits.first(where: { $0.id == sha }) else { return }
+                hardResetTarget = commit
+                showHardReset = true
+            } else {
+                Task { await store.reset(to: sha, mode: mode) }
+            }
+        case let .cherryPick(sha, onto, checkoutFirst):
+            Task {
+                if checkoutFirst, let onto {
+                    await store.checkoutThen(onto) { await store.cherryPick(sha) }
+                } else {
+                    await store.cherryPick(sha)
+                }
+            }
+        case .revert(let sha):
+            Task { await store.revert(sha) }
+        case let .push(branch, remote):
+            Task { await store.push(branch: branch, to: remote) }
+        case let .compare(a, b):
+            compareCommits(a, b)
+        case .note:
+            break
+        }
     }
 
     // MARK: Checkout
@@ -921,6 +985,34 @@ struct CommitGraphView: View {
     private func copy(_ string: String) {
         NSPasteboard.general.clearContents()
         NSPasteboard.general.setString(string, forType: .string)
+    }
+}
+
+/// A branch move picked in the drop menu that would take commits off the branch.
+struct BranchMove: Equatable {
+    let name: String
+    let toSHA: String
+    let fromSHA: String
+}
+
+private struct BranchMoveConfirmation: ViewModifier {
+    @Binding var pending: BranchMove?
+    let store: RepositoryStore
+
+    func body(content: Content) -> some View {
+        let name = pending?.name ?? ""
+        let target = pending.map { String($0.toSHA.prefix(8)) } ?? ""
+        return content.alert("Move “\(name)”?", isPresented: Binding(get: { pending != nil }, set: { if !$0 { pending = nil } })) {
+            Button("Move Branch", role: .destructive) {
+                if let move = pending {
+                    Task { await store.moveBranch(move.name, to: move.toSHA, from: move.fromSHA) }
+                }
+                pending = nil
+            }
+            Button("Cancel", role: .cancel) { pending = nil }
+        } message: {
+            Text("Commits on “\(name)” that \(target) doesn't contain will no longer be on the branch. You can undo this right after, or find them in Reflog.")
+        }
     }
 }
 

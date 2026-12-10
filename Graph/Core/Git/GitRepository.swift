@@ -923,6 +923,37 @@ struct GitRepository: Sendable {
     func rebase(onto ref: String) async throws { try await git.run(["rebase", ref]) }
 
     func merge(_ ref: String) async throws { try await git.run(["merge", "--no-edit", ref]) }
+
+    /// `fastForwardOnly` refuses anything but a fast-forward; `noFastForward` always records a merge commit.
+    func merge(_ ref: String, fastForwardOnly: Bool = false, noFastForward: Bool = false) async throws {
+        var args = ["merge", "--no-edit"]
+        if fastForwardOnly { args.append("--ff-only") }
+        if noFastForward { args.append("--no-ff") }
+        try await git.run(args + [ref])
+    }
+
+    /// Points a branch that isn't checked out at `sha`, only if it still points at `expected`: a branch that moved
+    /// since the graph was drawn is left alone. Refuses the checked-out branch, which needs a reset.
+    func moveBranch(_ name: String, to sha: String, expected: String) async throws {
+        if try await currentBranch() == name {
+            throw GitError(command: "update-ref", status: 1, stderr: "“\(name)” is checked out. Reset it instead.")
+        }
+        // `update-ref` doesn't refuse a branch another worktree has checked out; that worktree's HEAD would move
+        // under its files.
+        let worktrees = try await git.run(["worktree", "list", "--porcelain"])
+        if worktrees.split(separator: "\n").contains(where: { $0 == "branch refs/heads/\(name)" }) {
+            throw GitError(command: "update-ref", status: 1, stderr: "“\(name)” is checked out in another worktree.")
+        }
+        try await git.run(["update-ref", "-m", "graph: move \(name) to \(sha.prefix(12))",
+                           "refs/heads/\(name)", sha, expected])
+    }
+
+    /// Pushes a local branch to `remote` under the same name. Sets the upstream when the branch has none.
+    func push(branch: String, remote: String, progress: RemoteOpHandler? = nil) async throws {
+        var args = ["push"]
+        if try await upstream(of: branch) == nil { args.append("--set-upstream") }
+        try await runRemote(args + [remote, branch], progress: progress)
+    }
     func mergeAbort() async throws { try await git.run(["merge", "--abort"]) }
     func cherryPick(_ sha: String) async throws { try await git.run(["cherry-pick", sha]) }
     func revert(_ sha: String) async throws { try await git.run(["revert", "--no-edit", sha]) }

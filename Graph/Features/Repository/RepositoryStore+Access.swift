@@ -11,6 +11,8 @@ enum ToastAction: Hashable {
     case signInAgain
     case trustHost
     case retry
+    /// Runs the toast's `retry` under a more specific title, e.g. "Force Delete 2".
+    case followUp(String)
     case undoAction(UUID)
     case copyDetails
     /// The full output of the last fetch, pull or push.
@@ -26,6 +28,7 @@ enum ToastAction: Hashable {
         case .signInAgain: "Sign In Again…"
         case .trustHost: "Trust Host…"
         case .retry: "Retry"
+        case .followUp(let title): title
         case .undoAction: "Undo"
         case .copyDetails: "Copy Details"
         case .showLog: "Show Log"
@@ -114,7 +117,7 @@ extension RepositoryStore {
         case .copyCommand(let command):
             copyToPasteboard(command)
             info("Copied “\(command)”. Run it in Terminal, then retry.")
-        case .retry, .signIn, .signInAgain, .trustHost:
+        case .retry, .followUp, .signIn, .signInAgain, .trustHost:
             self.toast = nil
             if let retry = toast.retry { Task { await retry() } }
         case .undoAction(let id):

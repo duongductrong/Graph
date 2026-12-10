@@ -23,6 +23,9 @@ final class SidebarSessionState {
     var filter = ""
     var expansion = SidebarExpansionState()
     var userToggledSubmodules = false
+    /// Rows picked with ⌘/⇧-click for a batch action. Only row hosts and the batch bar read it, so changing it
+    /// never rebuilds the row list.
+    var batch = SidebarMultiSelection()
     @ObservationIgnored let scroll = ScrollOffsetBox()
     @ObservationIgnored private var cachedKey: RowsKey?
     @ObservationIgnored private var cachedRows: [SidebarRow] = []

@@ -285,6 +285,8 @@ final class RepositoryStore {
     var restoredCommitMessage: String?
     /// Recoverable destructive operations performed in this session (reset, rebase, branch delete, stash drop).
     private(set) var undoStack = UndoStack()
+    /// For extensions in other files (drag and drop): records a recoverable action.
+    func recordUndo(_ action: UndoableAction) { undoStack.push(action) }
     /// Bumped whenever refs/HEAD change so ReflogView refreshes automatically.
     private(set) var reflogRefreshToken = 0
 
@@ -1378,6 +1380,14 @@ final class RepositoryStore {
                 try await repo.restoreBranch(name: name, at: sha)
             case .dropStash(_, let sha, let message, _):
                 try await repo.restoreDroppedStash(sha: sha, message: message)
+            case .moveBranch(_, let name, let previousSHA, let newSHA, _):
+                try await repo.moveBranch(name, to: previousSHA, expected: newSHA)
+            case .deleteBranches(_, let branches, _):
+                try await repo.restoreBranches(branches)
+            case .dropStashes(_, let stashes, _):
+                // `git stash store` pushes onto the top, as the single-stash undo does: they come back as the
+                // newest stashes, oldest of them first.
+                for stash in stashes { try await repo.restoreDroppedStash(sha: stash.sha, message: stash.message) }
             }
         }
         if ok {

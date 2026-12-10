@@ -307,6 +307,7 @@ struct SidebarView: View {
     @State private var confirmPrune = false
     @State private var submoduleToDeinit: GitSubmodule?
     @State private var submoduleToRemove: GitSubmodule?
+    @State private var batchRequest: SidebarBatchRequest?
     @FocusState private var filterFocused: Bool
     @FocusState private var listFocused: Bool
 
@@ -344,12 +345,16 @@ struct SidebarView: View {
             removeSubmodule: { submoduleToRemove = $0 },
             dropStash: { stashAction = StashAction(kind: .drop, stash: $0) },
             run: { label, success, op in run(label, success: success, op) },
-            copy: { copy($0) }
+            copy: { copy($0) },
+            click: { key, item in click(key, item: item) },
+            requestBatch: { requestBatch($0) },
+            selectAll: { kind, remote in selectAll(kind, remote: remote) },
+            clearBatch: { sidebarState.batch.clear() }
         )
     }
 
     var body: some View {
-        applyBranchAndSubmoduleDialogs(to: sidebarListWithWorktreeDialogs)
+        applyBatchDialog(to: applyBranchAndSubmoduleDialogs(to: sidebarListWithWorktreeDialogs))
     }
 
     private var sidebarList: some View {
@@ -357,7 +362,10 @@ struct SidebarView: View {
         return ScrollViewReader { proxy in
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: SidebarMetrics.rowSpacing) {
-                    WorkspaceSectionView(store: store, onFocus: { listFocused = true })
+                    WorkspaceSectionView(store: store, onFocus: {
+                        listFocused = true
+                        sidebarState.batch.clear()
+                    })
 
                     ForEach(rows) { row in
                         SidebarRowHost(row: row, store: store, actions: actions)
@@ -374,8 +382,25 @@ struct SidebarView: View {
             .focusEffectDisabled()
             .onKeyPress(.downArrow) { moveSelection(1, rows: rows, proxy: proxy); return .handled }
             .onKeyPress(.upArrow) { moveSelection(-1, rows: rows, proxy: proxy); return .handled }
+            .onKeyPress(.escape) {
+                guard !sidebarState.batch.isEmpty else { return .ignored }
+                sidebarState.batch.clear()
+                return .handled
+            }
+            // ⌘⌫ deletes what is selected, after asking.
+            .onKeyPress(keys: [.delete], phases: .down) { press in
+                let batch = sidebarState.batch
+                guard press.modifiers.contains(.command), let kind = batch.kind, !batch.isEmpty else { return .ignored }
+                requestBatch(kind)
+                return .handled
+            }
         }
-        .safeAreaInset(edge: .bottom, spacing: 0) { filterField }
+        .safeAreaInset(edge: .bottom, spacing: 0) {
+            VStack(spacing: 0) {
+                SidebarBatchBar(store: store, onRequest: { requestBatch($0) })
+                filterField
+            }
+        }
         .onChange(of: store.submodulesVersion, initial: true) { _, _ in
             if !sidebarState.userToggledSubmodules {
                 sidebarState.expansion.submodules = !store.submodules.isEmpty
@@ -599,6 +624,146 @@ struct SidebarView: View {
         .glassCapsule()
         .padding(.horizontal, Spacing.l).padding(.vertical, Spacing.m)
         .help("Filter branches & tags (⌥⌘F)")
+    }
+
+    // MARK: - Multi-selection
+
+    /// Click picks one row, ⌘-click adds or removes one, ⇧-click picks a range. Only a plain click changes what the
+    /// main area shows.
+    private func click(_ key: SidebarBatchKey, item: SidebarItem?) {
+        listFocused = true
+        let state = sidebarState
+        let flags = NSApp.currentEvent?.modifierFlags ?? []
+        // Arrow keys move `sidebarSelection` without touching the batch: start from that row.
+        func seedFromSingleSelection() {
+            if state.batch.isEmpty, let current = store.sidebarSelection?.batchKey, current.kind == key.kind {
+                state.batch.select(current)
+            }
+        }
+        if flags.contains(.command) {
+            seedFromSingleSelection()
+            state.batch.toggle(key)
+        } else if flags.contains(.shift) {
+            seedFromSingleSelection()
+            state.batch.extend(to: key, in: state.rows(for: store).compactMap(\.batchKey))
+        } else {
+            state.batch.select(key)
+            if let item { store.sidebarSelection = item }
+        }
+    }
+
+    /// Selects every row of `kind` the sidebar shows (so the filter narrows it), expanding its section first.
+    private func selectAll(_ kind: SidebarBatchKind, remote: String?) {
+        let state = sidebarState
+        switch kind {
+        case .localBranch: state.expansion.branches = true
+        case .worktree: state.expansion.worktrees = true
+        case .tag: state.expansion.tags = true
+        case .stash: state.expansion.stashes = true
+        case .remoteBranch:
+            state.expansion.remotes = true
+            if let remote { state.expansion.expandedRemotes.insert(remote) }
+            else { state.expansion.expandedRemotes.formUnion(store.remotes.map(\.name)) }
+        }
+        var keys = state.rows(for: store).compactMap(\.batchKey).filter { $0.kind == kind }
+        if let remote { keys = keys.filter { $0.value.hasPrefix("refs/remotes/\(remote)/") } }
+        state.batch.selectAll(keys)
+        listFocused = true
+    }
+
+    /// Works out what a batch action on the selection will do and asks first.
+    private func requestBatch(_ kind: SidebarBatchKind) {
+        let selection = sidebarState.batch
+        func names(_ list: [String]) -> String { SidebarBatchPlanner.nameList(list) + "." }
+        switch kind {
+        case .localBranch:
+            let plan = SidebarBatchPlanner.deleteBranches(store.batchRefs(selection, kind: .localBranch))
+            guard !plan.isEmpty else {
+                store.info(SidebarBatchPlanner.skippedSentence(plan) ?? "No branches to delete.")
+                return
+            }
+            let n = plan.eligible.count
+            batchRequest = SidebarBatchRequest(
+                action: .deleteBranches(plan.eligible),
+                title: "Delete \(n) \(kind.noun(n))?",
+                message: [names(plan.eligible.map(\.name)), SidebarBatchPlanner.skippedSentence(plan),
+                          "Force Delete also removes branches with unmerged commits. Undo restores them all."]
+                    .compactMap { $0 }.joined(separator: "\n\n"))
+        case .remoteBranch:
+            let refs = store.batchRefs(selection, kind: .remoteBranch)
+            guard !refs.isEmpty else { return }
+            batchRequest = SidebarBatchRequest(
+                action: .deleteRemoteBranches(refs),
+                title: "Delete \(refs.count) \(kind.noun(refs.count)) from the remote?",
+                message: names(refs.map(\.name)) + "\n\nThey are removed from the server for everyone. Local branches are not affected.")
+        case .tag:
+            let refs = store.batchRefs(selection, kind: .tag)
+            guard !refs.isEmpty else { return }
+            batchRequest = SidebarBatchRequest(
+                action: .deleteTags(refs),
+                title: "Delete \(refs.count) \(kind.noun(refs.count))?",
+                message: names(refs.map(\.name)) + "\n\nDeleting from the remote affects everyone who fetches it.")
+        case .stash:
+            let stashes = store.batchStashes(selection)
+            guard !stashes.isEmpty else { return }
+            batchRequest = SidebarBatchRequest(
+                action: .dropStashes(stashes),
+                title: "Drop \(stashes.count) \(kind.noun(stashes.count))?",
+                message: names(stashes.map { $0.message.isEmpty ? $0.ref : $0.message })
+                    + "\n\nUndo in the toast, or the Reflog, restores them during this session.")
+        case .worktree:
+            let plan = SidebarBatchPlanner.removeWorktrees(store.batchWorktrees(selection))
+            guard !plan.isEmpty else {
+                store.info(SidebarBatchPlanner.skippedSentence(plan) ?? "No worktrees to remove.")
+                return
+            }
+            let n = plan.eligible.count
+            let dirty = plan.eligible.filter { store.worktreeDirty[$0.path] == true }.count
+            let dirtyNote = dirty == 0 ? nil
+                : "\(dirty) \(dirty == 1 ? "has" : "have") uncommitted changes and need Force Remove."
+            batchRequest = SidebarBatchRequest(
+                action: .removeWorktrees(plan.eligible),
+                title: "Remove \(n) \(kind.noun(n))?",
+                message: [names(plan.eligible.map(\.name)), SidebarBatchPlanner.skippedSentence(plan), dirtyNote,
+                          "Their folders are deleted; branches are kept. Force Remove also discards uncommitted and untracked files, which cannot be undone."]
+                    .compactMap { $0 }.joined(separator: "\n\n"))
+        }
+    }
+
+    private func applyBatchDialog<V: View>(to view: V) -> some View {
+        view.confirmationDialog(batchRequest?.title ?? "",
+                                isPresented: Binding(get: { batchRequest != nil }, set: { if !$0 { batchRequest = nil } }),
+                                titleVisibility: .visible,
+                                presenting: batchRequest) { request in
+            switch request.action {
+            case .deleteBranches(let refs):
+                Button("Delete \(refs.count) \(SidebarBatchKind.localBranch.noun(refs.count).capitalized)", role: .destructive) {
+                    Task { await store.deleteBranches(refs, force: false) }
+                }
+                Button("Force Delete", role: .destructive) { Task { await store.deleteBranches(refs, force: true) } }
+            case .deleteRemoteBranches(let refs):
+                Button("Delete \(refs.count) \(SidebarBatchKind.remoteBranch.noun(refs.count).capitalized)", role: .destructive) {
+                    Task { await store.deleteRemoteBranches(refs) }
+                }
+            case .deleteTags(let refs):
+                Button("Delete Local \(SidebarBatchKind.tag.noun(refs.count).capitalized)", role: .destructive) {
+                    Task { await store.deleteTags(refs, alsoRemote: false) }
+                }
+                Button("Delete Local & Remote", role: .destructive) { Task { await store.deleteTags(refs, alsoRemote: true) } }
+            case .dropStashes(let stashes):
+                Button("Drop \(stashes.count) \(SidebarBatchKind.stash.noun(stashes.count).capitalized)", role: .destructive) {
+                    Task { await store.dropStashes(stashes) }
+                }
+            case .removeWorktrees(let worktrees):
+                Button("Remove \(worktrees.count) \(SidebarBatchKind.worktree.noun(worktrees.count).capitalized)", role: .destructive) {
+                    Task { await store.removeWorktrees(worktrees, force: false) }
+                }
+                Button("Force Remove", role: .destructive) { Task { await store.removeWorktrees(worktrees, force: true) } }
+            }
+            Button("Cancel", role: .cancel) {}
+        } message: { request in
+            Text(request.message)
+        }
     }
 
     private func moveSelection(_ delta: Int, rows: [SidebarRow], proxy: ScrollViewProxy) {
@@ -854,6 +1019,12 @@ private struct SidebarRowActions {
     let dropStash: (Stash) -> Void
     let run: (String, String, @escaping @Sendable (GitRepository) async throws -> Void) -> Void
     let copy: (String) -> Void
+    /// A click on a selectable row; reads ⌘/⇧ from the current event.
+    let click: (SidebarBatchKey, SidebarItem?) -> Void
+    let requestBatch: (SidebarBatchKind) -> Void
+    /// Selects all visible rows of a kind; the string narrows remote branches to one remote.
+    let selectAll: (SidebarBatchKind, String?) -> Void
+    let clearBatch: () -> Void
 }
 
 /// Per-visible-row wrapper that subscribes only materialized rows to `store.sidebarSelection` and window activity.
@@ -865,6 +1036,25 @@ private struct SidebarRowHost: View {
     @Environment(\.controlActiveState) private var activeState
 
     private var isWindowActive: Bool { activeState != .inactive }
+
+    private var batch: SidebarMultiSelection { store.sessionState.sidebar.batch }
+
+    /// While rows are picked for a batch they show as selected; otherwise the single selection does.
+    private func isHighlighted(_ key: SidebarBatchKey, _ item: SidebarItem?) -> Bool {
+        let batch = batch
+        if !batch.isEmpty { return batch.contains(key) }
+        return item.map { store.sidebarSelection == $0 } ?? false
+    }
+
+    /// Right-clicking a row inside a selection of several acts on all of them.
+    private func inBatch(_ key: SidebarBatchKey) -> Bool {
+        let batch = batch
+        return batch.isBatch && batch.contains(key)
+    }
+
+    private static var selectionModifierHeld: Bool {
+        !(NSApp.currentEvent?.modifierFlags ?? []).isDisjoint(with: [.command, .shift])
+    }
 
     var body: some View {
         switch row {
@@ -885,6 +1075,21 @@ private struct SidebarRowHost: View {
             )
             .equatable()
             .contextMenu {
+                if section == .branches {
+                    Button("Select All Branches") { actions.selectAll(.localBranch, nil) }
+                        .disabled(store.localBranches.isEmpty)
+                    Button("Select Branches Merged into \(store.status.branch ?? "HEAD")") {
+                        Task { await store.selectMergedBranches() }
+                    }
+                    .disabled(store.localBranches.count < 2)
+                }
+                if section == .tags {
+                    Button("Select All Tags") { actions.selectAll(.tag, nil) }
+                }
+                if section == .stashes {
+                    Button("Select All Stashes") { actions.selectAll(.stash, nil) }
+                        .disabled(store.stashes.isEmpty)
+                }
                 if isRemotes {
                     Button("Add Remote…") { store.presentAddRemote() }
                 }
@@ -892,6 +1097,9 @@ private struct SidebarRowHost: View {
                     Button("New Worktree…") { store.presentNewWorktree() }
                     Button("Prune Missing Worktrees…") { actions.pruneWorktrees() }
                         .disabled(!store.worktrees.contains(where: \.isPrunable))
+                    Divider()
+                    Button("Select All Worktrees") { actions.selectAll(.worktree, nil) }
+                        .disabled(!store.worktrees.contains(where: { !$0.isMain }))
                 }
                 if isSubmodules {
                     Button("Add Submodule…") { store.presentAddSubmodule() }
@@ -907,25 +1115,33 @@ private struct SidebarRowHost: View {
 
         case .localBranch(let ref):
             let item = SidebarItem.branch(ref)
-            LocalBranchRow(ref: ref, isSelected: store.sidebarSelection == item, isWindowActive: isWindowActive)
+            let key = SidebarBatchKey(kind: .localBranch, value: ref.fullName)
+            LocalBranchRow(ref: ref, isSelected: isHighlighted(key, item), isWindowActive: isWindowActive)
                 .equatable()
                 .help(ref.isCheckedOutElsewhere ? "Checked out in \(ref.worktreePath ?? "")" : ref.name)
                 .gesture(TapGesture(count: 2).onEnded {
-                    if !ref.isCurrent { Task { await store.checkout(.local(ref.name)) } }
+                    if !ref.isCurrent, !Self.selectionModifierHeld { Task { await store.checkout(.local(ref.name)) } }
                 })
-                .simultaneousGesture(TapGesture().onEnded {
-                    actions.focusList()
-                    store.sidebarSelection = item
-                })
-                .contextMenu { branchMenu(ref) }
+                .simultaneousGesture(TapGesture().onEnded { actions.click(key, item) })
+                .contextMenu {
+                    if inBatch(key) { batchMenu(.localBranch) } else { branchMenu(ref) }
+                }
 
         case .worktree(let worktree):
+            let key = SidebarBatchKey(kind: .worktree, value: worktree.path)
             WorktreeRow(worktree: worktree,
-                        isDirty: worktree.isCurrent ? !store.status.isClean : store.worktreeDirty[worktree.path] == true)
+                        isDirty: worktree.isCurrent ? !store.status.isClean : store.worktreeDirty[worktree.path] == true,
+                        isSelected: batch.contains(key),
+                        isWindowActive: isWindowActive)
                 .equatable()
                 .help(worktreeHelp(worktree))
-                .onTapGesture(count: 2) { if worktree.canOpen { store.openWorktree(at: worktree.path) } }
-                .contextMenu { worktreeMenu(worktree) }
+                .gesture(TapGesture(count: 2).onEnded {
+                    if worktree.canOpen, !Self.selectionModifierHeld { store.openWorktree(at: worktree.path) }
+                })
+                .simultaneousGesture(TapGesture().onEnded { actions.click(key, nil) })
+                .contextMenu {
+                    if inBatch(key) { batchMenu(.worktree) } else { worktreeMenu(worktree) }
+                }
                 // Re-checked only when the worktree list changes or on explicit manual refresh.
                 .task(id: store.worktreeCheckVersion) { await store.checkWorktreeChanges(worktree) }
 
@@ -951,16 +1167,16 @@ private struct SidebarRowHost: View {
 
         case .remoteBranch(let ref, let shortName):
             let item = SidebarItem.branch(ref)
-            RemoteBranchRow(shortName: shortName, isSelected: store.sidebarSelection == item, isWindowActive: isWindowActive)
+            let key = SidebarBatchKey(kind: .remoteBranch, value: ref.fullName)
+            RemoteBranchRow(shortName: shortName, isSelected: isHighlighted(key, item), isWindowActive: isWindowActive)
                 .equatable()
                 .gesture(TapGesture(count: 2).onEnded {
-                    Task { await store.checkoutRemoteBranch(ref) }
+                    if !Self.selectionModifierHeld { Task { await store.checkoutRemoteBranch(ref) } }
                 })
-                .simultaneousGesture(TapGesture().onEnded {
-                    actions.focusList()
-                    store.sidebarSelection = item
-                })
-                .contextMenu { remoteMenu(ref) }
+                .simultaneousGesture(TapGesture().onEnded { actions.click(key, item) })
+                .contextMenu {
+                    if inBatch(key) { batchMenu(.remoteBranch) } else { remoteMenu(ref) }
+                }
 
         case .remoteEmptyHint:
             Text("No fetched branches")
@@ -973,33 +1189,33 @@ private struct SidebarRowHost: View {
 
         case .tag(let ref):
             let item = SidebarItem.tag(ref)
+            let key = SidebarBatchKey(kind: .tag, value: ref.fullName)
             SimpleItemRow(
                 title: ref.name,
                 systemImage: "tag",
-                isSelected: store.sidebarSelection == item,
+                isSelected: isHighlighted(key, item),
                 isWindowActive: isWindowActive
             )
             .equatable()
-            .onTapGesture {
-                actions.focusList()
-                store.sidebarSelection = item
+            .onTapGesture { actions.click(key, item) }
+            .contextMenu {
+                if inBatch(key) { batchMenu(.tag) } else { tagMenu(ref) }
             }
-            .contextMenu { tagMenu(ref) }
 
         case .stash(let stash):
             let item = SidebarItem.stash(stash)
+            let key = SidebarBatchKey(kind: .stash, value: stash.sha)
             SimpleItemRow(
                 title: stash.message,
                 systemImage: "tray",
-                isSelected: store.sidebarSelection == item,
+                isSelected: isHighlighted(key, item),
                 isWindowActive: isWindowActive
             )
             .equatable()
-            .onTapGesture {
-                actions.focusList()
-                store.sidebarSelection = item
+            .onTapGesture { actions.click(key, item) }
+            .contextMenu {
+                if inBatch(key) { batchMenu(.stash) } else { stashMenu(stash) }
             }
-            .contextMenu { stashMenu(stash) }
 
         case .emptyHint(let section, let text):
             if section == .remotes && store.remotes.isEmpty {
@@ -1185,7 +1401,57 @@ private struct SidebarRowHost: View {
             }
         }
         Divider()
+        Button("Select All Branches in \(remote.name)") { actions.selectAll(.remoteBranch, remote.name) }
+            .disabled(!store.refs.contains { $0.kind == .remoteBranch && $0.remoteName == remote.name && !$0.name.hasSuffix("/HEAD") })
+        Divider()
         Button("Remove Remote…", role: .destructive) { actions.removeRemote(remote) }
+    }
+
+    /// The context menu for a row inside a selection of several: every item acts on the whole selection.
+    @ViewBuilder
+    private func batchMenu(_ kind: SidebarBatchKind) -> some View {
+        let batch = batch
+        let n = batch.count
+        let noun = kind.noun(n).capitalized
+        switch kind {
+        case .localBranch:
+            let refs = store.batchRefs(batch, kind: .localBranch)
+            Button("Copy \(n) Names") { actions.copy(refs.map(\.name).joined(separator: "\n")) }
+            Divider()
+            Button("Delete \(n) \(noun)…", role: .destructive) { actions.requestBatch(.localBranch) }
+        case .remoteBranch:
+            let refs = store.batchRefs(batch, kind: .remoteBranch)
+            Button("Copy \(n) Names") { actions.copy(refs.map(\.name).joined(separator: "\n")) }
+            Divider()
+            Button("Delete \(n) \(noun)…", role: .destructive) { actions.requestBatch(.remoteBranch) }
+        case .tag:
+            let refs = store.batchRefs(batch, kind: .tag)
+            Button("Push \(n) \(noun)") { Task { await store.pushTags(refs) } }
+            Button("Copy \(n) Names") { actions.copy(refs.map(\.name).joined(separator: "\n")) }
+            Divider()
+            Button("Delete \(n) \(noun)…", role: .destructive) { actions.requestBatch(.tag) }
+        case .stash:
+            Button("Drop \(n) \(noun)…", role: .destructive) { actions.requestBatch(.stash) }
+        case .worktree:
+            let worktrees = store.batchWorktrees(batch)
+            let lockable = worktrees.filter { !$0.isMain && !$0.isLocked }
+            let unlockable = worktrees.filter(\.isLocked)
+            if !lockable.isEmpty {
+                Button("Lock \(lockable.count) \(kind.noun(lockable.count).capitalized)") {
+                    Task { await store.setWorktreesLocked(lockable, true) }
+                }
+            }
+            if !unlockable.isEmpty {
+                Button("Unlock \(unlockable.count) \(kind.noun(unlockable.count).capitalized)") {
+                    Task { await store.setWorktreesLocked(unlockable, false) }
+                }
+            }
+            Button("Copy \(n) Paths") { actions.copy(worktrees.map(\.path).joined(separator: "\n")) }
+            Divider()
+            Button("Remove \(n) \(noun)…", role: .destructive) { actions.requestBatch(.worktree) }
+        }
+        Divider()
+        Button("Clear Selection") { actions.clearBatch() }
     }
 
     @ViewBuilder
@@ -1230,6 +1496,89 @@ private struct SidebarRowHost: View {
         Button("Pop") { actions.run("Popping stash…", "Stash popped") { try await $0.stashPop(stash.ref) } }
         Divider()
         Button("Drop…", role: .destructive) { actions.dropStash(stash) }
+    }
+}
+
+/// A batch action waiting for confirmation.
+private struct SidebarBatchRequest: Identifiable {
+    enum Action {
+        case deleteBranches([GitRef])
+        case deleteRemoteBranches([GitRef])
+        case deleteTags([GitRef])
+        case dropStashes([Stash])
+        case removeWorktrees([GitWorktree])
+    }
+
+    let id = UUID()
+    let action: Action
+    let title: String
+    let message: String
+}
+
+/// "5 branches selected · Delete… · ✕" above the filter while several rows are picked. Its own view, so only it
+/// re-renders as the selection changes. It also keeps the selection honest: rows that disappear on reload leave it,
+/// and moving the single selection elsewhere (arrow keys, ⌘1…) ends it.
+private struct SidebarBatchBar: View {
+    @Bindable var store: RepositoryStore
+    let onRequest: (SidebarBatchKind) -> Void
+
+    private var state: SidebarSessionState { store.sessionState.sidebar }
+
+    var body: some View {
+        let batch = state.batch
+        VStack(spacing: 0) {
+            // Always present, so the `onChange`s below keep running while the bar is hidden.
+            Color.clear.frame(height: 0)
+            if batch.isBatch, let kind = batch.kind {
+                HStack(spacing: Spacing.s) {
+                    Image(systemName: "checklist")
+                        .appFont(.caption)
+                        .foregroundStyle(.secondary)
+                    Text("\(batch.count) \(kind.noun(batch.count)) selected")
+                        .appFont(.control, .medium)
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                    Spacer(minLength: Spacing.xs)
+                    Button(Self.verb(kind), role: .destructive) { onRequest(kind) }
+                        .glassButtonStyle(prominent: false)
+                        .controlSize(.small)
+                        .help("\(Self.verb(kind)) (⌘⌫)")
+                    Button { state.batch.clear() } label: {
+                        Image(systemName: "xmark.circle.fill").foregroundStyle(.secondary)
+                    }
+                    .buttonStyle(.plain)
+                    .help("Clear Selection (Esc)")
+                    .accessibilityLabel("Clear Selection")
+                }
+                .padding(.leading, Spacing.l).padding(.trailing, Spacing.m).padding(.vertical, Spacing.xs)
+                .glassCapsule()
+                .padding(.horizontal, Spacing.l)
+                .padding(.top, Spacing.m)
+                .transition(.move(edge: .bottom).combined(with: .opacity))
+            }
+        }
+        .animation(.snappy(duration: 0.18), value: batch.isBatch)
+        .onChange(of: store.sidebarSelection) { _, item in
+            guard !state.batch.isEmpty else { return }
+            if let key = item?.batchKey, state.batch.contains(key) { return }
+            state.batch.clear()
+        }
+        .onChange(of: store.sidebarRefsVersion) { _, _ in prune() }
+        .onChange(of: store.stashesVersion) { _, _ in prune() }
+        .onChange(of: store.worktreesVersion) { _, _ in prune() }
+    }
+
+    private func prune() {
+        guard !state.batch.isEmpty else { return }
+        state.batch.retain { store.batchKeyExists($0) }
+    }
+
+    static func verb(_ kind: SidebarBatchKind) -> String {
+        switch kind {
+        case .localBranch, .remoteBranch, .tag: "Delete…"
+        case .stash: "Drop…"
+        case .worktree: "Remove…"
+        }
     }
 }
 
@@ -1404,54 +1753,60 @@ private struct LocalBranchRow: View, Equatable {
 private struct WorktreeRow: View, Equatable {
     let worktree: GitWorktree
     let isDirty: Bool
+    let isSelected: Bool
+    let isWindowActive: Bool
     @State private var hovering = false
 
     static func == (a: WorktreeRow, b: WorktreeRow) -> Bool {
         a.worktree == b.worktree && a.isDirty == b.isDirty
+            && a.isSelected == b.isSelected && a.isWindowActive == b.isWindowActive
     }
+
+    private var emphasized: Bool { isSelected && isWindowActive }
 
     var body: some View {
         HStack(spacing: Spacing.s) {
             Image(systemName: worktree.isPrunable ? "exclamationmark.triangle" : "square.on.square")
                 .appFont(.row)
-                .foregroundStyle(worktree.isPrunable ? Palette.warning : .primary)
+                .foregroundStyle(emphasized ? Palette.onFill : worktree.isPrunable ? Palette.warning : .primary)
                 .frame(width: SidebarMetrics.iconSlot, alignment: .center)
             Text(worktree.name)
                 .appFont(.row, worktree.isCurrent ? .semibold : .regular)
-                .foregroundStyle(worktree.isPrunable ? .secondary : .primary)
+                .foregroundStyle(emphasized ? Palette.onFill : worktree.isPrunable ? .secondary : .primary)
                 .lineLimit(1)
                 .truncationMode(.middle)
                 .layoutPriority(1)
             Spacer(minLength: Spacing.xs)
             Text(worktree.isPrunable ? "missing" : worktree.refLabel)
                 .appFont(.micro)
-                .foregroundStyle(.secondary)
+                .foregroundStyle(emphasized ? Palette.onFill.opacity(0.85) : .secondary)
                 .lineLimit(1)
                 .truncationMode(.middle)
             if isDirty {
                 Circle()
-                    .fill(Palette.warning)
+                    .fill(emphasized ? Palette.onFill : Palette.warning)
                     .frame(width: 6, height: 6)
                     .accessibilityLabel("Uncommitted changes")
             }
             if worktree.isLocked {
                 Image(systemName: "lock.fill")
                     .appFont(.micro)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(emphasized ? Palette.onFill.opacity(0.85) : .secondary)
                     .accessibilityLabel("Locked")
             }
             if worktree.isCurrent {
                 Image(systemName: "checkmark")
                     .appFont(.micro, .bold)
-                    .foregroundStyle(Palette.accent)
+                    .foregroundStyle(emphasized ? Palette.onFill : Palette.accent)
             }
         }
         .padding(.horizontal, Spacing.m)
         .frame(height: SidebarMetrics.itemRowHeight)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(SidebarRowBackground(isSelected: false, isWindowActive: true, hovering: hovering))
+        .background(SidebarRowBackground(isSelected: isSelected, isWindowActive: isWindowActive, hovering: hovering))
         .contentShape(RoundedRectangle(cornerRadius: Radius.row, style: .continuous))
         .onHover { hovering = $0 }
+        .accessibilityAddTraits(isSelected ? .isSelected : [])
     }
 }
 

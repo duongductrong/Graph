@@ -202,6 +202,10 @@ struct CommitGraphTableActions {
     let onSwitchToRightPanel: () -> Void
     let cachedCommitFiles: (String) -> [CommitFile]?
     let loadCommitFiles: (String) async throws -> [CommitFile]
+    /// The repository state a drag is judged against; nil turns drag and drop off.
+    let dropContext: () -> GraphDropContext?
+    let dropFacts: (GraphDragItem, GraphDropTarget) async -> GraphDropFacts
+    let onDropAction: (GraphDropAction) -> Void
 
     init(
         onSelectUncommitted: @escaping () -> Void,
@@ -233,8 +237,14 @@ struct CommitGraphTableActions {
         onToggleFilesViewMode: @escaping () -> Void = {},
         onSwitchToRightPanel: @escaping () -> Void = {},
         cachedCommitFiles: @escaping (String) -> [CommitFile]? = { _ in nil },
-        loadCommitFiles: @escaping (String) async throws -> [CommitFile] = { _ in [] }
+        loadCommitFiles: @escaping (String) async throws -> [CommitFile] = { _ in [] },
+        dropContext: @escaping () -> GraphDropContext? = { nil },
+        dropFacts: @escaping (GraphDragItem, GraphDropTarget) async -> GraphDropFacts = { _, _ in .unknown },
+        onDropAction: @escaping (GraphDropAction) -> Void = { _ in }
     ) {
+        self.dropContext = dropContext
+        self.dropFacts = dropFacts
+        self.onDropAction = onDropAction
         self.onSelectUncommitted = onSelectUncommitted
         self.onClickCommit = onClickCommit
         self.onCommandClickCommit = onCommandClickCommit
@@ -336,6 +346,27 @@ struct CommitGraphTableView: NSViewRepresentable {
             return coordinator?.actions.onEscape() ?? false
         }
         tableView.onBuildContextMenu = { [weak coordinator] row in coordinator?.buildContextMenu(forTableRow: row) }
+        coordinator.drag.table = tableView
+        tableView.registerForDraggedTypes([.graphObject])
+        tableView.onBeginDrag = { [weak coordinator] row, point, width in
+            guard let coordinator else { return nil }
+            return coordinator.drag.begin(row: row, point: point, rowWidth: width,
+                                          snapshot: coordinator.snapshot, actions: coordinator.actions)
+        }
+        tableView.onDragEntered = { [weak coordinator] in
+            guard let coordinator else { return }
+            coordinator.drag.enter(actions: coordinator.actions)
+        }
+        tableView.onDragExited = { [weak coordinator] in coordinator?.drag.exit() }
+        tableView.onDragUpdate = { [weak coordinator] payload, row, point, width in
+            guard let coordinator else { return nil }
+            return coordinator.drag.update(payload: payload, row: row, point: point, rowWidth: width,
+                                           snapshot: coordinator.snapshot, actions: coordinator.actions)
+        }
+        tableView.onPerformDrop = { [weak coordinator] payload, target, point in
+            guard let coordinator else { return }
+            coordinator.drag.perform(payload: payload, target: target, at: point, actions: coordinator.actions)
+        }
         tableView.onToolTip = { [weak coordinator] row, point, width in
             coordinator?.toolTip(forTableRow: row, at: point, rowWidth: width) ?? ""
         }
@@ -366,6 +397,7 @@ struct CommitGraphTableView: NSViewRepresentable {
     final class Coordinator: NSObject, NSTableViewDataSource, NSTableViewDelegate, NSMenuDelegate {
         private(set) var snapshot: CommitGraphTableSnapshot
         var actions: CommitGraphTableActions
+        let drag = GraphDragController()
 
         private weak var scrollView: NSScrollView?
         private weak var tableView: GraphTableView?
@@ -1108,6 +1140,20 @@ final class GraphTableView: NSTableView, NSViewToolTipOwner {
     var onBuildContextMenu: ((Int) -> NSMenu?)?
     var onToolTip: ((Int, CGPoint, CGFloat) -> String)?
 
+    // Drag and drop. A drag starts only once the pointer has moved past `dragThreshold` from a press, so clicks,
+    // double-clicks and ⌘-clicks behave exactly as before.
+    var onBeginDrag: ((Int, CGPoint, CGFloat) -> GraphDragStart?)?
+    var onDragEntered: (() -> Void)?
+    var onDragExited: (() -> Void)?
+    var onDragUpdate: ((GraphDragPayload, Int, CGPoint, CGFloat) -> GraphDropHit?)?
+    var onPerformDrop: ((GraphDragPayload, GraphDropTarget, CGPoint) -> Void)?
+    static let dragThreshold: CGFloat = 5
+    private var dragOrigin: (point: CGPoint, row: Int)?
+    private var isDragging = false
+    private var dropPayload: (sequence: Int, payload: GraphDragPayload?)?
+    private var currentDrop: GraphDropTarget?
+    private let dropHighlight = GraphDropHighlightView()
+
     private var hoverTrackingArea: NSTrackingArea?
     private var registeredToolTipBounds: CGRect = .zero
     private var hoveredRow: Int = -1
@@ -1170,6 +1216,7 @@ final class GraphTableView: NSTableView, NSViewToolTipOwner {
     }
 
     private func setHoveredRow(_ newRow: Int) {
+        let newRow = isDragging ? -1 : newRow
         guard newRow != hoveredRow else { return }
         let old = hoveredRow
         hoveredRow = newRow
@@ -1184,6 +1231,7 @@ final class GraphTableView: NSTableView, NSViewToolTipOwner {
     }
 
     override func mouseDown(with event: NSEvent) {
+        dragOrigin = nil
         let pt = convert(event.locationInWindow, from: nil)
         let r = row(at: pt)
         if r >= 0 {
@@ -1193,14 +1241,151 @@ final class GraphTableView: NSTableView, NSViewToolTipOwner {
                 return
             }
             window?.makeFirstResponder(self)
+            // Only a plain single press can become a drag.
+            let plain = event.modifierFlags.intersection([.command, .control, .option, .shift]).isEmpty
+            dragOrigin = plain && event.clickCount == 1 ? (pt, r) : nil
             if event.modifierFlags.contains(.command) {
                 onCommandRowClick?(r, rowPt, bounds.width, event.clickCount)
             } else {
                 onRowClick?(r, rowPt, bounds.width, event.clickCount)
             }
         } else {
+            dragOrigin = nil
             window?.makeFirstResponder(self)
         }
+    }
+
+    override func mouseDragged(with event: NSEvent) {
+        guard let origin = dragOrigin, !isDragging else { return }
+        let pt = convert(event.locationInWindow, from: nil)
+        guard hypot(pt.x - origin.point.x, pt.y - origin.point.y) >= Self.dragThreshold else { return }
+        dragOrigin = nil
+        guard origin.row < numberOfRows,
+              let start = onBeginDrag?(origin.row, point(origin.point, inRow: origin.row), bounds.width),
+              let data = try? JSONEncoder().encode(start.payload) else { return }
+        let pasteboardItem = NSPasteboardItem()
+        pasteboardItem.setData(data, forType: .graphObject)
+        pasteboardItem.setString(start.payload.item.plainText, forType: .string)
+        let item = NSDraggingItem(pasteboardWriter: pasteboardItem)
+        let size = start.image.size
+        item.setDraggingFrame(NSRect(x: origin.point.x - 14, y: origin.point.y - size.height / 2,
+                                     width: size.width, height: size.height), contents: start.image)
+        isDragging = true
+        setHoveredRow(-1)
+        let session = beginDraggingSession(with: [item], event: event, source: self)
+        session.animatesToStartingPositionsOnCancelOrFail = true
+        session.draggingFormation = .none
+    }
+
+    override func mouseUp(with event: NSEvent) {
+        dragOrigin = nil
+        super.mouseUp(with: event)
+    }
+
+    // MARK: Drag source
+
+    override func draggingSession(_ session: NSDraggingSession,
+                                  sourceOperationMaskFor context: NSDraggingContext) -> NSDragOperation {
+        // Inside Graph the drop menu decides; other apps get text.
+        context == .withinApplication ? [.generic, .copy] : .copy
+    }
+
+    override func draggingSession(_ session: NSDraggingSession, endedAt screenPoint: NSPoint, operation: NSDragOperation) {
+        isDragging = false
+        clearDropHighlight()
+        refreshHoverFromMouseLocation()
+    }
+
+    // MARK: Drop destination
+
+    override func draggingEntered(_ sender: NSDraggingInfo) -> NSDragOperation {
+        dropPayload = nil
+        onDragEntered?()
+        return draggingUpdated(sender)
+    }
+
+    override func draggingUpdated(_ sender: NSDraggingInfo) -> NSDragOperation {
+        let pt = convert(sender.draggingLocation, from: nil)
+        autoscrollDuringDrag(at: pt)
+        let r = row(at: pt)
+        guard r >= 0, let payload = payload(of: sender),
+              let hit = onDragUpdate?(payload, r, point(pt, inRow: r), bounds.width) else {
+            clearDropHighlight()
+            return []
+        }
+        showDropHighlight(hit, row: r)
+        guard hit.accepted else { return [] }
+        return sender.draggingSourceOperationMask.contains(.generic) ? .generic : .copy
+    }
+
+    override func draggingExited(_ sender: NSDraggingInfo?) {
+        clearDropHighlight()
+        onDragExited?()
+    }
+
+    override func prepareForDragOperation(_ sender: NSDraggingInfo) -> Bool { currentDrop != nil }
+
+    override func performDragOperation(_ sender: NSDraggingInfo) -> Bool {
+        guard let target = currentDrop, let payload = payload(of: sender) else { return false }
+        let pt = convert(sender.draggingLocation, from: nil)
+        clearDropHighlight()
+        // After the drag session has ended: a menu can't track while the drag still does.
+        DispatchQueue.main.async { [weak self] in self?.onPerformDrop?(payload, target, pt) }
+        return true
+    }
+
+    override func concludeDragOperation(_ sender: NSDraggingInfo?) {}
+
+    override func draggingEnded(_ sender: NSDraggingInfo) {
+        clearDropHighlight()
+    }
+
+    override func wantsPeriodicDraggingUpdates() -> Bool { true }
+
+    /// Decoded once per drag.
+    private func payload(of sender: NSDraggingInfo) -> GraphDragPayload? {
+        if let cached = dropPayload, cached.sequence == sender.draggingSequenceNumber { return cached.payload }
+        let payload = sender.draggingPasteboard.data(forType: .graphObject)
+            .flatMap { try? JSONDecoder().decode(GraphDragPayload.self, from: $0) }
+        dropPayload = (sender.draggingSequenceNumber, payload)
+        return payload
+    }
+
+    private func showDropHighlight(_ hit: GraphDropHit, row: Int) {
+        currentDrop = hit.accepted ? hit.target : nil
+        // Above row views, which the table adds while scrolling.
+        if subviews.last !== dropHighlight { addSubview(dropHighlight, positioned: .above, relativeTo: nil) }
+        let frame = rect(ofRow: row)
+        if dropHighlight.frame != frame { dropHighlight.frame = frame; dropHighlight.needsDisplay = true }
+        if dropHighlight.highlightMinX != hit.minX || dropHighlight.highlightMaxX != hit.maxX {
+            dropHighlight.highlightMinX = hit.minX
+            dropHighlight.highlightMaxX = hit.maxX
+            dropHighlight.needsDisplay = true
+        }
+        dropHighlight.hint = hit.hint
+        dropHighlight.accepted = hit.accepted
+    }
+
+    /// Updates the action shown next to the target once git has said which one is the default.
+    func setDropHint(_ hint: String) {
+        guard currentDrop != nil, dropHighlight.accepted else { return }
+        dropHighlight.hint = hint
+    }
+
+    private func clearDropHighlight() {
+        currentDrop = nil
+        dropHighlight.removeFromSuperview()
+    }
+
+    /// Scrolls while a drag is held near the top or bottom edge, faster closer to it.
+    private func autoscrollDuringDrag(at pt: CGPoint) {
+        let visible = visibleRect, zone: CGFloat = 32
+        var dy: CGFloat = 0
+        if pt.y < visible.minY + zone { dy = -(zone - (pt.y - visible.minY)) }
+        else if pt.y > visible.maxY - zone { dy = zone - (visible.maxY - pt.y) }
+        guard dy != 0 else { return }
+        let target = CGPoint(x: visible.minX, y: min(max(0, visible.minY + dy * 0.6), max(0, bounds.height - visible.height)))
+        if target.y != visible.minY { scroll(target) }
     }
 
     override func menu(for event: NSEvent) -> NSMenu? {
@@ -1855,6 +2040,12 @@ enum CommitGraphRowRenderer {
 
     /// Mirrors the horizontal layout of `drawBadges`.
     static func badgeHit(at point: CGPoint, row: CommitRowModel, columns: ColumnLayout, rowWidth: CGFloat) -> BadgeHit? {
+        badgeHitSpan(at: point, row: row, columns: columns, rowWidth: rowWidth)?.hit
+    }
+
+    /// The part of the badge strip under a point and its horizontal extent in the row, for drop highlights.
+    static func badgeHitSpan(at point: CGPoint, row: CommitRowModel, columns: ColumnLayout,
+                             rowWidth: CGFloat) -> (hit: BadgeHit, minX: CGFloat, maxX: CGFloat)? {
         guard !row.badges.isEmpty else { return nil }
         let frames = columnFrames(columns: columns, width: rowWidth)
         guard point.x >= frames.descX && point.x <= frames.descMaxX else { return nil }
@@ -1867,7 +2058,7 @@ enum CommitGraphRowRenderer {
             let textW = min(ceil(rawSize.width), Sizing.refBadgeMaxWidth)
             let iconW = baseSymbol(badgeIconName(for: badge), config: badgeIconConfig)?.size.width ?? 10
             let pillW = 7 + iconW + 4 + textW + 7
-            if point.x >= x && point.x <= x + pillW { return .badge(badge) }
+            if point.x >= x && point.x <= x + pillW { return (.badge(badge), x, min(x + pillW, frames.descMaxX)) }
             x += pillW
 
             for remote in badge.remotes {
@@ -1875,7 +2066,7 @@ enum CommitGraphRowRenderer {
                 if x >= frames.descMaxX { break }
                 let rSize = (remote as NSString).size(withAttributes: [.font: microMediumFont])
                 let rw = ceil(rSize.width) + 10
-                if point.x >= x && point.x <= x + rw { return .remote(remote, of: badge) }
+                if point.x >= x && point.x <= x + rw { return (.remote(remote, of: badge), x, min(x + rw, frames.descMaxX)) }
                 x += rw
             }
             x += 6
@@ -1884,7 +2075,7 @@ enum CommitGraphRowRenderer {
         if row.badges.count > maxBadges && x < frames.descMaxX {
             let overflow = "+\(row.badges.count - maxBadges)" as NSString
             let size = overflow.size(withAttributes: [.font: labelSemiboldFont])
-            if point.x >= x && point.x <= x + ceil(size.width) { return .overflow }
+            if point.x >= x && point.x <= x + ceil(size.width) { return (.overflow, x, x + ceil(size.width)) }
         }
         return nil
     }
