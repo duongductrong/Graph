@@ -276,6 +276,13 @@ struct DiffRowsView: View {
                 let maxOffset = maxHorizontalOffset(viewportWidth: viewport.width, mode: mode, metrics: metrics, blameWidth: blameWidth)
                 model.horizontalOffset = min(maxOffset, max(0, model.horizontalOffset - dx))
             })
+            .overlay(alignment: .bottom) {
+                if !model.wrapLines {
+                    DiffHorizontalScroller(model: model) { width in
+                        maxHorizontalOffset(viewportWidth: width, mode: mode, metrics: metrics, blameWidth: blameWidth)
+                    }
+                }
+            }
             .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { w in
                 viewport.width = w
                 let maxOffset = maxHorizontalOffset(viewportWidth: w, mode: mode, metrics: metrics, blameWidth: blameWidth)
@@ -518,11 +525,41 @@ struct HorizontalWheelReader: NSViewRepresentable {
                 guard let self, let window = self.window, event.window === window else { return event }
                 let p = self.convert(event.locationInWindow, from: nil)
                 guard self.bounds.contains(p) else { return event }
-                let dx = event.scrollingDeltaX, dy = event.scrollingDeltaY
-                if abs(dx) > abs(dy), dx != 0 {
-                    self.onDelta?(event.hasPreciseScrollingDeltas ? dx : dx * 8)
-                    return nil
-                }
+                return self.handle(event)
+            }
+        }
+
+        /// Axis chosen by the current trackpad gesture's first movement; its momentum keeps it.
+        private enum Axis { case undecided, horizontal, vertical, both }
+        private var gestureAxis: Axis = .undecided
+
+        /// Routes the horizontal part of a scroll to `onDelta` and leaves the vertical part to the table.
+        /// A gesture that starts clearly along one axis stays on it, as in any macOS scroll view; one that starts
+        /// diagonally pans both ways at once.
+        private func handle(_ event: NSEvent) -> NSEvent? {
+            let dx = event.scrollingDeltaX, dy = event.scrollingDeltaY
+            guard event.hasPreciseScrollingDeltas, event.phase != [] || event.momentumPhase != [] else {
+                // Mouse wheel; Shift + wheel arrives as dx.
+                guard dx != 0, abs(dx) >= abs(dy) else { return event }
+                onDelta?(event.hasPreciseScrollingDeltas ? dx : dx * 8)
+                return nil
+            }
+            if event.phase.contains(.began) || event.phase.contains(.mayBegin) { gestureAxis = .undecided }
+            if gestureAxis == .undecided, dx != 0 || dy != 0 {
+                if abs(dx) > 2 * abs(dy) { gestureAxis = .horizontal }
+                else if abs(dy) > 2 * abs(dx) { gestureAxis = .vertical }
+                else { gestureAxis = .both }
+            }
+            switch gestureAxis {
+            case .undecided, .vertical:
+                return event
+            case .horizontal:
+                if dx != 0 { onDelta?(dx) }
+                // Let the phase-only events through so the table sees its gesture begin and end.
+                return dx == 0 && dy == 0 ? event : nil
+            case .both:
+                if dx != 0 { onDelta?(dx) }
+                // The table has no horizontal extent, so it only acts on the vertical part.
                 return event
             }
         }
@@ -533,5 +570,108 @@ struct HorizontalWheelReader: NSViewRepresentable {
         }
 
         deinit { if let monitor { NSEvent.removeMonitor(monitor) } }
+    }
+}
+
+/// The diff's horizontal scroller, shown when some line is wider than the code column. It measures its own width,
+/// so a resize redraws this bar only, never the rows. It follows the system scroller style: with overlay scrollers
+/// it is a slim knob that shows while scrolling or under the pointer and fades out, like the vertical one.
+private struct DiffHorizontalScroller: View {
+    let model: DiffViewModel
+    let maxOffset: (CGFloat) -> CGFloat
+    @State private var width: CGFloat = 0
+    @State private var style = NSScroller.preferredScrollerStyle
+    @State private var shown = false
+    @State private var hovering = false
+    @State private var hideTask: Task<Void, Never>?
+
+    var body: some View {
+        let limit = width > 0 ? maxOffset(width) : 0
+        let overlay = style == .overlay
+        Color.clear
+            .frame(height: HorizontalScrollerBar.height(style))
+            .frame(maxWidth: .infinity)
+            .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width = $0 }
+            .overlay {
+                if limit > 0 {
+                    HorizontalScrollerBar(style: style, offset: min(model.horizontalOffset, limit), maxOffset: limit,
+                                          visibleWidth: width) { newOffset in
+                        model.horizontalOffset = min(limit, max(0, newOffset))
+                    }
+                    .opacity(!overlay || shown || hovering ? 1 : 0)
+                    .animation(.easeOut(duration: 0.25), value: shown || hovering)
+                }
+            }
+            .contentShape(Rectangle())
+            .onHover { hovering = $0 }
+            .allowsHitTesting(limit > 0)
+            .onChange(of: model.horizontalOffset) { flash() }
+            .onReceive(NotificationCenter.default.publisher(for: NSScroller.preferredScrollerStyleDidChangeNotification)) { _ in
+                style = NSScroller.preferredScrollerStyle
+            }
+    }
+
+    private func flash() {
+        shown = true
+        hideTask?.cancel()
+        hideTask = Task { @MainActor in
+            try? await Task.sleep(for: .seconds(1))
+            guard !Task.isCancelled else { return }
+            shown = false
+        }
+    }
+}
+
+/// A horizontal scroller for the diff's virtual horizontal offset (the rows draw their own horizontal scroll,
+/// so the table's scroll view has none of its own). Drag the knob or click the track.
+struct HorizontalScrollerBar: NSViewRepresentable {
+    static func height(_ style: NSScroller.Style) -> CGFloat {
+        NSScroller.scrollerWidth(for: .regular, scrollerStyle: style)
+    }
+
+    var style: NSScroller.Style
+    var offset: CGFloat
+    var maxOffset: CGFloat
+    var visibleWidth: CGFloat
+    var onScroll: (CGFloat) -> Void
+
+    func makeCoordinator() -> Coordinator { Coordinator() }
+
+    func makeNSView(context: Context) -> NSScroller {
+        let scroller = NSScroller(frame: NSRect(x: 0, y: 0, width: 100, height: Self.height(style)))
+        scroller.controlSize = .regular
+        scroller.isEnabled = true
+        scroller.target = context.coordinator
+        scroller.action = #selector(Coordinator.scrolled(_:))
+        scroller.setAccessibilityLabel("Horizontal scroll")
+        return scroller
+    }
+
+    func updateNSView(_ scroller: NSScroller, context: Context) {
+        context.coordinator.parent = self
+        if scroller.scrollerStyle != style { scroller.scrollerStyle = style }
+        let total = visibleWidth + maxOffset
+        scroller.knobProportion = total > 0 ? max(0.05, visibleWidth / total) : 1
+        scroller.doubleValue = maxOffset > 0 ? Double(offset / maxOffset) : 0
+    }
+
+    func sizeThatFits(_ proposal: ProposedViewSize, nsView: NSScroller, context: Context) -> CGSize? {
+        CGSize(width: proposal.width ?? 100, height: Self.height(style))
+    }
+
+    @MainActor
+    final class Coordinator: NSObject {
+        var parent: HorizontalScrollerBar?
+
+        @objc func scrolled(_ scroller: NSScroller) {
+            guard let parent else { return }
+            let page = max(40, parent.visibleWidth * 0.8)
+            switch scroller.hitPart {
+            case .decrementPage: parent.onScroll(parent.offset - page)
+            case .incrementPage: parent.onScroll(parent.offset + page)
+            case .knob, .knobSlot: parent.onScroll(CGFloat(scroller.doubleValue) * parent.maxOffset)
+            default: break
+            }
+        }
     }
 }
