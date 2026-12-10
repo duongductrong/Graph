@@ -67,8 +67,8 @@ targets:
         # Merged with the generated keys; holds the ones that have no INFOPLIST_KEY_ form.
         INFOPLIST_FILE: Config/Info.plist
         # In-app updates. `./release setup` writes both (docs/RELEASE_GUIDE.md); keep them quoted.
-        GRAPH_UPDATE_FEED_URL: "https://updates.example.com/appcast.xml"
-        SPARKLE_PUBLIC_ED_KEY: ""
+        GRAPH_UPDATE_FEED_URL: "https://raw.githubusercontent.com/atcharm/Graph/master/appcast.xml"
+        SPARKLE_PUBLIC_ED_KEY: "eZl8D6NCGODLef2blO9aIl0zB4CHZyrph33kIrQq/Xw="
         # Polar licensing (public identifiers; `./release setup` or CI `vars.GRAPH_POLAR_*`).
         GRAPH_POLAR_ORG_ID: ""
         GRAPH_POLAR_BENEFIT_PERSONAL_ID: ""

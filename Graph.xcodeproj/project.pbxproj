@@ -1573,7 +1573,7 @@
 				GRAPH_POLAR_CHECKOUT_URL = "";
 				GRAPH_POLAR_ORG_ID = "";
 				GRAPH_POLAR_PORTAL_URL = "";
-				GRAPH_UPDATE_FEED_URL = "https://updates.example.com/appcast.xml";
+				GRAPH_UPDATE_FEED_URL = "https://raw.githubusercontent.com/atcharm/Graph/master/appcast.xml";
 				INFOPLIST_FILE = Config/Info.plist;
 				INFOPLIST_KEY_CFBundleDisplayName = Graph;
 				INFOPLIST_KEY_LSApplicationCategoryType = "public.app-category.developer-tools";
@@ -1585,7 +1585,7 @@
 				PRODUCT_BUNDLE_IDENTIFIER = com.trongduong.graph;
 				PRODUCT_NAME = Graph;
 				SDKROOT = macosx;
-				SPARKLE_PUBLIC_ED_KEY = "";
+				SPARKLE_PUBLIC_ED_KEY = "eZl8D6NCGODLef2blO9aIl0zB4CHZyrph33kIrQq/Xw=";
 			};
 			name = Release;
 		};
@@ -1687,7 +1687,7 @@
 				GRAPH_POLAR_CHECKOUT_URL = "";
 				GRAPH_POLAR_ORG_ID = "";
 				GRAPH_POLAR_PORTAL_URL = "";
-				GRAPH_UPDATE_FEED_URL = "https://updates.example.com/appcast.xml";
+				GRAPH_UPDATE_FEED_URL = "https://raw.githubusercontent.com/atcharm/Graph/master/appcast.xml";
 				INFOPLIST_FILE = Config/Info.plist;
 				INFOPLIST_KEY_CFBundleDisplayName = Graph;
 				INFOPLIST_KEY_LSApplicationCategoryType = "public.app-category.developer-tools";
@@ -1699,7 +1699,7 @@
 				PRODUCT_BUNDLE_IDENTIFIER = com.trongduong.graph;
 				PRODUCT_NAME = Graph;
 				SDKROOT = macosx;
-				SPARKLE_PUBLIC_ED_KEY = "";
+				SPARKLE_PUBLIC_ED_KEY = "eZl8D6NCGODLef2blO9aIl0zB4CHZyrph33kIrQq/Xw=";
 			};
 			name = Debug;
 		};
