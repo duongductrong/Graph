@@ -135,6 +135,20 @@ git add release-notes && git commit -m "docs: release notes 1.0.0" && git push
 ./release ship stable --version 1.0.0
 ```
 
+### Soạn release notes bằng AI
+
+```bash
+./release notes stable patch --ai
+```
+
+Lệnh gửi tiêu đề và mô tả của các commit có đụng đến code app (`Graph/`, `AskpassHelper/`,
+`GraphCLI/`, `Vendor/`, `Config/`) kể từ tag trước đến model qua `opencode`, rồi ghi bản nháp vào
+`release-notes/<version>.md`. Không gửi diff hay source. Model mặc định là
+`opencode-go/deepseek-v4.1-flash`, đổi bằng `GRAPH_NOTES_MODEL` trong `.env.release`.
+
+Đọc, sửa, commit, rồi `./release ship stable patch --require-notes`. File đã có thì lệnh không ghi
+đè; muốn soạn lại thì xoá file.
+
 ### Các bản sau
 
 ```bash

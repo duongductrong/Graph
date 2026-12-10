@@ -4,7 +4,7 @@
 #   ./release                    show status and the suggested next step
 #   ./release setup              one-time: .env.release, Sparkle key, update feed URL
 #   ./release doctor             check that this machine is ready to release
-#   ./release notes              scaffold release-notes/<version>.md
+#   ./release notes              scaffold release-notes/<version>.md (--ai: draft it with a model)
 #   ./release dry-run            build + sign + DMG locally (no notarize/upload/push)
 #   ./release ship               publish for real (with safety gates)
 #   ./release verify [version]   verify a published release
@@ -36,7 +36,8 @@ Commands:
                               feed URL into project.yml and the Xcode project (commit the result)
   doctor                      check the environment (tools, certificate, notarization, keys, public repo, git)
   preview [channel] [bump]    show the version/build/tag that would be produced; writes nothing
-  notes   [channel] [bump]    scaffold release-notes/<version>.md for you to write
+  notes   [channel] [bump]    scaffold release-notes/<version>.md for you to write; with --ai, a model
+                              drafts it from the app commits (opencode; GRAPH_NOTES_MODEL)
   dry-run [channel] [bump]    full local test run, publishes nothing (same as `ship --dry-run`, ~3 min)
   ship    [channel] [bump]    publish for real: doctor > notes > dry-run > confirm > release > verify
   verify  [version] [--quick] check the feed, DMG, notarization and the version inside the app
@@ -200,7 +201,7 @@ version_field() {
 }
 
 parse_args() { # split flags from positional arguments
-  POSITIONAL=() OPT_YES=0 OPT_SKIP_DRY=0 OPT_REQUIRE_NOTES=0 OPT_QUICK=0 OPT_DRY=0
+  POSITIONAL=() OPT_YES=0 OPT_SKIP_DRY=0 OPT_REQUIRE_NOTES=0 OPT_QUICK=0 OPT_DRY=0 OPT_AI=0
   OPT_CHANNEL="" OPT_BUMP="" OPT_EXACT=""
   while (($#)); do
     case "$1" in
@@ -208,6 +209,7 @@ parse_args() { # split flags from positional arguments
       --skip-dry-run) OPT_SKIP_DRY=1 ;;
       --require-notes) OPT_REQUIRE_NOTES=1 ;;
       --quick) OPT_QUICK=1 ;;
+      --ai) OPT_AI=1 ;;
       --dry-run) OPT_DRY=1 ;;
       --stable) OPT_CHANNEL=stable ;;
       --beta) OPT_CHANNEL=beta ;;
@@ -591,6 +593,18 @@ cmd_notes() {
   if [[ -f "$path" ]]; then
     log_info "already exists: $path"
     echo "Edit it, then commit: git add release-notes && git commit -m 'docs: release notes $version'" >&2
+    return 0
+  fi
+  if ((OPT_AI)); then
+    python3 -I "$RS/ai_notes.py" --version "$version" --repo "$ROOT" --out "$path" || return 1
+    log_ok "drafted ${path#"$ROOT"/}"
+    cat "$path" >&2
+    cat >&2 <<EOF
+
+Next:
+  1. Read and correct the draft: it is published as written, and a model can get things wrong
+  2. git add release-notes && git commit -m "docs: release notes $version" && git push
+EOF
     return 0
   fi
   mkdir -p "$ROOT/release-notes"
