@@ -273,11 +273,8 @@ struct PlaceholderToolbar: ToolbarContent {
     var body: some ToolbarContent {
         ToolbarItem(placement: .navigation) {
             Menu {} label: {
-                Text("Open")
-                    .appFont(.control, .medium)
-                    .padding(.horizontal, Spacing.l)
-                    .accessibilityLabel("Open In")
-            }
+                QuickLaunchIcon(app: QuickLaunchStore.shared.lastApp)
+            } primaryAction: {}
             .disabled(true)
         }
 

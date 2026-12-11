@@ -9,6 +9,7 @@ struct QuickLaunchToolbar: ToolbarContent {
 
     var body: some ToolbarContent {
         ToolbarItem(placement: .navigation) {
+            let lastApp = launcher.lastApp
             Menu {
                 Button {
                     launcher.openInFinder(store.repo.url)
@@ -58,12 +59,11 @@ struct QuickLaunchToolbar: ToolbarContent {
                     Label("Copy Repository Path", systemImage: "doc.on.doc")
                 }
             } label: {
-                Text("Open")
-                    .appFont(.control, .medium)
-                    .padding(.horizontal, Spacing.l)
-                    .accessibilityLabel("Open In")
+                QuickLaunchIcon(app: lastApp)
+            } primaryAction: {
+                if let lastApp { launch(lastApp) } else { launcher.openInFinder(store.repo.url) }
             }
-            .help("Open repository in Finder, Terminal, or another app")
+            .help("Open in \(lastApp?.name ?? "Finder"). Click the arrow for other apps.")
             .pointingHandCursor()
         }
     }
@@ -101,5 +101,19 @@ struct QuickLaunchToolbar: ToolbarContent {
         NSPasteboard.general.clearContents()
         NSPasteboard.general.setString(store.repo.url.path, forType: .string)
         store.toast = Toast(kind: .info, message: "Copied repository path")
+    }
+}
+
+/// The Open button's face: the icon of the app a click launches. `nil` is Finder.
+struct QuickLaunchIcon: View {
+    let app: QuickLaunchApp?
+
+    private static let finder = QuickLaunchApp(
+        url: URL(fileURLWithPath: "/System/Library/CoreServices/Finder.app"), name: "Finder", category: .custom
+    )
+
+    var body: some View {
+        Image(nsImage: (app ?? Self.finder).menuIcon(size: 18))
+            .accessibilityLabel("Open in \(app?.name ?? "Finder")")
     }
 }

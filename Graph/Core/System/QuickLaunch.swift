@@ -117,6 +117,7 @@ final class QuickLaunchStore {
         static let preferredTerminalPath = "graph.quickLaunch.preferredTerminalPath"
         static let preferredEditorPath = "graph.quickLaunch.preferredEditorPath"
         static let shortcutTerminalPath = "graph.quickLaunch.shortcutTerminalPath"
+        static let lastTargetID = "graph.quickLaunch.lastTargetID"
     }
 
     private let defaults: UserDefaults
@@ -130,6 +131,8 @@ final class QuickLaunchStore {
     private(set) var preferredEditorPath: String?
     /// The terminal Control-` opens, chosen in Settings. `nil` follows the last terminal used.
     private(set) var shortcutTerminalPath: String?
+    /// What a repository was last opened with: an app's path, or `nil` for Finder.
+    private(set) var lastTargetID: String?
 
     init(
         defaults: UserDefaults = .standard,
@@ -142,7 +145,23 @@ final class QuickLaunchStore {
         self.preferredTerminalPath = defaults.string(forKey: Keys.preferredTerminalPath)
         self.preferredEditorPath = defaults.string(forKey: Keys.preferredEditorPath)
         self.shortcutTerminalPath = defaults.string(forKey: Keys.shortcutTerminalPath)
+        self.lastTargetID = defaults.string(forKey: Keys.lastTargetID)
         refreshInstalledApps()
+    }
+
+    /// The app the toolbar's Open button launches: the last one used while it is installed, else `nil` for Finder.
+    var lastApp: QuickLaunchApp? {
+        (terminals + editors + customApps).first { $0.id == lastTargetID }
+    }
+
+    /// Remembers what the toolbar's Open button repeats. `nil` is Finder.
+    func noteLastTarget(_ app: QuickLaunchApp?) {
+        lastTargetID = app?.id
+        if let app {
+            defaults.set(app.id, forKey: Keys.lastTargetID)
+        } else {
+            defaults.removeObject(forKey: Keys.lastTargetID)
+        }
     }
 
     var preferredTerminal: QuickLaunchApp? {
@@ -337,11 +356,13 @@ final class QuickLaunchStore {
     }
 
     func openInFinder(_ repoURL: URL) {
+        noteLastTarget(nil)
         NSWorkspace.shared.open(repoURL)
     }
 
     func open(_ repoURL: URL, with app: QuickLaunchApp) async throws {
         noteLaunched(app)
+        noteLastTarget(app)
         let config = NSWorkspace.OpenConfiguration()
         try await NSWorkspace.shared.open([repoURL], withApplicationAt: app.url, configuration: config)
     }

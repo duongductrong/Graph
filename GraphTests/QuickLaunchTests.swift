@@ -169,6 +169,35 @@ final class QuickLaunchTests: XCTestCase {
         XCTAssertNil(store.shortcutTerminalPath)
     }
 
+    func testLastTargetPersistsAndFallsBackToFinder() {
+        var installed: [String: URL] = [
+            "com.mitchellh.ghostty": URL(fileURLWithPath: "/Applications/Ghostty.app")
+        ]
+        func makeStore() -> QuickLaunchStore {
+            QuickLaunchStore(
+                defaults: defaults,
+                resolveBundleID: { installed[$0] },
+                fileExists: { path in installed.values.contains { $0.path == path } }
+            )
+        }
+        let store = makeStore()
+        XCTAssertNil(store.lastApp, "Finder until something else is used")
+
+        store.noteLastTarget(store.terminals.first)
+        XCTAssertEqual(makeStore().lastApp?.name, "Ghostty")
+
+        // Choosing a default terminal in Settings does not change the Open button.
+        store.noteLastTarget(nil)
+        store.noteLaunched(store.terminals[0])
+        XCTAssertNil(makeStore().lastApp)
+
+        // Uninstalled: back to Finder.
+        store.noteLastTarget(store.terminals.first)
+        installed.removeAll()
+        store.refreshInstalledApps()
+        XCTAssertNil(store.lastApp)
+    }
+
     func testDisplayNameStripsAppExtension() {
         let url = URL(fileURLWithPath: "/Applications/My Custom Editor.app")
         XCTAssertEqual(QuickLaunchApp.displayName(for: url), "My Custom Editor")
