@@ -699,6 +699,18 @@ struct CommitGraphView: View {
             onDropCommit: { commit in
                 startInteractiveRebase(for: commit, mode: .drop)
             },
+            onRebaseOnto: { commit in
+                store.presentRebaseOnto(upstream: commit.id)
+            },
+            onCopyPatch: { commit, mailbox in
+                Task { await store.copyPatch(for: commit, style: mailbox ? .mailbox : .diff) }
+            },
+            onSavePatch: { commit in
+                Task { await store.savePatch(for: commit) }
+            },
+            onSavePatchSeries: { commit in
+                Task { await store.savePatchSeries(from: commit) }
+            },
             onCompareTwoCommits: { a, b in compareCommits(a, b) },
             onCompareWithHead: { commit in
                 guard let head = store.headSHA else { return }

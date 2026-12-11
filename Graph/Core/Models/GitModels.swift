@@ -206,6 +206,8 @@ struct FileChange: Identifiable, Hashable, Sendable {
 /// A multi-step git operation that is paused (usually on conflicts) and can be continued or aborted.
 enum RepoOperation: String, Sendable, Equatable, CaseIterable {
     case merge, rebase, cherryPick, revert
+    /// `git am` applying a mailbox patch.
+    case am
 
     var title: String {
         switch self {
@@ -213,11 +215,14 @@ enum RepoOperation: String, Sendable, Equatable, CaseIterable {
         case .rebase: "Rebase"
         case .cherryPick: "Cherry-pick"
         case .revert: "Revert"
+        case .am: "Patch apply"
         }
     }
     var inProgressTitle: String { "\(title) in progress" }
     /// Everything except a merge can skip the current step.
     var canSkip: Bool { self != .merge }
+    /// How the operation reads in a sentence ("Abort the …?").
+    var noun: String { self == .am ? "patch apply" : command }
     /// The git sub-command name.
     var command: String {
         switch self {
@@ -225,6 +230,7 @@ enum RepoOperation: String, Sendable, Equatable, CaseIterable {
         case .rebase: "rebase"
         case .cherryPick: "cherry-pick"
         case .revert: "revert"
+        case .am: "am"
         }
     }
 }

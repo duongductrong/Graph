@@ -640,7 +640,7 @@ private struct OperationBanner: View {
                         .glassButtonStyle(prominent: true)
                         .disabled(conflictCount > 0)
                         .pointingHandCursor(conflictCount == 0)
-                        .help(conflictCount > 0 ? "Resolve all conflicts first" : "Continue the \(operation.command)")
+                        .help(conflictCount > 0 ? "Resolve all conflicts first" : "Continue the \(operation.noun)")
                 }
             }
         }
@@ -648,11 +648,11 @@ private struct OperationBanner: View {
         .padding(.horizontal, 12).padding(.vertical, 8)
         .glassCard(cornerRadius: Radius.card)
         .padding(.horizontal, 10).padding(.top, 8).padding(.bottom, 2)
-        .confirmationDialog("Abort \(operation.command)?", isPresented: $confirmAbort, titleVisibility: .visible) {
+        .confirmationDialog("Abort \(operation.noun)?", isPresented: $confirmAbort, titleVisibility: .visible) {
             Button("Abort \(operation.title)", role: .destructive) { Task { await store.advanceOperation(.abort) } }
             Button("Cancel", role: .cancel) {}
         } message: {
-            Text("Everything done so far is thrown away and the repository returns to how it was before the \(operation.command) started.")
+            Text("Everything done so far is thrown away and the repository returns to how it was before the \(operation.noun) started.")
         }
     }
 
@@ -665,6 +665,7 @@ private struct OperationBanner: View {
         case .rebase: return "No conflicts. Continue to apply the remaining commits."
         case .cherryPick: return "No conflicts. Continue to commit the picked changes."
         case .revert: return "No conflicts. Continue to commit the revert."
+        case .am: return "A patch didn’t apply. Fix the files and stage them, then continue, or skip that patch."
         }
     }
 }

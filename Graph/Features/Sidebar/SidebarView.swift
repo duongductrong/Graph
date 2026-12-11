@@ -1368,6 +1368,8 @@ private struct SidebarRowHost: View {
             .disabled(ref.isCurrent)
         Button("Rebase Current onto This") { Task { await store.rebase(onto: name) } }
             .disabled(ref.isCurrent)
+        Button("Rebase Current onto This (--onto)…") { store.presentRebaseOnto(newBase: name) }
+            .disabled(ref.isCurrent)
         if !ref.isCurrent, let current = store.status.branch ?? store.headSHA.map({ String($0.prefix(8)) }) {
             Button("Compare with \(current)") {
                 store.openCompare(baseRef: name, baseLabel: name, targetRef: store.status.branch ?? "HEAD", targetLabel: current, mode: .threeDot)
@@ -1461,6 +1463,7 @@ private struct SidebarRowHost: View {
         Button("Review in New Worktree…") { store.reviewInNewWorktree(ref) }
         Button("Merge into Current") { actions.run("Merging…", "Merged \(name)") { try await $0.merge(name) } }
         Button("Rebase Current onto This") { Task { await store.rebase(onto: name) } }
+        Button("Rebase Current onto This (--onto)…") { store.presentRebaseOnto(newBase: name) }
         if let current = store.status.branch ?? store.headSHA.map({ String($0.prefix(8)) }) {
             Button("Compare with \(current)") {
                 store.openCompare(baseRef: name, baseLabel: name, targetRef: store.status.branch ?? "HEAD", targetLabel: current, mode: .threeDot)

@@ -569,6 +569,9 @@ private struct RepositoryPrompts: View {
             .sheet(item: $store.stashSheetRequest) { request in
                 StashSheet(store: store, request: request)
             }
+            .sheet(item: $store.rebaseOntoRequest) { request in
+                RebaseOntoSheet(store: store, request: request)
+            }
             .sheet(item: $store.interactiveRebaseRequest) { request in
                 if LicenseStore.shared.isEntitled(to: .interactiveRebase) {
                     InteractiveRebaseSheet(store: store, request: request)

@@ -162,6 +162,14 @@ struct RepositoryCommands: Commands {
             .keyboardShortcut("z", modifiers: [.command, .shift, .option])
             .disabled(store?.undoStack.isEmpty ?? true)
             Divider()
+            Button("Rebase Current Branch onto…") { store?.presentRebaseOnto() }
+                .disabled(store?.status.branch == nil || store?.status.operation != nil)
+            Menu("Apply Patch") {
+                Button("From File…") { run { await $0.applyPatchFile() } }
+                Button("From Clipboard") { run { await $0.applyPatchFromClipboard() } }
+            }
+            .disabled(store == nil || store?.status.operation != nil)
+            Divider()
             Button("Refresh") { run { await $0.refresh() } }
                 .keyboardShortcut("r")
                 .disabled(store == nil || store?.isRunning(.refresh) == true)

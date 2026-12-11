@@ -191,6 +191,11 @@ struct CommitGraphTableActions {
     let onRewordCommit: (Commit) -> Void
     let onSquashCommit: (Commit) -> Void
     let onDropCommit: (Commit) -> Void
+    let onRebaseOnto: (Commit) -> Void
+    /// `true` copies `git format-patch` output, `false` a bare diff.
+    let onCopyPatch: (Commit, Bool) -> Void
+    let onSavePatch: (Commit) -> Void
+    let onSavePatchSeries: (Commit) -> Void
     let onCompareTwoCommits: (String, String) -> Void
     let onCompareWithHead: (Commit) -> Void
     let onCompareWithWorkingTree: (Commit) -> Void
@@ -227,6 +232,10 @@ struct CommitGraphTableActions {
         onRewordCommit: @escaping (Commit) -> Void = { _ in },
         onSquashCommit: @escaping (Commit) -> Void = { _ in },
         onDropCommit: @escaping (Commit) -> Void = { _ in },
+        onRebaseOnto: @escaping (Commit) -> Void = { _ in },
+        onCopyPatch: @escaping (Commit, Bool) -> Void = { _, _ in },
+        onSavePatch: @escaping (Commit) -> Void = { _ in },
+        onSavePatchSeries: @escaping (Commit) -> Void = { _ in },
         onCompareTwoCommits: @escaping (String, String) -> Void = { _, _ in },
         onCompareWithHead: @escaping (Commit) -> Void = { _ in },
         onCompareWithWorkingTree: @escaping (Commit) -> Void = { _ in },
@@ -264,6 +273,10 @@ struct CommitGraphTableActions {
         self.onRewordCommit = onRewordCommit
         self.onSquashCommit = onSquashCommit
         self.onDropCommit = onDropCommit
+        self.onRebaseOnto = onRebaseOnto
+        self.onCopyPatch = onCopyPatch
+        self.onSavePatch = onSavePatch
+        self.onSavePatchSeries = onSavePatchSeries
         self.onCompareTwoCommits = onCompareTwoCommits
         self.onCompareWithHead = onCompareWithHead
         self.onCompareWithWorkingTree = onCompareWithWorkingTree
@@ -1095,6 +1108,10 @@ struct CommitGraphTableView: NSViewRepresentable {
             rebaseMenu.addItem(item("Drop Commit…", symbol: "trash") { [weak self] in
                 self?.actions.onDropCommit(commit)
             })
+            rebaseMenu.addItem(.separator())
+            rebaseMenu.addItem(item("Rebase Commits After This onto…", symbol: "arrow.triangle.swap") { [weak self] in
+                self?.actions.onRebaseOnto(commit)
+            })
             let rebaseParent = NSMenuItem(title: "Rewrite History", action: nil, keyEquivalent: "")
             rebaseParent.image = NSImage(systemSymbolName: "wand.and.stars", accessibilityDescription: nil)
             rebaseParent.submenu = rebaseMenu
@@ -1110,6 +1127,33 @@ struct CommitGraphTableView: NSViewRepresentable {
             menu.addItem(item("Copy Message", symbol: "text.quote") { [weak self] in
                 self?.actions.onCopy(commit.fullMessage)
             })
+
+            let patchMenu = NSMenu()
+            let copyFormatPatch = item("Copy as Patch (format-patch)") { [weak self] in
+                self?.actions.onCopyPatch(commit, true)
+            }
+            let copyDiff = item("Copy as Diff") { [weak self] in
+                self?.actions.onCopyPatch(commit, false)
+            }
+            let savePatch = item("Save Patch File…") { [weak self] in
+                self?.actions.onSavePatch(commit)
+            }
+            for patchItem in [copyFormatPatch, copyDiff, savePatch] {
+                // A merge has no single patch; `format-patch` would print nothing.
+                if commit.isMerge {
+                    patchItem.action = nil
+                    patchItem.toolTip = "A merge commit can’t be exported as a single patch."
+                }
+                patchMenu.addItem(patchItem)
+            }
+            patchMenu.addItem(.separator())
+            patchMenu.addItem(item("Export Patches from Here to HEAD…") { [weak self] in
+                self?.actions.onSavePatchSeries(commit)
+            })
+            let patchParent = NSMenuItem(title: "Patch", action: nil, keyEquivalent: "")
+            patchParent.image = NSImage(systemSymbolName: "doc.badge.arrow.up", accessibilityDescription: nil)
+            patchParent.submenu = patchMenu
+            menu.addItem(patchParent)
 
             return menu
         }

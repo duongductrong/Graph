@@ -168,6 +168,7 @@ final class RepositoryStore {
     var submoduleEditor: SubmoduleEditorMode? = nil
     var stashSheetRequest: StashSheetRequest? = nil
     var interactiveRebaseRequest: InteractiveRebaseRequest? = nil
+    var rebaseOntoRequest: RebaseOntoRequest? = nil
     var sshKeyRequest: SSHKeyRequest? = nil
     var accountRequest: AccountRequest? = nil
     var focusSearchToken = 0
@@ -556,7 +557,7 @@ final class RepositoryStore {
             return
         }
         guard status.operation == nil else {
-            info("Finish or abort the current \(status.operation?.command ?? "operation") before rebasing.")
+            info("Finish or abort the current \(status.operation?.noun ?? "operation") before rebasing.")
             return
         }
         interactiveRebaseRequest = InteractiveRebaseRequest(preset: preset)

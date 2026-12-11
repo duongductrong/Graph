@@ -87,6 +87,11 @@ struct GitRepository: Sendable {
         try await git.run(args, stdin: stdin, allowedExitCodes: allowedExitCodes)
     }
 
+    @discardableResult
+    func rawData(_ args: [String], stdin: Data? = nil, allowedExitCodes: Set<Int32> = [0]) async throws -> Data {
+        try await git.runData(args, stdin: stdin, allowedExitCodes: allowedExitCodes)
+    }
+
     func rawCancellable(_ args: [String], environment: [String: String] = [:], timeout: TimeInterval? = nil,
                         onErrorOutput: (@Sendable (String) -> Void)? = nil) async throws -> String {
         try await git.runCancellable(args, environment: environment, timeout: timeout, onErrorOutput: onErrorOutput)
@@ -922,6 +927,15 @@ struct GitRepository: Sendable {
 
     func rebase(onto ref: String) async throws { try await git.run(["rebase", ref]) }
 
+    /// `git rebase --onto <newBase> <upstream>`: replays the commits in `upstream..HEAD` on top of `newBase`.
+    /// The current branch is rebased in place; passing `<branch>` would check it out first and break undo.
+    func rebase(onto newBase: String, upstream: String) async throws {
+        guard try await currentBranch() != nil else {
+            throw GitError(command: "rebase", status: 1, stderr: "HEAD is detached. Check out a branch before rebasing.")
+        }
+        try await git.run(["rebase", "--onto", newBase, upstream])
+    }
+
     func merge(_ ref: String) async throws { try await git.run(["merge", "--no-edit", ref]) }
 
     /// `fastForwardOnly` refuses anything but a fast-forward; `noFastForward` always records a merge commit.
@@ -981,7 +995,7 @@ struct GitRepository: Sendable {
 
     // MARK: Operations in progress
 
-    /// Detects a paused merge / rebase / cherry-pick / revert (worktree-aware via `--git-path`).
+    /// Detects a paused merge / rebase / cherry-pick / revert / am (worktree-aware via `--git-path`).
     func currentOperation(knownGitDir: URL? = nil) async throws -> RepoOperation? {
         let fm = FileManager.default
         if let gitDir = knownGitDir ?? Self.fastGitDirectories(for: url)?.gitDir {
@@ -990,6 +1004,7 @@ struct GitRepository: Sendable {
             }
             let isAm = fm.fileExists(atPath: gitDir.appendingPathComponent("rebase-apply/applying").path)
             if exists("rebase-merge") || (exists("rebase-apply") && !isAm) { return .rebase }
+            if exists("rebase-apply") && isAm { return .am }
             if exists("MERGE_HEAD") { return .merge }
             if exists("CHERRY_PICK_HEAD") { return .cherryPick }
             if exists("REVERT_HEAD") { return .revert }
@@ -1007,6 +1022,7 @@ struct GitRepository: Sendable {
         // `rebase-apply/applying` marks `git am`, which is not a rebase.
         let isAm = fm.fileExists(atPath: resolve(paths[2]).appendingPathComponent("applying").path)
         if exists(1) || (exists(2) && !isAm) { return .rebase }
+        if exists(2) && isAm { return .am }
         if exists(0) { return .merge }
         if exists(3) { return .cherryPick }
         if exists(4) { return .revert }
