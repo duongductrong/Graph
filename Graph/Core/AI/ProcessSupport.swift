@@ -120,79 +120,84 @@ enum ProcessRunner {
         return try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { (cont: CheckedContinuation<ProcessOutput, Error>) in
                 DispatchQueue.global(qos: .userInitiated).async {
-                    if control.isCancelled { cont.resume(throwing: CancellationError()); return }
+                    // The pipes are autoreleased, and a busy pool thread may not drain its own pool for a long time:
+                    // without this every finished run keeps its descriptors open, until the app has none left.
+                    autoreleasepool {
+                        if control.isCancelled { cont.resume(throwing: CancellationError()); return }
 
-                    let process = Process()
-                    process.executableURL = URL(fileURLWithPath: executable)
-                    process.arguments = arguments
-                    process.currentDirectoryURL = directory
-                    process.environment = environment
-                    let out = Pipe(), err = Pipe(), inPipe = Pipe()
-                    process.standardOutput = out
-                    process.standardError = err
-                    process.standardInput = stdin != nil ? inPipe : FileHandle.nullDevice
-                    control.attach(process)
+                        let process = Process()
+                        process.executableURL = URL(fileURLWithPath: executable)
+                        process.arguments = arguments
+                        process.currentDirectoryURL = directory
+                        process.environment = environment
+                        let out = Pipe(), err = Pipe()
+                        let inPipe: Pipe? = stdin != nil ? Pipe() : nil
+                        process.standardOutput = out
+                        process.standardError = err
+                        if let inPipe { process.standardInput = inPipe } else { process.standardInput = FileHandle.nullDevice }
+                        control.attach(process)
 
-                    do { try process.run() } catch {
-                        cont.resume(throwing: ProcessRunError.launchFailed(error.localizedDescription))
-                        return
-                    }
-                    control.didLaunch()
-
-                    let timer = DispatchSource.makeTimerSource(queue: .global())
-                    if let timeout {
-                        timer.schedule(deadline: .now() + timeout)
-                        timer.setEventHandler { [weak timer] in
-                            if isTimeoutPaused?() == true { timer?.schedule(deadline: .now() + timeout) }
-                            else { control.timeout() }
+                        do { try process.run() } catch {
+                            cont.resume(throwing: ProcessRunError.launchFailed(error.localizedDescription))
+                            return
                         }
-                    }
-                    timer.activate()
+                        control.didLaunch()
 
-                    // Drain both pipes concurrently so large output cannot deadlock the child.
-                    let outBox = DataBox(), errBox = DataBox()
-                    let group = DispatchGroup()
-                    // Not on the dispatch pool: this block holds one of its threads while it waits for them.
-                    group.spawnThread {
-                        if let onOutput {
-                            while true {
-                                let chunk = out.fileHandleForReading.availableData
-                                if chunk.isEmpty { break }
-                                outBox.append(chunk)
-                                onOutput(String(decoding: chunk, as: UTF8.self))
+                        let timer = DispatchSource.makeTimerSource(queue: .global())
+                        if let timeout {
+                            timer.schedule(deadline: .now() + timeout)
+                            timer.setEventHandler { [weak timer] in
+                                if isTimeoutPaused?() == true { timer?.schedule(deadline: .now() + timeout) }
+                                else { control.timeout() }
                             }
-                        } else {
-                            outBox.append(out.fileHandleForReading.readDataToEndOfFile())
                         }
-                    }
-                    group.spawnThread {
-                        while true {
-                            let chunk = err.fileHandleForReading.availableData
-                            if chunk.isEmpty { break }
-                            errBox.append(chunk)
-                            onErrorOutput?(String(decoding: chunk, as: UTF8.self))
-                        }
-                    }
-                    if let stdin {
-                        Thread.detachNewThread {
-                            // EPIPE (child exited early) is ignored: SIGPIPE is disabled above.
-                            try? inPipe.fileHandleForWriting.write(contentsOf: Data(stdin.utf8))
-                            try? inPipe.fileHandleForWriting.close()
-                        }
-                    }
+                        timer.activate()
 
-                    process.waitUntilExit()
-                    timer.cancel()
-                    // A stopped process may leave a straggler holding a pipe; don't make the caller wait for it.
-                    if control.outcome == .normal { group.wait() } else { _ = group.wait(timeout: .now() + 2) }
+                        // Drain both pipes concurrently so large output cannot deadlock the child.
+                        let outBox = DataBox(), errBox = DataBox()
+                        let group = DispatchGroup()
+                        // Not on the dispatch pool: this block holds one of its threads while it waits for them.
+                        group.spawnThread {
+                            if let onOutput {
+                                while true {
+                                    let chunk = out.fileHandleForReading.availableData
+                                    if chunk.isEmpty { break }
+                                    outBox.append(chunk)
+                                    onOutput(String(decoding: chunk, as: UTF8.self))
+                                }
+                            } else {
+                                outBox.append(out.fileHandleForReading.readDataToEndOfFile())
+                            }
+                        }
+                        group.spawnThread {
+                            while true {
+                                let chunk = err.fileHandleForReading.availableData
+                                if chunk.isEmpty { break }
+                                errBox.append(chunk)
+                                onErrorOutput?(String(decoding: chunk, as: UTF8.self))
+                            }
+                        }
+                        if let inPipe, let stdin {
+                            Thread.detachNewThread {
+                                // EPIPE (child exited early) is ignored: SIGPIPE is disabled above.
+                                try? inPipe.fileHandleForWriting.write(contentsOf: Data(stdin.utf8))
+                                try? inPipe.fileHandleForWriting.close()
+                            }
+                        }
 
-                    switch control.outcome {
-                    case .cancelled: cont.resume(throwing: CancellationError())
-                    case .timedOut: cont.resume(throwing: ProcessRunError.timedOut(timeout ?? 0))
-                    case .normal:
-                        cont.resume(returning: ProcessOutput(status: process.terminationStatus,
-                                                             stdout: String(decoding: outBox.data, as: UTF8.self),
-                                                             stderr: String(decoding: errBox.data, as: UTF8.self)))
+                        process.waitUntilExit()
+                        timer.cancel()
+                        // A stopped process may leave a straggler holding a pipe; don't make the caller wait for it.
+                        if control.outcome == .normal { group.wait() } else { _ = group.wait(timeout: .now() + 2) }
+
+                        switch control.outcome {
+                        case .cancelled: cont.resume(throwing: CancellationError())
+                        case .timedOut: cont.resume(throwing: ProcessRunError.timedOut(timeout ?? 0))
+                        case .normal:
+                            cont.resume(returning: ProcessOutput(status: process.terminationStatus,
+                                                                 stdout: String(decoding: outBox.data, as: UTF8.self),
+                                                                 stderr: String(decoding: errBox.data, as: UTF8.self)))
+                        }
                     }
                 }
             }

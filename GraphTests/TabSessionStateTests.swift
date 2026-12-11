@@ -369,3 +369,78 @@ private struct RapidSwitchTestHost: View {
         RepositoryContentView(store: workspace.activeStore, workspace: workspace)
     }
 }
+
+/// Guards against the crash where git calls piled up until the app ran out of file descriptors.
+@MainActor
+final class GitProcessPressureTests: XCTestCase {
+    /// Counts the distinct child processes seen while it runs.
+    private final class ChildSampler: @unchecked Sendable {
+        private let lock = NSLock()
+        private var seen = Set<pid_t>()
+        private var stopped = false
+
+        init() {
+            Thread.detachNewThread { [self] in
+                while !isStopped {
+                    var buffer = [pid_t](repeating: 0, count: 1024)
+                    let n = proc_listchildpids(getpid(), &buffer, Int32(buffer.count * MemoryLayout<pid_t>.size))
+                    lock.lock(); seen.formUnion(buffer.prefix(max(0, Int(n))).filter { $0 > 0 }); lock.unlock()
+                    usleep(2_000)
+                }
+            }
+        }
+
+        private var isStopped: Bool { lock.lock(); defer { lock.unlock() }; return stopped }
+        var count: Int { lock.lock(); defer { lock.unlock() }; return seen.count }
+        func stop() { lock.lock(); stopped = true; lock.unlock() }
+    }
+
+    private func openDescriptors() -> Int {
+        (0..<getdtablesize()).reduce(0) { $0 + (fcntl($1, F_GETFD) != -1 ? 1 : 0) }
+    }
+
+    func testChangesPaneLoadsTheDiffOnce() async throws {
+        let original = (0..<15_000).map { "let value\($0) = \($0)" }.joined(separator: "\n") + "\n"
+        let repo = try await TempRepo(initialFiles: ["big.swift": original])
+        try repo.write("big.swift", original.replacingOccurrences(of: "value7 ", with: "renamed7 "))
+        let store = RepositoryStore(repo: repo.repo)
+        await store.reload()
+        store.sidebarSelection = .changes
+
+        let sampler = ChildSampler()
+        defer { sampler.stop() }
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1100, height: 700), styleMask: [.titled],
+                              backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = NSHostingView(rootView: ChangesView(store: store))
+        window.orderFront(nil)
+        defer { window.close() }
+
+        try await Task.sleep(for: .seconds(4))
+        XCTAssertGreaterThan(store.sessionState.changes.diffCache.count, 0, "the diff should have loaded")
+        print("PRESSURE diff children:", sampler.count)
+        XCTAssertLessThan(sampler.count, 15, "opening one diff must not keep starting git")
+    }
+
+    func testFinishedGitRunsReleaseTheirDescriptors() async throws {
+        let repo = try await TempRepo()
+        let git = repo.git
+        let baseline = openDescriptors()
+        let peak = Task.detached { () -> Int in
+            var peak = 0
+            while !Task.isCancelled {
+                let open = (0..<getdtablesize()).reduce(0) { $0 + (fcntl($1, F_GETFD) != -1 ? 1 : 0) }
+                peak = max(peak, open)
+                usleep(5_000)
+            }
+            return peak
+        }
+        await withTaskGroup(of: Void.self) { group in
+            for _ in 0..<500 { group.addTask { _ = try? await git.run(["rev-parse", "HEAD"]) } }
+        }
+        peak.cancel()
+        let top = await peak.value
+        print("PRESSURE fds baseline \(baseline) peak \(top)")
+        XCTAssertLessThan(top, baseline + 256)
+    }
+}

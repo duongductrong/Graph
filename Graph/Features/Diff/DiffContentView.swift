@@ -33,12 +33,12 @@ struct DiffContentView: View {
         self.changesSession = changesSession
         self.hunkActions = hunkActions
         self.lineActions = lineActions
+        // Nothing may load here: this runs on every evaluation of the parent's body, and `State` drops all but the
+        // first model. Loading from a dropped one also made the parent observe it, so its progress re-evaluated the
+        // parent, which made another one, starting git without end.
         let m = DiffViewModel(repo: repo, source: source, hunkEditing: hunkActions != nil)
         m.hunkHandler = hunkActions
         m.lineHandler = lineActions
-        if let changesSession {
-            m.bindSession(repo: repo, source: source, fileID: fileID, refreshToken: refreshToken, changesSession: changesSession)
-        }
         _model = State(initialValue: m)
     }
 
@@ -61,7 +61,12 @@ struct DiffContentView: View {
     }
 
     var body: some View {
-        DiffBody(model: model, embedded: true)
+        DiffBody(model: model, embedded: true, loadsOnAppear: changesSession == nil)
+            .onAppear {
+                if let changesSession {
+                    model.bindSession(repo: repo, source: source, fileID: fileID, refreshToken: refreshToken, changesSession: changesSession)
+                }
+            }
             .onChange(of: sessionBindKey) { _, _ in
                 model.hunkHandler = hunkActions
                 model.lineHandler = lineActions
@@ -159,6 +164,8 @@ struct DiffMetrics: Equatable {
 struct DiffBody: View {
     @Bindable var model: DiffViewModel
     var embedded: Bool
+    /// False when the owner starts loading itself.
+    var loadsOnAppear = true
     @AppStorage(SyntaxSettings.enabledKey) private var syntaxEnabled = true
     @Environment(\.appearance) private var appearance
 
@@ -178,7 +185,7 @@ struct DiffBody: View {
             }
         }
         .background(Palette.surface)
-        .onAppear { model.start() }
+        .onAppear { if loadsOnAppear { model.start() } }
         .onChange(of: syntaxEnabled) { _, _ in model.reload(keepPosition: true) }
         .onChange(of: appearance.codeTabWidth) { _, _ in model.reload(keepPosition: true) }
     }

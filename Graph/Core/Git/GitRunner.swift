@@ -169,51 +169,55 @@ struct GitRunner: Sendable {
         let childEnvironment = GitRunner.environment(adding: environment)
         return try await withCheckedThrowingContinuation { cont in
             DispatchQueue.global(qos: .userInitiated).async {
-                let process = Process()
-                process.executableURL = URL(fileURLWithPath: GitRunner.gitPath)
-                process.arguments = GitRunner.baseArguments + args
-                process.currentDirectoryURL = cwd
-                process.environment = childEnvironment
+                // The pipes are autoreleased, and a busy pool thread may not drain its own pool for a long time:
+                // without this every finished run keeps its descriptors open, until the app has none left.
+                autoreleasepool {
+                    let process = Process()
+                    process.executableURL = URL(fileURLWithPath: GitRunner.gitPath)
+                    process.arguments = GitRunner.baseArguments + args
+                    process.currentDirectoryURL = cwd
+                    process.environment = childEnvironment
 
-                let out = Pipe(), err = Pipe()
-                process.standardOutput = out
-                process.standardError = err
-                let inPipe: Pipe? = stdin != nil ? Pipe() : nil
-                if let inPipe { process.standardInput = inPipe } else { process.standardInput = FileHandle.nullDevice }
+                    let out = Pipe(), err = Pipe()
+                    process.standardOutput = out
+                    process.standardError = err
+                    let inPipe: Pipe? = stdin != nil ? Pipe() : nil
+                    if let inPipe { process.standardInput = inPipe } else { process.standardInput = FileHandle.nullDevice }
 
-                // Launch before starting the readers: after a failed launch (a missing working directory, such as a
-                // removed worktree) nothing closes the pipes, and two blocked readers would leak per attempt until
-                // the dispatch pool ran out and every git call hung.
-                do {
-                    try process.run()
-                } catch {
-                    cont.resume(throwing: GitError(command: args.joined(separator: " "), status: -1, stderr: error.localizedDescription))
-                    return
-                }
-
-                // Drain both pipes (and feed stdin) concurrently to avoid deadlocks on large input or output.
-                // This block holds a pool thread until they finish, so the helpers must not need one from the
-                // same pool: with enough concurrent runs every thread would wait for work that can never start.
-                var errData = Data()
-                let group = DispatchGroup()
-                group.spawnThread { errData = err.fileHandleForReading.readDataToEndOfFile() }
-                if let inPipe, let stdin {
-                    group.spawnThread {
-                        try? inPipe.fileHandleForWriting.write(contentsOf: stdin)
-                        try? inPipe.fileHandleForWriting.close()
+                    // Launch before starting the readers: after a failed launch (a missing working directory, such as a
+                    // removed worktree) nothing closes the pipes, and two blocked readers would leak per attempt until
+                    // the dispatch pool ran out and every git call hung.
+                    do {
+                        try process.run()
+                    } catch {
+                        cont.resume(throwing: GitError(command: args.joined(separator: " "), status: -1, stderr: error.localizedDescription))
+                        return
                     }
-                }
-                let outData = out.fileHandleForReading.readDataToEndOfFile()
-                process.waitUntilExit()
-                group.wait()
-                if allowedExitCodes.contains(process.terminationStatus) {
-                    cont.resume(returning: outData)
-                } else {
-                    // Some failures (nothing to commit, merge conflicts) are reported on stdout only.
-                    let detail = errData.isEmpty ? outData : errData
-                    cont.resume(throwing: GitError(command: args.joined(separator: " "),
-                                                   status: process.terminationStatus,
-                                                   stderr: String(decoding: detail, as: UTF8.self)))
+
+                    // Drain both pipes (and feed stdin) concurrently to avoid deadlocks on large input or output.
+                    // This block holds a pool thread until they finish, so the helpers must not need one from the
+                    // same pool: with enough concurrent runs every thread would wait for work that can never start.
+                    var errData = Data()
+                    let group = DispatchGroup()
+                    group.spawnThread { errData = err.fileHandleForReading.readDataToEndOfFile() }
+                    if let inPipe, let stdin {
+                        group.spawnThread {
+                            try? inPipe.fileHandleForWriting.write(contentsOf: stdin)
+                            try? inPipe.fileHandleForWriting.close()
+                        }
+                    }
+                    let outData = out.fileHandleForReading.readDataToEndOfFile()
+                    process.waitUntilExit()
+                    group.wait()
+                    if allowedExitCodes.contains(process.terminationStatus) {
+                        cont.resume(returning: outData)
+                    } else {
+                        // Some failures (nothing to commit, merge conflicts) are reported on stdout only.
+                        let detail = errData.isEmpty ? outData : errData
+                        cont.resume(throwing: GitError(command: args.joined(separator: " "),
+                                                       status: process.terminationStatus,
+                                                       stderr: String(decoding: detail, as: UTF8.self)))
+                    }
                 }
             }
         }

@@ -62,7 +62,7 @@ final class DiffViewModel {
     /// Bumped every time `result` / `hunkEntries` are replaced, so views can tell without comparing documents.
     private(set) var resultVersion = 0
     private(set) var isLoading = false
-    private var sidesResolved = false
+    @ObservationIgnored private var sidesResolved = false
 
     var mode = DiffPreferences.defaultMode { didSet { if oldValue != mode { recomputeFind(jumpToFirst: false) } } }
     var svgDisplayMode: SVGDisplayMode = .visual
@@ -141,11 +141,11 @@ final class DiffViewModel {
     @ObservationIgnored var hunkHandler: ((HunkAction, HunkEntry, String) -> Void)?
     @ObservationIgnored var lineHandler: ((HunkAction, RawHunk, IndexSet, String) -> Void)?
 
-    private var loadTask: Task<Void, Never>?
-    private var blameTask: Task<Void, Never>?
-    private var reloadDebounce: Task<Void, Never>?
-    private var generation = 0
-    private var blameGeneration = 0
+    @ObservationIgnored private var loadTask: Task<Void, Never>?
+    @ObservationIgnored private var blameTask: Task<Void, Never>?
+    @ObservationIgnored private var reloadDebounce: Task<Void, Never>?
+    @ObservationIgnored private var generation = 0
+    @ObservationIgnored private var blameGeneration = 0
 
     /// - Parameter hunkEditing: offers Stage / Unstage / Discard per hunk. Such a diff never starts out ignoring
     ///   whitespace, because the buttons can't be offered then.
