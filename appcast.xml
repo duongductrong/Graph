@@ -5,5 +5,29 @@
     <link>https://raw.githubusercontent.com/duongductrong/Graph/updates/appcast.xml</link>
     <description>Updates for Graph</description>
     <language>en</language>
+    <item>
+      <title>Version 1.0.0</title>
+      <pubDate>Sat, 12 Dec 2026 19:39:57 +0000</pubDate>
+      <sparkle:version>2</sparkle:version>
+      <sparkle:shortVersionString>1.0.0</sparkle:shortVersionString>
+      <sparkle:minimumSystemVersion>14.0</sparkle:minimumSystemVersion>
+      <description><![CDATA[<style>:root { color-scheme: light dark; } body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif; font-size: 13px; line-height: 1.5; padding: 8px 16px; } h2 { font-size: 15px; margin: 14px 0 6px; } h3 { font-size: 14px; margin: 12px 0 6px; } h4 { font-size: 13px; margin: 10px 0 4px; } ul, ol { padding-left: 20px; margin: 4px 0; } li { margin: 3px 0; } code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; }</style>
+<h4>New</h4>
+<ul>
+<li>Work in one window with repository tabs that remember their own selections, filters and scroll positions, and reopen closed tabs with ⇧⌘T.</li>
+<li>Browse history in a commit graph with lane layout, ref badges and an inspector that can expand inline beneath a commit.</li>
+<li>Read diffs side by side, in blocks or unified, with syntax highlighting for Swift, Python, TypeScript and JavaScript.</li>
+<li>Compare images, SVGs and other binary files visually with 2-Up, swipe, onion skin and pixel-difference modes.</li>
+<li>Stage, unstage or discard individual lines and hunks, and discard or delete unstaged files straight from the change list.</li>
+<li>Draft commit messages with a local AI command, or commit and push from a floating Quick Commit panel, menu bar companion, global shortcut or bundled <code>graph</code> command.</li>
+<li>Resolve three-way merge conflicts with per-side banners and inline or bulk resolve actions.</li>
+<li>Compare any two commits, run an interactive rebase with pick, reword, squash, fixup and drop, and stash with message, staged-only or selected-file scopes.</li>
+<li>Recover work from the reflog, undo resets, rebases, branch deletions and stash drops, and follow blame annotations back to earlier commits.</li>
+<li>Search the full history by message, author, date, path or code change, with filter chips and quick or pickaxe modes.</li>
+<li>Manage remotes, submodules and worktrees from the sidebar, and sign in with SSH keys, credential helpers or HTTPS tokens, which stay with git's credential helpers.</li>
+<li>Scroll and select smoothly in very large repositories, with background fetches keeping ahead and behind counts current.</li>
+</ul>]]></description>
+      <enclosure url="https://github.com/duongductrong/Graph/releases/download/v1.0.0/Graph-1.0.0.dmg" length="12557729" type="application/octet-stream" sparkle:edSignature="ORrtDX9NnxnGnhb+IMFGPn4tT0aCJ6b/8H3px0hrBjEYvsjnJG3QAgaCv47JiO7cMlOvzvcc+wc8QlAiu4ShAg==" />
+    </item>
   </channel>
 </rss>
