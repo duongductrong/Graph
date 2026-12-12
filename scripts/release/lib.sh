@@ -128,6 +128,24 @@ require_env() {
   fi
 }
 
+# Populate an argument array without printing credentials. Prefer an explicitly configured
+# Apple ID, then an ASC key; local releases can keep using their Keychain profile.
+configure_notary_auth() {
+  notary_auth=()
+  if [[ -n "${APPLE_ID:-}${APPLE_TEAM_ID:-}${APPLE_APP_SPECIFIC_PASSWORD:-}" ]]; then
+    require_env APPLE_ID APPLE_TEAM_ID APPLE_APP_SPECIFIC_PASSWORD
+    notary_auth=(--apple-id "$APPLE_ID" --team-id "$APPLE_TEAM_ID" --password "$APPLE_APP_SPECIFIC_PASSWORD")
+  elif [[ -n "${ASC_API_KEY_PATH:-}${ASC_API_KEY_ID:-}${ASC_API_ISSUER_ID:-}" ]]; then
+    require_env ASC_API_KEY_PATH ASC_API_KEY_ID ASC_API_ISSUER_ID
+    [[ -s "$ASC_API_KEY_PATH" ]] || die "ASC_API_KEY_PATH is missing or empty"
+    notary_auth=(--key "$ASC_API_KEY_PATH" --key-id "$ASC_API_KEY_ID" --issuer "$ASC_API_ISSUER_ID")
+  elif is_ci; then
+    die "CI notarization needs APPLE_ID, APPLE_TEAM_ID and APPLE_APP_SPECIFIC_PASSWORD, or the ASC_API_KEY_* credentials"
+  else
+    notary_auth=(--keychain-profile "${GRAPH_NOTARY_PROFILE:-$GRAPH_DEFAULT_NOTARY_PROFILE}")
+  fi
+}
+
 # ---------------------------------------------------------------------------
 # .env.release (local only; CI gets everything from secrets/vars)
 # ---------------------------------------------------------------------------

@@ -249,7 +249,6 @@ if is_ci && ((DRY_RUN)) && [[ -z "${SPARKLE_PRIVATE_KEY_PATH:-}" ]]; then
   log_warn "dry run without SPARKLE_PRIVATE_KEY: the update signature will be a placeholder"
 elif is_ci; then
   require_env SPARKLE_PRIVATE_KEY_PATH
-  ((NOTARIZE)) && require_env ASC_API_KEY_PATH ASC_API_KEY_ID ASC_API_ISSUER_ID
   SIGNING_PUBLIC_KEY="$(python3 -I "$GRAPH_APPCAST_PY" public-key --key-file "$SPARKLE_PRIVATE_KEY_PATH")" ||
     die "SPARKLE_PRIVATE_KEY is not a valid Sparkle private key"
 elif [[ -n "${SPARKLE_PRIVATE_KEY_PATH:-}" ]]; then
@@ -264,10 +263,11 @@ if [[ -n "${SIGNING_PUBLIC_KEY:-}" && -n "$PROJECT_PUBLIC_KEY" && "$SIGNING_PUBL
   soft_fail "the Sparkle signing key (public $SIGNING_PUBLIC_KEY) does not match SPARKLE_PUBLIC_ED_KEY in the project ($PROJECT_PUBLIC_KEY)"
 fi
 
-if ((NOTARIZE)) && ! is_ci && [[ -z "${ASC_API_KEY_PATH:-}" ]]; then
-  log_info "checking notarytool keychain profile '${GRAPH_NOTARY_PROFILE:-$GRAPH_DEFAULT_NOTARY_PROFILE}'"
-  xcrun notarytool history --keychain-profile "${GRAPH_NOTARY_PROFILE:-$GRAPH_DEFAULT_NOTARY_PROFILE}" >/dev/null 2>&1 ||
-    die "notarytool profile '${GRAPH_NOTARY_PROFILE:-$GRAPH_DEFAULT_NOTARY_PROFILE}' is missing or invalid (xcrun notarytool store-credentials ${GRAPH_NOTARY_PROFILE:-$GRAPH_DEFAULT_NOTARY_PROFILE})"
+if ((NOTARIZE)); then
+  configure_notary_auth
+  log_info "checking notarization credentials"
+  xcrun notarytool history "${notary_auth[@]}" >/dev/null 2>&1 ||
+    die "notarization credentials are missing or invalid (see docs/RELEASE_GUIDE.md)"
 fi
 
 SIGN_SHA="$(resolve_sign_identity)"

@@ -16,10 +16,35 @@ Graph dùng **một repo**: [`duongductrong/Graph`](https://github.com/duongduct
 ## Thiết lập một lần
 
 1. Cài Xcode 26, `gh`, `xcodegen`, `create-dmg`; clone repo và chạy `xcodegen generate`.
-2. Bật workflow permissions **Read and write** cho `GITHUB_TOKEN`. Nếu bảo vệ `master`/`beta`, cấu hình bot release được phép push commit và tag; CI release dùng `git push --atomic`.
+2. Workflow chỉ cấp `contents: write` cho job release; job kiểm chứng dùng `contents: read`. Nếu bảo vệ `master`/`beta`, cấu hình bot release được phép push commit và tag; CI release dùng `git push --atomic`.
 3. Local: `./release setup` tạo `.env.release` bị gitignore, ghi `GRAPH_UPDATE_FEED_URL` và Sparkle public key vào `project.yml` và Xcode project. Kiểm tra diff rồi commit hai file. `.env.release.example` liệt kê tùy chọn ký/notarize; không commit private key.
-4. CI release thật cần secrets `DEVELOPER_ID_P12`, `DEVELOPER_ID_P12_PASSWORD`, `ASC_API_KEY_P8`, `ASC_API_KEY_ID`, `ASC_API_ISSUER_ID`, `SPARKLE_PRIVATE_KEY`. `GRAPH_SIGN_IDENTITY` và `XCODE_VERSION` là variables tùy chọn.
+4. CI release thật cần `DEVELOPER_ID_P12`, `DEVELOPER_ID_P12_PASSWORD`, `SPARKLE_PRIVATE_KEY` và **một** bộ notarization: `APPLE_ID` + `APPLE_TEAM_ID` + `APPLE_APP_SPECIFIC_PASSWORD` (cùng thông tin như manual), hoặc `ASC_API_KEY_P8` + `ASC_API_KEY_ID` + `ASC_API_ISSUER_ID`. Nếu cấu hình Apple ID thì dùng bộ đó trước. Không điền thiếu một phần của bộ. `GRAPH_SIGN_IDENTITY` và `XCODE_VERSION` là variables tùy chọn.
 5. Chạy `./release doctor` sau khi repo public; feed thiếu trước release đầu tiên là trạng thái hợp lệ. Chạy `./release test` để kiểm release tooling.
+
+## Điền secrets nhanh bằng GitHub CLI (không cần ASC)
+
+Keychain profile như `lensformac-notary` nằm trên Mac, không tự có trên runner. CI dùng cùng Apple ID, Team ID và app-specific password; không dùng mật khẩu đăng nhập Apple Account. Xem [Apple notarization authentication](https://developer.apple.com/documentation/security/customizing-the-notarization-workflow/).
+
+Đổi hai đường dẫn file bên dưới thành file của bạn. Các lệnh không truyền `--body` sẽ hỏi giá trị secret, nên không cần gõ mật khẩu vào command history. Xem [gh secret set](https://cli.github.com/manual/gh_secret_set).
+
+```bash
+# Certificate Developer ID Application + private key, đã export thành .p12.
+base64 -i "/absolute/path/DeveloperID.p12" | gh secret set DEVELOPER_ID_P12 -R duongductrong/Graph
+
+# Dán từng giá trị khi CLI hỏi:
+gh secret set DEVELOPER_ID_P12_PASSWORD -R duongductrong/Graph
+gh secret set APPLE_ID -R duongductrong/Graph
+gh secret set APPLE_TEAM_ID -R duongductrong/Graph
+gh secret set APPLE_APP_SPECIFIC_PASSWORD -R duongductrong/Graph
+
+# File export của cặp khóa Sparkle hiện tại của Graph, giữ nguyên nội dung.
+gh secret set SPARKLE_PRIVATE_KEY -R duongductrong/Graph < "/absolute/path/sparkle_private_key.txt"
+
+# Chỉ liệt kê tên secrets, không in giá trị:
+gh secret list -R duongductrong/Graph
+```
+
+Nếu khóa Sparkle đang ở Keychain, export khóa hiện tại bằng `scripts/release/sparkle-tool.sh generate_keys -x /path/outside/repo/sparkle_private_key.txt`; không tạo cặp khóa mới. Khi dùng CI, chỉ đặt tên Keychain profile vào secret là không đủ.
 
 ## Dry run
 

@@ -118,14 +118,25 @@ jobs:
           ASC_API_KEY_P8: ${{ secrets.ASC_API_KEY_P8 }}
           ASC_API_KEY_ID: ${{ secrets.ASC_API_KEY_ID }}
           ASC_API_ISSUER_ID: ${{ secrets.ASC_API_ISSUER_ID }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          APPLE_APP_SPECIFIC_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
           SPARKLE_PRIVATE_KEY: ${{ secrets.SPARKLE_PRIVATE_KEY }}
         run: |
           set -euo pipefail
           missing=()
-          for name in DEVELOPER_ID_P12 DEVELOPER_ID_P12_PASSWORD ASC_API_KEY_P8 ASC_API_KEY_ID \
-            ASC_API_ISSUER_ID SPARKLE_PRIVATE_KEY; do
+          for name in DEVELOPER_ID_P12 DEVELOPER_ID_P12_PASSWORD SPARKLE_PRIVATE_KEY; do
             [ -n "${!name:-}" ] || missing+=("$name")
           done
+          if [ -n "$APPLE_ID$APPLE_TEAM_ID$APPLE_APP_SPECIFIC_PASSWORD" ]; then
+            for name in APPLE_ID APPLE_TEAM_ID APPLE_APP_SPECIFIC_PASSWORD; do
+              [ -n "${!name:-}" ] || missing+=("$name")
+            done
+          else
+            for name in ASC_API_KEY_P8 ASC_API_KEY_ID ASC_API_ISSUER_ID; do
+              [ -n "${!name:-}" ] || missing+=("$name")
+            done
+          fi
           if [ "${#missing[@]}" -gt 0 ]; then
             echo "::error::missing secrets/variables: ${missing[*]} (docs/RELEASE_GUIDE.md)"
             exit 1
@@ -237,6 +248,9 @@ jobs:
         env:
           ASC_API_KEY_ID: ${{ secrets.ASC_API_KEY_ID }}
           ASC_API_ISSUER_ID: ${{ secrets.ASC_API_ISSUER_ID }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          APPLE_APP_SPECIFIC_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
           GH_TOKEN: ${{ github.token }} # contents:write on duongductrong/Graph
           CHANNEL: ${{ steps.target.outputs.channel }}
           BUMP: ${{ steps.target.outputs.bump }}

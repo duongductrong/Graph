@@ -280,16 +280,11 @@ doctor_checks() {
     fail "could not resolve a Developer ID certificate"
     hint "security find-identity -v -p codesigning | grep 'Developer ID Application' -> GRAPH_SIGN_IDENTITY=<SHA-1>"
   fi
-  if [[ -n "${ASC_API_KEY_PATH:-}" ]]; then
-    [[ -f "$ASC_API_KEY_PATH" ]] && pass "notarizing with API key: $ASC_API_KEY_PATH" || fail "ASC_API_KEY_PATH does not exist: $ASC_API_KEY_PATH"
+  if (configure_notary_auth && xcrun notarytool history "${notary_auth[@]}") >/dev/null 2>&1; then
+    pass "notarization credentials work"
   else
-    local prof="${GRAPH_NOTARY_PROFILE:-$GRAPH_DEFAULT_NOTARY_PROFILE}"
-    if xcrun notarytool history --keychain-profile "$prof" >/dev/null 2>&1; then
-      pass "notarytool profile '$prof' works"
-    else
-      fail "notarytool profile '$prof' is missing or invalid"
-      hint "xcrun notarytool store-credentials $prof --apple-id <apple-id> --team-id $GRAPH_TEAM_ID --password <app-specific-password>"
-    fi
+    fail "notarization credentials are missing or invalid"
+    hint "use APPLE_ID + APPLE_TEAM_ID + APPLE_APP_SPECIFIC_PASSWORD, an ASC API key, or a local notarytool Keychain profile (docs/RELEASE_GUIDE.md)"
   fi
 
   log_step "Project"

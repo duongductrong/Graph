@@ -16,6 +16,8 @@ spctl assessment of the DMG and of the app inside it.
 Output: build/release/Graph-<version>.dmg (path printed on stdout as dmg=…)
 
 Notary authentication:
+  Apple ID + app-specific password when APPLE_ID, APPLE_TEAM_ID and
+  APPLE_APP_SPECIFIC_PASSWORD are set (local or CI); otherwise
   App Store Connect API key when ASC_API_KEY_PATH, ASC_API_KEY_ID and
   ASC_API_ISSUER_ID are set (CI); otherwise the keychain profile
   "${GRAPH_NOTARY_PROFILE:-lensformac-notary}" created with
@@ -30,7 +32,8 @@ Options:
   --no-notarize    create and sign the DMG only (dry runs; never publish this)
   -h, --help       show this help
 
-Environment: GRAPH_SIGN_IDENTITY, GRAPH_NOTARY_PROFILE, ASC_API_KEY_PATH/_ID,
+Environment: APPLE_ID, APPLE_TEAM_ID, APPLE_APP_SPECIFIC_PASSWORD,
+GRAPH_SIGN_IDENTITY, GRAPH_NOTARY_PROFILE, ASC_API_KEY_PATH/_ID,
 ASC_API_ISSUER_ID, GRAPH_DMG_SKIP_FINDER=1 (skip the Finder window layout).
 EOF
 }
@@ -108,18 +111,7 @@ fi
 
 # --- notarize --------------------------------------------------------------------
 
-notary_auth=()
-if [[ -n "${ASC_API_KEY_PATH:-}" || -n "${ASC_API_KEY_ID:-}" || -n "${ASC_API_ISSUER_ID:-}" ]]; then
-  require_env ASC_API_KEY_PATH ASC_API_KEY_ID ASC_API_ISSUER_ID
-  [[ -s "$ASC_API_KEY_PATH" ]] || die "ASC_API_KEY_PATH ($ASC_API_KEY_PATH) is missing or empty"
-  notary_auth=(--key "$ASC_API_KEY_PATH" --key-id "$ASC_API_KEY_ID" --issuer "$ASC_API_ISSUER_ID")
-  log_info "notary auth: App Store Connect API key $ASC_API_KEY_ID"
-elif is_ci; then
-  die "CI needs ASC_API_KEY_PATH, ASC_API_KEY_ID and ASC_API_ISSUER_ID for notarization"
-else
-  notary_auth=(--keychain-profile "${GRAPH_NOTARY_PROFILE:-$GRAPH_DEFAULT_NOTARY_PROFILE}")
-  log_info "notary auth: keychain profile ${GRAPH_NOTARY_PROFILE:-$GRAPH_DEFAULT_NOTARY_PROFILE}"
-fi
+configure_notary_auth
 
 log_step "Notarizing (this usually takes a few minutes)"
 submit_json="$LOG_DIR/notary-submit.json"
