@@ -184,9 +184,11 @@ final class TabSessionStateTests: XCTestCase {
             changesSession: session
         )
         let deadlineReload = Date().addingTimeInterval(5)
-        while (model.infoB?.lineCount ?? 0) != 3 && Date() < deadlineReload {
+        // The unhighlighted document is published before the highlighted result reaches the cache.
+        while ((model.infoB?.lineCount ?? 0) != 3 || model.isLoading) && Date() < deadlineReload {
             try await Task.sleep(for: .milliseconds(25))
         }
+        XCTAssertFalse(model.isLoading)
         XCTAssertEqual(model.infoB?.lineCount, 3)
         XCTAssertEqual(session.diffCache.count, 3)
     }
