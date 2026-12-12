@@ -8,7 +8,7 @@ Graph is a native macOS Git client licensed under BSD-3-Clause. Issues, bug repo
 - Clone `https://github.com/duongductrong/Graph.git` and run `xcodegen generate`.
 - Build: `xcodebuild build -project Graph.xcodeproj -scheme Graph -configuration Debug -destination 'platform=macOS' CODE_SIGNING_ALLOWED=NO`.
 - Test: `xcodebuild test -project Graph.xcodeproj -scheme Graph -destination 'platform=macOS' CODE_SIGNING_ALLOWED=NO`.
-- Release-tool tests: `./release test`. Website: `cd www && bun install --frozen-lockfile && bun run typecheck && bun run build`.
+- Release-tool tests: `./release test`. Website: `cd www && bun install --frozen-lockfile && bun run build && bun run typecheck` (the build generates TanStack's route types before typechecking).
 
 The app uses the system `git` and local AI CLIs. No account, license key, or sibling package checkout is needed. See `docs/ARCHITECTURE.md` for the feature-first layout and `docs/DESIGN_SYSTEM.md` for UI conventions.
 

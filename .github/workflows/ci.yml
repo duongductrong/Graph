@@ -35,6 +35,13 @@ jobs:
         run: |
           source scripts/release/lib.sh
           xcodeproj_in_sync
+      - name: Build and typecheck site
+        working-directory: www
+        run: |
+          bun install --frozen-lockfile
+          # TanStack Start generates routeTree.gen.ts during the Vite build.
+          bun run build
+          bun run typecheck
       - name: Test app
         run: |
           xcodebuild test -project Graph.xcodeproj -scheme Graph -configuration Debug \
@@ -48,9 +55,3 @@ jobs:
           test -d "$RUNNER_TEMP/GraphDerivedData/Build/Products/Release/Graph.app"
       - name: Test release scripts
         run: ./release test
-      - name: Typecheck and build site
-        working-directory: www
-        run: |
-          bun install --frozen-lockfile
-          bun run typecheck
-          bun run build
