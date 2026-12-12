@@ -7,7 +7,6 @@ struct GraphApp: App {
     @State private var appState = AppState.shared
     @State private var workspace = WorkspaceStore.shared
     @State private var appearance = AppearanceStore.shared
-    @State private var licensing = LicenseStore.shared
 
     var body: some Scene {
         // The first scene is the one opened at launch (and on a Dock click with no windows open): the tabbed
@@ -16,7 +15,6 @@ struct GraphApp: App {
             WorkspaceWindow()
                 .environment(appState)
                 .environment(workspace)
-                .environment(licensing)
                 .environment(\.appearance, appearance.snapshot)
                 .overlay(alignment: .bottom) {
                     ZoomHUDOverlay(message: appearance.zoomHUDMessage)
@@ -85,7 +83,6 @@ final class GraphAppDelegate: NSObject, NSApplicationDelegate {
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         AppTheme.current().apply()
-        LicenseStore.shared.start()
         AppUpdater.shared.start()
         QuickCommitController.shared.start()
         NotificationService.shared.start()
@@ -127,9 +124,6 @@ final class GraphAppDelegate: NSObject, NSApplicationDelegate {
                 QuickCommitController.shared.present(repoURL: path)
             case .openRepo(let path):
                 openFolder(path)
-            case .activateLicense(let key):
-                QuickCommitController.shared.activateWorkspaceWindow()
-                LicenseStore.shared.handleActivateDeepLink(key: key)
             }
         }
     }
@@ -213,7 +207,6 @@ struct GraphCommands: Commands {
         }
         CommandGroup(after: .appInfo) {
             CheckForUpdatesButton()
-            LicenseMenuButton()
         }
         CommandGroup(replacing: .appSettings) {
             Button("Settings…") {
@@ -374,14 +367,5 @@ private struct CheckForUpdatesButton: View {
     var body: some View {
         Button("Check for Updates…") { AppUpdater.shared.checkForUpdates() }
             .disabled(!AppUpdater.shared.canCheckForUpdates)
-    }
-}
-
-/// "License…" in the app menu; opens Settings directly on the License pane.
-private struct LicenseMenuButton: View {
-    var body: some View {
-        Button(LicenseStore.shared.hasProAccess ? "Manage License…" : "License & Upgrade…") {
-            LicenseStore.shared.openLicenseSettings()
-        }
     }
 }

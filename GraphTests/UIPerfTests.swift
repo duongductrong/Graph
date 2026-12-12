@@ -866,7 +866,6 @@ final class UIPerfTests: XCTestCase {
 
         nav.selectedPane = .general
         let rootView = SettingsView()
-            .environment(LicenseStore.shared)
             .environment(\.appearance, AppearanceStore.shared.snapshot)
 
         let tWindow = CFAbsoluteTimeGetCurrent()
@@ -964,7 +963,7 @@ final class UIPerfTests: XCTestCase {
         if let dir = ProcessInfo.processInfo.environment["GRAPH_UI_SNAPSHOT"] {
             w.setContentSize(Sizing.settingsSize)
             w.appearance = NSAppearance(named: .darkAqua)
-            for pane in [SettingsPane.general, .quickCommit, .about, .license] {
+            for pane in [SettingsPane.general, .quickCommit, .about] {
                 nav.select(pane)
                 await settleAsync(hv, passes: 6)
                 if let frameView = w.contentView?.superview,

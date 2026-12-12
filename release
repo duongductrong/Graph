@@ -42,9 +42,7 @@ Commands:
   ship    [channel] [bump]    publish for real: doctor > notes > dry-run > confirm > release > verify
   verify  [version] [--quick] check the feed, DMG, notarization and the version inside the app
   github-release [version]    create/complete the GitHub Release of a pushed tag (recovery; safe to re-run)
-  sync                        publish the committed appcast.xml to the public repository (used when recovering)
-  smoke-polar [path]          run LicenseKit's live Polar Sandbox smoke tests using POLAR_SANDBOX_*
-                              from .env.release (default LicenseKit path: ../LicenseKit)
+  sync                        publish the committed appcast.xml to the updates branch (recovery)
   test                        run the release tooling's unit tests
 
   channel: stable | beta        bump: patch | minor | major
@@ -71,8 +69,8 @@ are generated from git log, exactly as scripts/release/release.sh does, and prev
 
 What a real `ship` publishes (the same scripts/release/release.sh the CI workflow runs):
   version bump > build + sign > DMG notarized + stapled > Sparkle EdDSA signature >
-  release notes (appcast HTML + CHANGELOG.md) > release + DMG on atcharm/Graph > commit
-  "chore(release): vX.Y.Z" + annotated tag > push > appcast.xml on atcharm/Graph > verify
+  release notes (appcast HTML + CHANGELOG.md) > commit "chore(release): vX.Y.Z" + tag >
+  push > release + DMG on duongductrong/Graph > appcast.xml on updates branch > verify
 
 Examples:
   ./release doctor
@@ -282,16 +280,11 @@ doctor_checks() {
     fail "could not resolve a Developer ID certificate"
     hint "security find-identity -v -p codesigning | grep 'Developer ID Application' -> GRAPH_SIGN_IDENTITY=<SHA-1>"
   fi
-  if [[ -n "${ASC_API_KEY_PATH:-}" ]]; then
-    [[ -f "$ASC_API_KEY_PATH" ]] && pass "notarizing with API key: $ASC_API_KEY_PATH" || fail "ASC_API_KEY_PATH does not exist: $ASC_API_KEY_PATH"
+  if (configure_notary_auth && xcrun notarytool history "${notary_auth[@]}") >/dev/null 2>&1; then
+    pass "notarization credentials work"
   else
-    local prof="${GRAPH_NOTARY_PROFILE:-$GRAPH_DEFAULT_NOTARY_PROFILE}"
-    if xcrun notarytool history --keychain-profile "$prof" >/dev/null 2>&1; then
-      pass "notarytool profile '$prof' works"
-    else
-      fail "notarytool profile '$prof' is missing or invalid"
-      hint "xcrun notarytool store-credentials $prof --apple-id <apple-id> --team-id $GRAPH_TEAM_ID --password <app-specific-password>"
-    fi
+    fail "notarization credentials are missing or invalid"
+    hint "use APPLE_ID + APPLE_TEAM_ID + APPLE_APP_SPECIFIC_PASSWORD, an ASC API key, or a local notarytool Keychain profile (docs/RELEASE_GUIDE.md)"
   fi
 
   log_step "Project"
@@ -337,26 +330,6 @@ doctor_checks() {
     pass "feed URL in the project matches"
   fi
 
-  log_step "Polar licensing"
-  local polar_org_proj polar_org_eff polar_ben_count=0 setting val
-  polar_org_proj="$(yml_value GRAPH_POLAR_ORG_ID | head -1)"
-  polar_org_eff="${GRAPH_POLAR_ORG_ID:-$polar_org_proj}"
-  for setting in GRAPH_POLAR_BENEFIT_PERSONAL_ID GRAPH_POLAR_BENEFIT_LIFETIME_ID GRAPH_POLAR_BENEFIT_TEAM_ID; do
-    val="${!setting:-$(yml_value "$setting" | head -1)}"
-    [[ -n "$val" ]] && polar_ben_count=$((polar_ben_count + 1))
-  done
-  if [[ -z "$polar_org_eff" ]]; then
-    warn "GRAPH_POLAR_ORG_ID is not set yet (fill .env.release and run ./release setup when Polar is ready)"
-  elif ((polar_ben_count == 0)); then
-    fail "GRAPH_POLAR_ORG_ID is set, but no GRAPH_POLAR_BENEFIT_*_ID is configured"
-    hint "set at least one GRAPH_POLAR_BENEFIT_*_ID in .env.release and run ./release setup"
-  else
-    pass "Polar org configured with $polar_ben_count benefit ID(s)"
-    if [[ -n "${GRAPH_POLAR_ORG_ID:-}" && -n "$polar_org_proj" && "$GRAPH_POLAR_ORG_ID" != "$polar_org_proj" ]]; then
-      warn "GRAPH_POLAR_ORG_ID in .env.release differs from project.yml (run ./release setup to sync)"
-    fi
-  fi
-
   log_step "Public repository"
   local facts
   facts="$(gh repo view "$GRAPH_RELEASES_REPO" --json visibility,viewerPermission,defaultBranchRef \
@@ -370,8 +343,8 @@ doctor_checks() {
     fail "$GRAPH_RELEASES_REPO is $visibility: users cannot download from it"
   elif [[ ! "$permission" =~ ^(ADMIN|MAINTAIN|WRITE)$ ]]; then
     fail "gh cannot write to $GRAPH_RELEASES_REPO"
-  elif [[ "$default_branch" != "$GRAPH_RELEASES_BRANCH" ]]; then
-    fail "$GRAPH_RELEASES_REPO needs a first commit on '$GRAPH_RELEASES_BRANCH' (default branch: '${default_branch:-none}')"
+  elif [[ "$default_branch" != master ]]; then
+    fail "$GRAPH_RELEASES_REPO must use master as default branch (found '${default_branch:-none}')"
   else
     pass "$GRAPH_RELEASES_REPO is public and writable"
     local tmp_feed rc=0
@@ -480,26 +453,6 @@ cmd_setup() {
     pass "public key already set and matches"
   else
     die "the signing key ($public_key) differs from SPARKLE_PUBLIC_ED_KEY in project.yml ($project_key). Not replacing it: installed copies would never update again."
-  fi
-
-  log_step "Polar licensing (optional until ready)"
-  local polar_written=0 polar_setting polar_val
-  for polar_setting in \
-    GRAPH_POLAR_ORG_ID \
-    GRAPH_POLAR_BENEFIT_PERSONAL_ID \
-    GRAPH_POLAR_BENEFIT_LIFETIME_ID \
-    GRAPH_POLAR_BENEFIT_TEAM_ID \
-    GRAPH_POLAR_CHECKOUT_URL \
-    GRAPH_POLAR_PORTAL_URL; do
-    polar_val="${!polar_setting:-}"
-    if [[ -n "$polar_val" ]]; then
-      set_project_setting "$polar_setting" "$polar_val"
-      pass "$polar_setting synced to project.yml"
-      polar_written=$((polar_written + 1))
-    fi
-  done
-  if ((polar_written == 0)); then
-    warn "no GRAPH_POLAR_* values in .env.release yet (safe to skip until Polar products are created)"
   fi
 
   cat >&2 <<EOF
@@ -935,19 +888,6 @@ cmd_github_release() {
   shift || true
   exec "$RS/github-release.sh" --version "$version" "$@"
 }
-cmd_smoke_polar() {
-  local kit_path="${1:-$ROOT/../LicenseKit}"
-  [[ -d "$kit_path" ]] || die "LicenseKit directory not found at '$kit_path' (pass a path: ./release smoke-polar /path/to/LicenseKit)"
-  local missing=() name
-  for name in POLAR_SANDBOX_ORG_ID POLAR_SANDBOX_KEY; do
-    [[ -n "${!name:-}" ]] || missing+=("$name")
-  done
-  if ((${#missing[@]})); then
-    die "missing ${missing[*]} — set them in .env.release (see .env.release.example)"
-  fi
-  log_step "Running Polar Sandbox smoke tests ($kit_path)"
-  exec swift test --package-path "$kit_path" --filter PolarSandboxSmokeTests
-}
 cmd_test() { exec python3 -I -m unittest discover "$RS/tests"; }
 
 # ---------------------------------------------------------------------------
@@ -968,7 +908,6 @@ main() {
     verify) parse_args "$@"; cmd_verify "${POSITIONAL[0]:-}" ;;
     sync) cmd_sync "$@" ;;
     github-release | gh-release) cmd_github_release "$@" ;;
-    smoke-polar) cmd_smoke_polar "$@" ;;
     test) cmd_test ;;
     help | -h | --help) usage ;;
     *) usage >&2; die "unknown command: $cmd" ;;

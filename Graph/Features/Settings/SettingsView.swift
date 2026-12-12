@@ -4,7 +4,7 @@ import SwiftUI
 
 /// The panes of the Settings window.
 enum SettingsPane: String, CaseIterable, Identifiable {
-    case general, appearance, history, diff, git, quickCommit, ai, accounts, license, about
+    case general, appearance, history, diff, git, quickCommit, ai, accounts, about
 
     static let storageKey = "graph.settings.pane"
 
@@ -20,7 +20,6 @@ enum SettingsPane: String, CaseIterable, Identifiable {
         case .quickCommit: "Quick Commit"
         case .ai: "AI"
         case .accounts: "Accounts"
-        case .license: "License"
         case .about: "About"
         }
     }
@@ -36,7 +35,6 @@ enum SettingsPane: String, CaseIterable, Identifiable {
         case .quickCommit: "bolt.fill"
         case .ai: "sparkles"
         case .accounts: "person.fill"
-        case .license: "key.fill"
         case .about: "info.circle.fill"
         }
     }
@@ -51,7 +49,6 @@ enum SettingsPane: String, CaseIterable, Identifiable {
         case .quickCommit: SettingsIconTint(hue: 50, saturation: 0.78)
         case .ai: SettingsIconTint(hue: 282, saturation: 0.66)
         case .accounts: SettingsIconTint(hue: 238, saturation: 0.66)
-        case .license: SettingsIconTint(hue: 38, saturation: 0.78)
         case .about: SettingsIconTint(hue: 214, saturation: 0.64)
         }
     }
@@ -61,7 +58,7 @@ enum SettingsPane: String, CaseIterable, Identifiable {
         [.general, .appearance],
         [.history, .diff, .git],
         [.quickCommit, .ai, .accounts],
-        [.license, .about],
+        [.about],
     ]
 
     /// Every pane in sidebar reading order.
@@ -86,8 +83,6 @@ enum SettingsPane: String, CaseIterable, Identifiable {
             ["commit message", "assistant", "provider", "model", "opencode", "claude", "codex", "gemini", "prompt", "instructions"]
         case .accounts:
             ["github", "gh", "ssh", "key", "token", "https", "credentials"]
-        case .license:
-            ["pro", "polar", "trial", "activate", "key", "upgrade", "subscription", "portal", "deactivate"]
         case .about:
             ["version", "updates", "channel", "stable", "beta", "open source", "licenses", "third party", "credits", "sparkle", "tree-sitter", "website", "changelog", "github", "bug", "terms", "privacy"]
         }
@@ -102,7 +97,7 @@ enum SettingsPane: String, CaseIterable, Identifiable {
 
     static func lastSelected(_ defaults: UserDefaults = .standard) -> SettingsPane {
         guard let raw = defaults.string(forKey: storageKey) else { return .general }
-        if raw == "licenses" { return .about }
+        if raw == "licenses" || raw == "license" { return .about }
         return SettingsPane(rawValue: raw) ?? .general
     }
 }
@@ -374,7 +369,7 @@ private struct SettingsPaneDeck: NSViewRepresentable {
         /// Panes that mount pure UI without spawning external CLI probes (`gh`, `ssh-add`, login shell),
         /// safe to pre-warm quietly in idle slices after the Settings window opens.
         private static let prewarmOrder: [SettingsPane] = [
-            .general, .appearance, .history, .diff, .git, .quickCommit, .license, .about,
+            .general, .appearance, .history, .diff, .git, .quickCommit, .about,
         ]
 
         private var slots: [SettingsPane: PaneSlotView] = [:]
@@ -486,11 +481,9 @@ private struct SettingsPaneDeck: NSViewRepresentable {
 private struct SettingsPaneHostRoot: View {
     let pane: SettingsPane
     @State private var appearance = AppearanceStore.shared
-    @State private var licensing = LicenseStore.shared
 
     var body: some View {
         content
-            .environment(licensing)
             .environment(\.appearance, appearance.snapshot)
     }
 
@@ -505,7 +498,6 @@ private struct SettingsPaneHostRoot: View {
         case .quickCommit: QuickCommitSettingsView()
         case .ai: AISettingsView()
         case .accounts: AccountsSettingsView()
-        case .license: LicenseSettingsView()
         case .about: AboutSettingsView()
         }
     }

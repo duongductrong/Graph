@@ -4,9 +4,10 @@ import {
   useThemeToggle,
   type ThemePreference,
 } from '~/components/Chrome'
-import { GraphAppIcon } from '~/components/Icons'
+import { GitHubIcon, GraphAppIcon } from '~/components/Icons'
 import { withBase } from '~/lib/base'
 import { screenshot } from '~/lib/screenshots'
+import { OPEN_SOURCE } from '~/lib/sponsors'
 import type { ReleaseMeta } from '~/lib/release'
 
 type HeroView = 'history' | 'diff' | 'changes' | 'merge'
@@ -103,8 +104,17 @@ export function HeroSection({ meta }: { meta: ReleaseMeta }) {
             </span>
           </h1>
 
-          <div className="mt-8 flex items-center gap-2.5">
+          <div className="mt-8 flex flex-wrap items-center gap-2.5">
             <DownloadButton meta={meta} label="Download" />
+            <a
+              href={OPEN_SOURCE.repoUrl}
+              target="_blank"
+              rel="noreferrer"
+              className="btn-pill btn-pill-secondary"
+            >
+              <GitHubIcon className="w-[17px] h-[17px]" />
+              <span>GitHub</span>
+            </a>
           </div>
 
           <div className="mt-8 flex items-center gap-x-3 text-[12px] text-[var(--ink-faint)] whitespace-nowrap">
@@ -120,7 +130,7 @@ export function HeroSection({ meta }: { meta: ReleaseMeta }) {
               <span>macOS 14+</span>
             </span>
             <span className="opacity-35">·</span>
-            <span>Liquid Glass</span>
+            <span>Open Source</span>
             <span className="opacity-35">·</span>
             <span>120 Hz</span>
           </div>

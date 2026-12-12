@@ -133,7 +133,7 @@ struct AboutSettingsView: View {
                         .appFont(.body)
                         .foregroundStyle(.primary)
 
-                    Text("Built with \(ThirdPartyComponent.all.count) open-source libraries including Tree-sitter and Sparkle.")
+                    Text("Graph is open source under BSD 3-Clause. Built with \(ThirdPartyComponent.all.count) open-source libraries including Tree-sitter and Sparkle.")
                         .appFont(.caption)
                         .foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)

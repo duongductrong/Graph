@@ -25,13 +25,13 @@ Steps:
    7. notes         release-notes/<version>.md, else git log since the previous tag:
                     HTML for the appcast, markdown for CHANGELOG.md + the GitHub Release
    8. appcast       appcast.py add + validate
-   9. upload        github-release.sh: release vX.Y.Z on the public repository (pre-release for
-                    betas) with the notes, SHA-256 and the DMG
-  10. commit + tag  chore(release): vX.Y.Z[-beta.N]  (project.yml + pbxproj + appcast.xml +
+   9. commit + tag  chore(release): vX.Y.Z[-beta.N]  (project.yml + pbxproj + appcast.xml +
                    CHANGELOG.md),
                     annotated tag
-  11. push          git push --atomic origin <branch> <tag>
-  12. publish feed  sync-appcast.sh: appcast.xml to the public repository, last, so the feed never
+  10. push          git push --atomic origin <branch> <tag>
+  11. upload        github-release.sh: release vX.Y.Z on this repository (pre-release for
+                    betas) with the notes, SHA-256 and the DMG
+  12. publish feed  sync-appcast.sh: appcast.xml to the updates branch, last, so the feed never
                     points at a missing DMG
 
 Options:
@@ -44,7 +44,7 @@ Options:
                    and the pbxproj are restored afterwards. Tree/branch problems are only warnings.
   --no-notarize    skip notarization (only together with --dry-run or --no-upload)
   --no-upload      no public release and no feed sync; commit + tag stay local (implies --no-push)
-  --no-push        upload the DMG, commit + tag locally, but do not push or sync the feed
+  --no-push        only with --no-upload; a release in this repo requires its tag to be pushed first
   -h, --help       show this help
 
 Environment: see .env.release.example (loaded automatically when not on CI).
@@ -86,6 +86,9 @@ if ((DRY_RUN)); then
   NOTARIZE=0 UPLOAD=0 PUSH=0
 fi
 ((UPLOAD)) || PUSH=0
+if ((UPLOAD && !PUSH)); then
+  die "--no-push requires --no-upload: GitHub Release must use the pushed source tag"
+fi
 if ((NOTARIZE == 0 && UPLOAD == 1)); then
   die "--no-notarize cannot be published: add --no-upload or use --dry-run"
 fi
@@ -152,24 +155,25 @@ on_exit() {
       appcast-sync | version | build | dmg | sparkle-sign | notes | appcast)
         printf '  Nothing was published. Undo the local changes, fix the problem, re-run:\n'
         printf '    %s\n' "$restore" ;;
-      upload)
-        printf '  Publishing the DMG failed or could not be verified. The feed does not offer it yet.\n'
-        printf '  Check https://github.com/%s/releases and delete a partial %s release, then:\n' "$GRAPH_RELEASES_REPO" "$TAG"
-        printf '    %s\n' "$restore"
-        printf '  and run the release again.\n' ;;
       commit)
-        printf '  The DMG is published (%s). Finish by hand:\n' "$DMG_URL"
+        printf '  Nothing was published. Finish the local commit and tag, then push:\n'
         printf '    git commit -m "chore(release): %s" -- %s %s %s %s\n' "$TAG" "$PROJECT_YML_REL" "$PBXPROJ_REL" "$APPCAST_REL" "$CHANGELOG_REL"
         printf '    git tag -a %s -m "Graph %s"\n' "$TAG" "$VERSION"
         printf '    %s\n' "$(push_cmd)"
+        printf '    scripts/release/github-release.sh --version %s\n' "$VERSION"
         printf '    scripts/release/sync-appcast.sh\n' ;;
       push)
-        printf '  Commit and tag %s exist locally; the DMG is published. Push, then publish the feed:\n' "$TAG"
+        printf '  Commit and tag %s exist locally; no DMG is published. Push, then upload and sync:\n' "$TAG"
         printf '    %s\n' "$(push_cmd)"
+        printf '    scripts/release/github-release.sh --version %s\n' "$VERSION"
         printf '    scripts/release/sync-appcast.sh\n'
         printf '  If the push was rejected because %s moved: git pull --rebase (keep every <item>\n' "$BRANCH"
         printf '  in appcast.xml), re-point the tag (git tag -f -a %s -m "Graph %s"), push, sync.\n' "$TAG" "$VERSION"
         printf '  Branch protection on master blocks the CI token: allow the bot or push from a workstation.\n' ;;
+      upload)
+        printf '  Tag and commit are pushed, but the feed is still old. Retry:\n'
+        printf '    scripts/release/github-release.sh --version %s\n' "$VERSION"
+        printf '    scripts/release/sync-appcast.sh\n' ;;
       sync)
         printf '  The DMG is published, the release is committed, tagged and pushed; only the feed is not:\n'
         printf '    scripts/release/sync-appcast.sh\n' ;;
@@ -245,7 +249,6 @@ if is_ci && ((DRY_RUN)) && [[ -z "${SPARKLE_PRIVATE_KEY_PATH:-}" ]]; then
   log_warn "dry run without SPARKLE_PRIVATE_KEY: the update signature will be a placeholder"
 elif is_ci; then
   require_env SPARKLE_PRIVATE_KEY_PATH
-  ((NOTARIZE)) && require_env ASC_API_KEY_PATH ASC_API_KEY_ID ASC_API_ISSUER_ID
   SIGNING_PUBLIC_KEY="$(python3 -I "$GRAPH_APPCAST_PY" public-key --key-file "$SPARKLE_PRIVATE_KEY_PATH")" ||
     die "SPARKLE_PRIVATE_KEY is not a valid Sparkle private key"
 elif [[ -n "${SPARKLE_PRIVATE_KEY_PATH:-}" ]]; then
@@ -260,10 +263,11 @@ if [[ -n "${SIGNING_PUBLIC_KEY:-}" && -n "$PROJECT_PUBLIC_KEY" && "$SIGNING_PUBL
   soft_fail "the Sparkle signing key (public $SIGNING_PUBLIC_KEY) does not match SPARKLE_PUBLIC_ED_KEY in the project ($PROJECT_PUBLIC_KEY)"
 fi
 
-if ((NOTARIZE)) && ! is_ci && [[ -z "${ASC_API_KEY_PATH:-}" ]]; then
-  log_info "checking notarytool keychain profile '${GRAPH_NOTARY_PROFILE:-$GRAPH_DEFAULT_NOTARY_PROFILE}'"
-  xcrun notarytool history --keychain-profile "${GRAPH_NOTARY_PROFILE:-$GRAPH_DEFAULT_NOTARY_PROFILE}" >/dev/null 2>&1 ||
-    die "notarytool profile '${GRAPH_NOTARY_PROFILE:-$GRAPH_DEFAULT_NOTARY_PROFILE}' is missing or invalid (xcrun notarytool store-credentials ${GRAPH_NOTARY_PROFILE:-$GRAPH_DEFAULT_NOTARY_PROFILE})"
+if ((NOTARIZE)); then
+  configure_notary_auth
+  log_info "checking notarization credentials"
+  xcrun notarytool history "${notary_auth[@]}" >/dev/null 2>&1 ||
+    die "notarization credentials are missing or invalid (see docs/RELEASE_GUIDE.md)"
 fi
 
 SIGN_SHA="$(resolve_sign_identity)"
@@ -272,7 +276,7 @@ if [[ "$SIGN_SHA" == "-" ]] && ! ((DRY_RUN)); then
 fi
 export GRAPH_SIGN_IDENTITY="$SIGN_SHA" # pin for the sub-scripts (one warning, same cert everywhere)
 if ((UPLOAD)); then
-  # CI passes GH_TOKEN with contents:write on the public repository.
+  # CI passes GH_TOKEN with contents:write on this public repository.
   if [[ "$(gh repo view "$GRAPH_RELEASES_REPO" --json visibility --jq .visibility 2>/dev/null)" != "PUBLIC" ]]; then
     die "$GRAPH_RELEASES_REPO is not a public repository this gh login can see (docs/RELEASE_GUIDE.md)"
   fi
@@ -417,19 +421,15 @@ if ((DRY_RUN)); then
   git --no-pager diff --no-index --color=auto -- "$GRAPH_APPCAST" "$WORK_APPCAST" >&2 || true
 fi
 
-# --- 9. upload -------------------------------------------------------------------------
+# --- 9. GitHub Release preview (dry run only) -----------------------------------------
 
-if ((UPLOAD)); then
-  STAGE="upload"
-  GH_RELEASE_URL="$("$SCRIPT_DIR/github-release.sh" --version "$VERSION" --dmg "$DMG" --notes "$NOTES_MD" \
-    --appcast "$WORK_APPCAST")"
-elif ((DRY_RUN)); then
+if ((DRY_RUN)); then
   log_step "GitHub Release (preview)"
   "$SCRIPT_DIR/github-release.sh" --version "$VERSION" --dmg "$DMG" --notes "$NOTES_MD" \
     --appcast "$WORK_APPCAST" --dry-run || log_warn "GitHub Release preview failed"
 fi
 
-# --- 10. commit + tag ------------------------------------------------------------------
+# --- 9. commit + tag -------------------------------------------------------------------
 
 if ! ((DRY_RUN)); then
   STAGE="commit"
@@ -440,12 +440,20 @@ if ! ((DRY_RUN)); then
   log_ok "committed $(git rev-parse --short HEAD) and tagged $TAG"
 fi
 
-# --- 11. push --------------------------------------------------------------------------
+# --- 10. push -------------------------------------------------------------------------
 
 if ((PUSH)); then
   STAGE="push"
   log_step "Pushing"
   git push --atomic origin "HEAD:refs/heads/$BRANCH" "refs/tags/$TAG"
+fi
+
+# --- 11. upload (tag already exists on the remote) ------------------------------------
+
+if ((UPLOAD)); then
+  STAGE="upload"
+  GH_RELEASE_URL="$("$SCRIPT_DIR/github-release.sh" --version "$VERSION" --dmg "$DMG" --notes "$NOTES_MD" \
+    --appcast "$WORK_APPCAST")"
 fi
 
 # --- 12. publish the feed (last) -------------------------------------------------------
@@ -465,7 +473,6 @@ elapsed=$(($(date +%s) - STARTED_AT))
 mode="published"
 ((DRY_RUN)) && mode="dry run"
 ((DRY_RUN == 0 && UPLOAD == 0)) && mode="local only (not uploaded)"
-((DRY_RUN == 0 && UPLOAD == 1 && PUSH == 0)) && mode="uploaded, not pushed"
 
 summary="$(
   printf 'Graph %s — %s\n' "$VERSION" "$mode"
@@ -485,12 +492,8 @@ summary="$(
     printf '\n  %s and %s were restored; appcast.xml and %s were not touched.\n' "$PROJECT_YML_REL" "$PBXPROJ_REL" "$CHANGELOG_REL"
   elif ((UPLOAD == 0)); then
     printf '\nNext steps (in order):\n'
+    printf '  %s\n' "$(push_cmd)"
     printf '  scripts/release/github-release.sh --version %s\n' "$VERSION"
-    printf '  %s\n' "$(push_cmd)"
-    printf '  scripts/release/sync-appcast.sh\n'
-  elif ((PUSH == 0)); then
-    printf '\nNext steps (in order):\n'
-    printf '  %s\n' "$(push_cmd)"
     printf '  scripts/release/sync-appcast.sh\n'
   fi
 )"

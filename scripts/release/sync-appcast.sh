@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# sync-appcast.sh — publish the committed appcast.xml to the public repository (also the rollback path).
+# sync-appcast.sh — publish the committed appcast.xml to the updates branch (also the rollback path).
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -10,8 +10,8 @@ usage() {
   cat <<'EOF'
 Usage: scripts/release/sync-appcast.sh
 
-Validates the repo-root appcast.xml and commits it as appcast.xml on the public repository
-(GRAPH_RELEASES_REPO in lib.sh), which is the feed installed copies read.
+Validates the repo-root appcast.xml and commits it to the updates branch of GRAPH_RELEASES_REPO,
+which is the feed installed copies read. The source branch/tag are pushed before this runs.
 Refuses when appcast.xml has uncommitted changes: what users receive must be
 exactly what is in git. Warns when the commit is not pushed yet.
 
@@ -61,7 +61,21 @@ done < <(python3 -I "$GRAPH_APPCAST_PY" --appcast "$GRAPH_APPCAST" latest)
 
 tmp="$(mktemp -d "${TMPDIR:-/tmp}/graph-appcast.XXXXXX")"
 trap 'rm -rf "$tmp"' EXIT
+# First release: create the feed branch only after the DMG is reachable. It starts from the
+# pushed source commit, then later updates touch only this branch.
+if ! gh api "repos/$GRAPH_RELEASES_REPO/git/ref/heads/$GRAPH_RELEASES_BRANCH" >/dev/null 2>&1; then
+  source_sha="$(git rev-parse HEAD)"
+  remote_sha="$(gh api "repos/$GRAPH_RELEASES_REPO/git/ref/heads/$branch" --jq .object.sha)"
+  [[ "$source_sha" == "$remote_sha" ]] || die "source branch was not pushed before feed publication"
+  gh api --method POST "repos/$GRAPH_RELEASES_REPO/git/refs" \
+    -f ref="refs/heads/$GRAPH_RELEASES_BRANCH" -f sha="$source_sha" >/dev/null ||
+    die "could not create $GRAPH_RELEASES_BRANCH feed branch"
+fi
 endpoint="repos/$GRAPH_RELEASES_REPO/contents/appcast.xml"
+if live_feed "$tmp/current.xml" && cmp -s "$tmp/current.xml" "$GRAPH_APPCAST"; then
+  log_ok "feed already matches committed appcast.xml: $GRAPH_FEED_URL"
+  exit 0
+fi
 # Replacing a file needs the blob SHA of the current one; a new file has none.
 sha="$(gh api "$endpoint?ref=$GRAPH_RELEASES_BRANCH" --jq .sha 2>/dev/null)" || sha=""
 log_info "publishing appcast.xml from $(git rev-parse --short HEAD) ($branch)"

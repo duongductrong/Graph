@@ -38,10 +38,10 @@ GRAPH_BUILD_DIR="$GRAPH_REPO_ROOT/build/release"
 GRAPH_DERIVED_DATA="$GRAPH_BUILD_DIR/DerivedData"
 GRAPH_APP_PATH="$GRAPH_BUILD_DIR/$GRAPH_APP_NAME.app"
 GRAPH_APPCAST_PY="$GRAPH_RELEASE_DIR/appcast.py"
-# Public repository that carries the DMGs (GitHub Releases) and the update feed. The source repository
-# is private. The feed URL ships inside every copy of the app: changing it strands installed copies.
-GRAPH_RELEASES_REPO="atcharm/Graph"
-GRAPH_RELEASES_BRANCH="master"
+# Source, DMGs and the update feed live in one public repository. The feed is published from a
+# separate branch so the release commit/tag can be pushed before its DMG is uploaded.
+GRAPH_RELEASES_REPO="duongductrong/Graph"
+GRAPH_RELEASES_BRANCH="updates"
 GRAPH_FEED_URL="https://raw.githubusercontent.com/$GRAPH_RELEASES_REPO/$GRAPH_RELEASES_BRANCH/appcast.xml"
 GRAPH_DOWNLOAD_BASE_URL="https://github.com/$GRAPH_RELEASES_REPO/releases/download"
 # A notarytool keychain profile belongs to an Apple ID + team, not to one app, so the profile already
@@ -125,6 +125,24 @@ require_env() {
   done
   if ((${#missing[@]})); then
     die "missing required environment variable(s): ${missing[*]} (see .env.release.example)"
+  fi
+}
+
+# Populate an argument array without printing credentials. Prefer an explicitly configured
+# Apple ID, then an ASC key; local releases can keep using their Keychain profile.
+configure_notary_auth() {
+  notary_auth=()
+  if [[ -n "${APPLE_ID:-}${APPLE_TEAM_ID:-}${APPLE_APP_SPECIFIC_PASSWORD:-}" ]]; then
+    require_env APPLE_ID APPLE_TEAM_ID APPLE_APP_SPECIFIC_PASSWORD
+    notary_auth=(--apple-id "$APPLE_ID" --team-id "$APPLE_TEAM_ID" --password "$APPLE_APP_SPECIFIC_PASSWORD")
+  elif [[ -n "${ASC_API_KEY_PATH:-}${ASC_API_KEY_ID:-}${ASC_API_ISSUER_ID:-}" ]]; then
+    require_env ASC_API_KEY_PATH ASC_API_KEY_ID ASC_API_ISSUER_ID
+    [[ -s "$ASC_API_KEY_PATH" ]] || die "ASC_API_KEY_PATH is missing or empty"
+    notary_auth=(--key "$ASC_API_KEY_PATH" --key-id "$ASC_API_KEY_ID" --issuer "$ASC_API_ISSUER_ID")
+  elif is_ci; then
+    die "CI notarization needs APPLE_ID, APPLE_TEAM_ID and APPLE_APP_SPECIFIC_PASSWORD, or the ASC_API_KEY_* credentials"
+  else
+    notary_auth=(--keychain-profile "${GRAPH_NOTARY_PROFILE:-$GRAPH_DEFAULT_NOTARY_PROFILE}")
   fi
 }
 
@@ -231,10 +249,8 @@ project_settings_drift() {
 xcodeproj_in_sync() {
   local tmp copy rc=0
   tmp="$(mktemp -d "${TMPDIR:-/tmp}/graph-xcodegen.XXXXXX")"
-  # Same layout as the checkout: project.yml reaches LicenseKit as ../LicenseKit.
   copy="$tmp/$(basename "$GRAPH_REPO_ROOT")"
   mkdir -p "$copy"
-  [[ -d "$GRAPH_REPO_ROOT/../LicenseKit" ]] && ln -s "$GRAPH_REPO_ROOT/../LicenseKit" "$tmp/LicenseKit"
   (cd "$GRAPH_REPO_ROOT" && git ls-files -z --cached --others --exclude-standard -- \
     project.yml Graph AskpassHelper GraphCLI GraphTests Vendor Config Graph.xcodeproj |
     while IFS= read -r -d '' f; do [[ -e "$f" ]] && printf '%s\0' "$f"; done |

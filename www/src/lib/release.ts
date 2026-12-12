@@ -45,9 +45,42 @@ const FALLBACK_META: ReleaseMeta = {
   ],
 }
 
+const RELEASE_API = 'https://api.github.com/repos/duongductrong/Graph/releases/latest'
+const DOWNLOAD_PREFIX = 'https://github.com/duongductrong/Graph/releases/download/'
+type PublishedRelease = Pick<ReleaseMeta, 'version' | 'downloadUrl' | 'comingSoon'>
+let cachedRelease: { expiresAt: number; value: PublishedRelease | null } | undefined
+
+async function latestPublishedRelease(): Promise<PublishedRelease | null> {
+  if (cachedRelease && Date.now() < cachedRelease.expiresAt) return cachedRelease.value
+
+  let value: PublishedRelease | null = null
+  try {
+    const response = await fetch(RELEASE_API, {
+      headers: { Accept: 'application/vnd.github+json', 'User-Agent': 'graph-website' },
+      signal: AbortSignal.timeout(4000),
+    })
+    if (response.ok) {
+      const release = (await response.json()) as {
+        tag_name?: string
+        assets?: Array<{ name?: string; browser_download_url?: string }>
+      }
+      const version = release.tag_name?.match(/^v(\d+\.\d+\.\d+)$/)?.[1]
+      const asset = release.assets?.find((item) => item.name === `Graph-${version}.dmg`)
+      if (version && asset?.browser_download_url?.startsWith(DOWNLOAD_PREFIX)) {
+        value = { version, downloadUrl: asset.browser_download_url, comingSoon: false }
+      }
+    }
+  } catch {
+    // Keep the source link available when GitHub is temporarily unavailable.
+  }
+  cachedRelease = { expiresAt: Date.now() + 5 * 60_000, value }
+  return value
+}
+
 // ponytail: reads parent project.yml once per SSR request; cache or bundle JSON if deployed standalone without repo root.
 export const getReleaseMeta = createServerFn({ method: 'GET' }).handler(
   async (): Promise<ReleaseMeta> => {
+    let projectMeta = FALLBACK_META
     try {
       const projectYmlPath = path.resolve(process.cwd(), '../project.yml')
       const raw = await fs.readFile(projectYmlPath, 'utf8')
@@ -63,7 +96,7 @@ export const getReleaseMeta = createServerFn({ method: 'GET' }).handler(
         raw.match(/INFOPLIST_KEY_NSHumanReadableCopyright:\s*"([^"]+)"/)?.[1] ??
         FALLBACK_META.copyright
 
-      return {
+      projectMeta = {
         ...FALLBACK_META,
         version,
         build,
@@ -71,7 +104,9 @@ export const getReleaseMeta = createServerFn({ method: 'GET' }).handler(
         copyright,
       }
     } catch {
-      return FALLBACK_META
+      projectMeta = FALLBACK_META
     }
+    const published = await latestPublishedRelease()
+    return { ...projectMeta, ...published }
   },
 )
