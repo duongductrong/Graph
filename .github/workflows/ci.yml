@@ -46,6 +46,8 @@ jobs:
         run: |
           xcodebuild test -project Graph.xcodeproj -scheme Graph -configuration Debug \
             -destination 'platform=macOS' -derivedDataPath "$RUNNER_TEMP/GraphDerivedData" \
+            -test-timeouts-enabled YES -default-test-execution-time-allowance 120 \
+            -maximum-test-execution-time-allowance 180 \
             CODE_SIGNING_ALLOWED=NO
       - name: Build unsigned release
         run: |

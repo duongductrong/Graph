@@ -345,8 +345,16 @@ final class AccountsTests: XCTestCase {
         agent.executableURL = URL(fileURLWithPath: "/usr/bin/ssh-agent")
         agent.arguments = ["-D", "-a", socket]
         agent.standardOutput = FileHandle.nullDevice
+        let agentExited = XCTestExpectation(description: "SSH agent exits")
+        agent.terminationHandler = { _ in agentExited.fulfill() }
         try agent.run()
-        defer { agent.terminate(); agent.waitUntilExit(); unlink(socket) }
+        addTeardownBlock {
+            if agent.isRunning { agent.terminate() }
+            // An async test can resume on a different thread from the one that launched Process.
+            // Wait asynchronously for its exit notification instead of blocking in waitUntilExit().
+            await self.fulfillment(of: [agentExited], timeout: 5)
+            unlink(socket)
+        }
         for _ in 0..<100 where !FileManager.default.fileExists(atPath: socket) { try await Task.sleep(for: .milliseconds(20)) }
         let environment = ["SSH_AUTH_SOCK": socket]
         let empty = try await SSHAgent.state(environment: environment)
