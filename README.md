@@ -21,6 +21,11 @@ A dense, native Git client built for multi-lane commit graphs at 120 Hz, instant
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-BSD--3--Clause-0B0B0C?style=flat-square" alt="BSD 3-Clause license"></a>
 </p>
 
+<p>
+  <a href="https://github.com/sponsors/duongductrong"><img src="https://img.shields.io/badge/Sponsor-%E2%9D%A4-ff69b4?style=flat-square&logo=github&logoColor=white" alt="GitHub Sponsors"></a>
+  <a href="https://ko-fi.com/duongductrong"><img src="https://img.shields.io/badge/Ko--fi-Donate-FF5E5B?style=flat-square&logo=ko-fi&logoColor=white" alt="Ko-fi"></a>
+</p>
+
 <img src="docs/assets/social-preview.webp" alt="Graph: the Commit Graph window over an electric cobalt Liquid Glass backdrop" width="100%">
 
 </div>

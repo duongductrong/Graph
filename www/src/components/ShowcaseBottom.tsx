@@ -1,8 +1,9 @@
 import { useState } from 'react'
 import { DownloadButton } from '~/components/Chrome'
-import { GraphAppIcon, GraphMark, MonoIcon } from '~/components/Icons'
+import { GitHubIcon, GraphAppIcon, GraphMark, MonoIcon } from '~/components/Icons'
 import { withBase } from '~/lib/base'
 import { screenshot } from '~/lib/screenshots'
+import { OPEN_SOURCE } from '~/lib/sponsors'
 import type { ReleaseMeta } from '~/lib/release'
 
 /* ============================================================================
@@ -472,6 +473,15 @@ export function BottomCta({ meta }: { meta: ReleaseMeta }) {
 
       <div className="flex flex-wrap items-center gap-2.5 shrink-0">
         <DownloadButton meta={meta} label="Download" />
+        <a
+          href={OPEN_SOURCE.repoUrl}
+          target="_blank"
+          rel="noreferrer"
+          className="btn-pill btn-pill-secondary"
+        >
+          <GitHubIcon className="w-[17px] h-[17px]" />
+          <span>GitHub</span>
+        </a>
       </div>
     </section>
   )

@@ -1,9 +1,10 @@
 import { useEffect, useState } from 'react'
 import { Link } from '@tanstack/react-router'
 import { useDownloadModal } from '~/components/DownloadModal'
-import { ArrowDownIcon, GraphMark } from '~/components/Icons'
+import { ArrowDownIcon, GitHubIcon, GraphMark } from '~/components/Icons'
 import { withBase } from '~/lib/base'
 import type { ReleaseMeta } from '~/lib/release'
+import { OPEN_SOURCE, SPONSOR_LINKS } from '~/lib/sponsors'
 
 export type ThemePreference = 'system' | 'light' | 'dark'
 export type ResolvedTheme = 'light' | 'dark'
@@ -221,6 +222,16 @@ export function TopNav({
         />
 
         <div className="flex items-center gap-1.5 shrink-0">
+          <a
+            href={OPEN_SOURCE.repoUrl}
+            target="_blank"
+            rel="noreferrer"
+            aria-label="Graph on GitHub"
+            title="GitHub"
+            className="w-8 h-8 rounded-full grid place-items-center text-[var(--ink-body)] hover:text-[var(--ink)] hover:bg-[color-mix(in_srgb,var(--ink)_7%,transparent)] transition-colors"
+          >
+            <GitHubIcon className="w-4 h-4" />
+          </a>
           <button
             type="button"
             onClick={toggle}
@@ -308,16 +319,36 @@ export function Footer({ meta }: { meta: ReleaseMeta }) {
           Changelog
         </Link>
         <a
-          href="https://atcharm.com/terms"
+          href={OPEN_SOURCE.repoUrl}
+          target="_blank"
+          rel="noreferrer"
           className="hover:text-[var(--ink)] transition-colors no-underline"
         >
-          Terms
+          GitHub
         </a>
         <a
-          href="https://atcharm.com/privacy"
+          href={OPEN_SOURCE.licenseUrl}
+          target="_blank"
+          rel="noreferrer"
           className="hover:text-[var(--ink)] transition-colors no-underline"
         >
-          Privacy
+          License
+        </a>
+        <a
+          href={SPONSOR_LINKS.github}
+          target="_blank"
+          rel="noreferrer"
+          className="hover:text-[var(--ink)] transition-colors no-underline"
+        >
+          Sponsor
+        </a>
+        <a
+          href={SPONSOR_LINKS.kofi}
+          target="_blank"
+          rel="noreferrer"
+          className="hover:text-[var(--ink)] transition-colors no-underline"
+        >
+          Ko-fi
         </a>
         <span className="text-[var(--ink-faint)]">{meta.copyright}</span>
       </div>
