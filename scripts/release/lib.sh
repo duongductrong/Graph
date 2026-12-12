@@ -38,10 +38,10 @@ GRAPH_BUILD_DIR="$GRAPH_REPO_ROOT/build/release"
 GRAPH_DERIVED_DATA="$GRAPH_BUILD_DIR/DerivedData"
 GRAPH_APP_PATH="$GRAPH_BUILD_DIR/$GRAPH_APP_NAME.app"
 GRAPH_APPCAST_PY="$GRAPH_RELEASE_DIR/appcast.py"
-# Public repository that carries the DMGs (GitHub Releases) and the update feed. The source repository
-# is private. The feed URL ships inside every copy of the app: changing it strands installed copies.
-GRAPH_RELEASES_REPO="atcharm/Graph"
-GRAPH_RELEASES_BRANCH="master"
+# Source, DMGs and the update feed live in one public repository. The feed is published from a
+# separate branch so the release commit/tag can be pushed before its DMG is uploaded.
+GRAPH_RELEASES_REPO="duongductrong/Graph"
+GRAPH_RELEASES_BRANCH="updates"
 GRAPH_FEED_URL="https://raw.githubusercontent.com/$GRAPH_RELEASES_REPO/$GRAPH_RELEASES_BRANCH/appcast.xml"
 GRAPH_DOWNLOAD_BASE_URL="https://github.com/$GRAPH_RELEASES_REPO/releases/download"
 # A notarytool keychain profile belongs to an Apple ID + team, not to one app, so the profile already
@@ -231,10 +231,8 @@ project_settings_drift() {
 xcodeproj_in_sync() {
   local tmp copy rc=0
   tmp="$(mktemp -d "${TMPDIR:-/tmp}/graph-xcodegen.XXXXXX")"
-  # Same layout as the checkout: project.yml reaches LicenseKit as ../LicenseKit.
   copy="$tmp/$(basename "$GRAPH_REPO_ROOT")"
   mkdir -p "$copy"
-  [[ -d "$GRAPH_REPO_ROOT/../LicenseKit" ]] && ln -s "$GRAPH_REPO_ROOT/../LicenseKit" "$tmp/LicenseKit"
   (cd "$GRAPH_REPO_ROOT" && git ls-files -z --cached --others --exclude-standard -- \
     project.yml Graph AskpassHelper GraphCLI GraphTests Vendor Config Graph.xcodeproj |
     while IFS= read -r -d '' f; do [[ -e "$f" ]] && printf '%s\0' "$f"; done |

@@ -2,7 +2,7 @@
 <rss xmlns:sparkle="http://www.andymatuschak.org/xml-namespaces/sparkle" version="2.0">
   <channel>
     <title>Graph</title>
-    <link>https://updates.example.com/appcast.xml</link>
+    <link>https://raw.githubusercontent.com/duongductrong/Graph/updates/appcast.xml</link>
     <description>Updates for Graph</description>
     <language>en</language>
   </channel>

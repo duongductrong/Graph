@@ -147,7 +147,7 @@ if gh release view "$TAG" "${repo[@]}" >/dev/null 2>&1; then
   gh "${edit[@]}" >/dev/null
   [[ -n "$published" ]] || gh release upload "$TAG" "$DMG" "${repo[@]}" >/dev/null
 else
-  create=(release create "$TAG" "$DMG" "${repo[@]}" --target "$GRAPH_RELEASES_BRANCH" --title "$TAG" --notes-file "$BODY")
+  create=(release create "$TAG" "$DMG" "${repo[@]}" --verify-tag --title "$TAG" --notes-file "$BODY")
   if ((PRERELEASE)); then create+=(--prerelease); else create+=(--latest); fi
   gh "${create[@]}" >/dev/null
 fi

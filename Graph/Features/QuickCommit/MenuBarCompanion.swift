@@ -156,7 +156,7 @@ struct MenuBarCompanionView: View {
                 openQuickCommit(url: nil)
             } label: {
                 HStack(spacing: Spacing.xs) {
-                    Image(systemName: LicenseStore.shared.isEntitled(to: .quickCommit) ? "bolt.fill" : "lock.fill")
+                    Image(systemName: "bolt.fill")
                         .appFont(.micro)
                     Text("Quick Commit")
                         .appFont(.caption, .medium)

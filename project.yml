@@ -30,8 +30,6 @@ packages:
     from: 0.23.2
   TreeSitterJavaScript:
     path: Vendor/TreeSitterJavaScript
-  LicenseKit:
-    path: ../LicenseKit
 targets:
   Graph:
     type: application
@@ -57,8 +55,6 @@ targets:
       - package: TreeSitterPython
       - package: TreeSitterTypeScript
       - package: TreeSitterJavaScript
-      - package: LicenseKit
-        product: LicenseKit
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.trongduong.graph
@@ -67,15 +63,8 @@ targets:
         # Merged with the generated keys; holds the ones that have no INFOPLIST_KEY_ form.
         INFOPLIST_FILE: Config/Info.plist
         # In-app updates. `./release setup` writes both (docs/RELEASE_GUIDE.md); keep them quoted.
-        GRAPH_UPDATE_FEED_URL: "https://raw.githubusercontent.com/atcharm/Graph/master/appcast.xml"
+        GRAPH_UPDATE_FEED_URL: "https://raw.githubusercontent.com/duongductrong/Graph/updates/appcast.xml"
         SPARKLE_PUBLIC_ED_KEY: "eZl8D6NCGODLef2blO9aIl0zB4CHZyrph33kIrQq/Xw="
-        # Polar licensing (public identifiers; `./release setup` or CI `vars.GRAPH_POLAR_*`).
-        GRAPH_POLAR_ORG_ID: ""
-        GRAPH_POLAR_BENEFIT_PERSONAL_ID: ""
-        GRAPH_POLAR_BENEFIT_LIFETIME_ID: ""
-        GRAPH_POLAR_BENEFIT_TEAM_ID: ""
-        GRAPH_POLAR_CHECKOUT_URL: ""
-        GRAPH_POLAR_PORTAL_URL: ""
         INFOPLIST_KEY_CFBundleDisplayName: Graph
         INFOPLIST_KEY_LSApplicationCategoryType: public.app-category.developer-tools
         INFOPLIST_KEY_NSHumanReadableCopyright: "© 2026 Trong Duong"

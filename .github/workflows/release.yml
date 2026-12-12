@@ -1,7 +1,7 @@
 # Release Graph. All release logic lives in scripts/release/release.sh; this workflow only prepares
 # the runner (Xcode, certificate, key files) and calls it, exactly as `./release ship` does on a Mac:
-# version bump, build and sign, notarized DMG, Sparkle signature, CHANGELOG.md, release + DMG
-# on atcharm/Graph, commit + tag + push, appcast.xml on atcharm/Graph. It then runs `./release verify`.
+# version bump, build and sign, notarized DMG, Sparkle signature, CHANGELOG.md, commit + tag +
+# push, release + DMG on duongductrong/Graph, appcast.xml on its updates branch. It then verifies.
 #
 # Two ways to start it:
 #   - Actions > Release > Run workflow (tick "dry_run" to test the pipeline without publishing)
@@ -39,10 +39,17 @@ on:
     branches: [master, beta]
 
 permissions:
-  contents: write # release commit and tag
+  contents: read
 
 jobs:
+  verify:
+    if: github.event_name == 'workflow_dispatch' || startsWith(github.event.head_commit.message, 'release(')
+    uses: ./.github/workflows/ci.yml
+
   release:
+    needs: verify
+    permissions:
+      contents: write # release commit, tag, DMG and feed
     # Ordinary pushes are skipped here, before a (costly) macOS runner is assigned.
     if: github.event_name == 'workflow_dispatch' || startsWith(github.event.head_commit.message, 'release(')
     # On the job, not the workflow: a skipped push must never cancel a release that is waiting.
@@ -112,12 +119,11 @@ jobs:
           ASC_API_KEY_ID: ${{ secrets.ASC_API_KEY_ID }}
           ASC_API_ISSUER_ID: ${{ secrets.ASC_API_ISSUER_ID }}
           SPARKLE_PRIVATE_KEY: ${{ secrets.SPARKLE_PRIVATE_KEY }}
-          RELEASES_TOKEN: ${{ secrets.RELEASES_TOKEN }}
         run: |
           set -euo pipefail
           missing=()
           for name in DEVELOPER_ID_P12 DEVELOPER_ID_P12_PASSWORD ASC_API_KEY_P8 ASC_API_KEY_ID \
-            ASC_API_ISSUER_ID SPARKLE_PRIVATE_KEY RELEASES_TOKEN; do
+            ASC_API_ISSUER_ID SPARKLE_PRIVATE_KEY; do
             [ -n "${!name:-}" ] || missing+=("$name")
           done
           if [ "${#missing[@]}" -gt 0 ]; then
@@ -128,8 +134,16 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v7
         with:
-          ref: ${{ github.ref_name }} # the branch tip: release.sh refuses to release from behind it
+          ref: ${{ github.sha }} # exactly the source tested by verify, even if the branch has moved
           fetch-depth: 0 # tags drive beta numbers, build numbers and release notes
+
+      - name: Select the verified source branch
+        env:
+          RELEASE_BRANCH: ${{ github.ref_name }}
+          VERIFIED_SHA: ${{ github.sha }}
+        run: |
+          # release.sh requires a branch and rejects it if origin has advanced since verification.
+          git checkout -B "$RELEASE_BRANCH" "$VERIFIED_SHA"
 
       - name: Select Xcode
         run: |
@@ -223,13 +237,7 @@ jobs:
         env:
           ASC_API_KEY_ID: ${{ secrets.ASC_API_KEY_ID }}
           ASC_API_ISSUER_ID: ${{ secrets.ASC_API_ISSUER_ID }}
-          GRAPH_POLAR_ORG_ID: ${{ vars.GRAPH_POLAR_ORG_ID }}
-          GRAPH_POLAR_BENEFIT_PERSONAL_ID: ${{ vars.GRAPH_POLAR_BENEFIT_PERSONAL_ID }}
-          GRAPH_POLAR_BENEFIT_LIFETIME_ID: ${{ vars.GRAPH_POLAR_BENEFIT_LIFETIME_ID }}
-          GRAPH_POLAR_BENEFIT_TEAM_ID: ${{ vars.GRAPH_POLAR_BENEFIT_TEAM_ID }}
-          GRAPH_POLAR_CHECKOUT_URL: ${{ vars.GRAPH_POLAR_CHECKOUT_URL }}
-          GRAPH_POLAR_PORTAL_URL: ${{ vars.GRAPH_POLAR_PORTAL_URL }}
-          GH_TOKEN: ${{ secrets.RELEASES_TOKEN }} # contents:write on atcharm/Graph
+          GH_TOKEN: ${{ github.token }} # contents:write on duongductrong/Graph
           CHANNEL: ${{ steps.target.outputs.channel }}
           BUMP: ${{ steps.target.outputs.bump }}
           VERSION: ${{ steps.target.outputs.version }}
@@ -244,7 +252,7 @@ jobs:
       - name: Verify the published release
         if: steps.target.outputs.dry_run != 'true'
         env:
-          GH_TOKEN: ${{ secrets.RELEASES_TOKEN }}
+          GH_TOKEN: ${{ github.token }}
           VERSION: ${{ steps.release.outputs.version }}
         run: |
           set -euo pipefail

@@ -572,34 +572,24 @@ html[data-theme='dark'] .mac-dock {
   gap: var(--pane-gap);
 }
 
-.pricing-row {
+.open-source-row {
   display: grid;
   grid-template-columns: minmax(340px, 0.82fr) minmax(0, 1.18fr);
   gap: var(--pane-gap);
 }
 
-.pricing-license,
-.pricing-benefits {
+.open-source-intro,
+.open-source-features {
   min-height: clamp(560px, 62vw, 720px);
 }
 
-.pricing-buy {
-  background: #ffffff;
-  color: #12151f;
-  font-weight: 500;
-}
-
-.pricing-buy:hover {
-  background: #e4e9f4;
-}
-
 @media (max-width: 960px) {
-  .pricing-row {
+  .open-source-row {
     grid-template-columns: 1fr;
   }
 
-  .pricing-license,
-  .pricing-benefits {
+  .open-source-intro,
+  .open-source-features {
     min-height: 0;
   }
 }

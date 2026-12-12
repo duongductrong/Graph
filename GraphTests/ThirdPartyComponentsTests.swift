@@ -1,7 +1,7 @@
 import XCTest
 @testable import Graph
 
-/// The Licenses pane must not fall behind what the project actually links.
+/// The About pane's third-party notices must not fall behind what the project links.
 final class ThirdPartyComponentsTests: XCTestCase {
     private let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
 
@@ -23,10 +23,6 @@ final class ThirdPartyComponentsTests: XCTestCase {
         for pin in pins {
             let location = try XCTUnwrap(pin["repositoryURL"] as? String ?? pin["location"] as? String)
             let normalizedURL = location.replacingOccurrences(of: ".git", with: "")
-            // First-party proprietary packages owned by the same author are not third-party OSS.
-            if normalizedURL.caseInsensitiveCompare("https://github.com/atcharm/LicenseKit") == .orderedSame {
-                continue
-            }
             let version = try XCTUnwrap((pin["state"] as? [String: Any])?["version"] as? String)
             let component = ThirdPartyComponent.all.first {
                 $0.url.absoluteString.caseInsensitiveCompare(normalizedURL) == .orderedSame

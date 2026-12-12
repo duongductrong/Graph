@@ -112,11 +112,9 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
 /// Hosts `SettingsView` with reactive environment bindings for `NSHostingView`.
 private struct SettingsRootView: View {
     @State private var appearance = AppearanceStore.shared
-    @State private var licensing = LicenseStore.shared
 
     var body: some View {
         SettingsView()
-            .environment(licensing)
             .environment(\.appearance, appearance.snapshot)
     }
 }

@@ -18,7 +18,7 @@ A dense, native Git client built for multi-lane commit graphs at 120 Hz, instant
   <img src="https://img.shields.io/badge/120%20Hz-CoreGraphics-0B0B0C?style=flat-square" alt="120 Hz CoreGraphics">
   <img src="https://img.shields.io/badge/Git-System%20CLI-0B0B0C?style=flat-square&logo=git&logoColor=F05032" alt="System Git">
   <img src="https://img.shields.io/badge/Local%20AI-No%20cloud%20proxy-0B0B0C?style=flat-square" alt="Local AI">
-  <img src="https://img.shields.io/badge/license-proprietary-0B0B0C?style=flat-square" alt="Proprietary license">
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-BSD--3--Clause-0B0B0C?style=flat-square" alt="BSD 3-Clause license"></a>
 </p>
 
 <img src="docs/assets/social-preview.webp" alt="Graph: the Commit Graph window over an electric cobalt Liquid Glass backdrop" width="100%">
@@ -46,7 +46,7 @@ There is no sandbox, no bundled Git clone, and no duplicate config. Graph invoke
 | 🗂️ | **Worktrees & Tabs** | Create and switch native Git worktrees, drag to reorder repositories in a Liquid Glass tab strip, and jump between repos with `⇧⌘O`. |
 | 🚀 | **Quick Launch & Askpass** | Auto-detects 30+ installed editors and terminals (Cursor, Zed, VS Code, Xcode, Ghostty, iTerm2…) and answers SSH/HTTPS prompts inline with bundled `graph-askpass`. |
 
-A lightweight menu bar companion keeps Quick Commit and your active repositories one click or keystroke away.
+A lightweight menu bar companion keeps Quick Commit and your active repositories one click or keystroke away. Every feature is available without a license key or account.
 
 ## Designed for the Mac
 
@@ -78,7 +78,20 @@ See [`docs/DESIGN_SYSTEM.md`](docs/DESIGN_SYSTEM.md) and [`docs/ARCHITECTURE.md`
 
 ## Download
 
-Signed and notarized DMG builds are published on the [Releases](https://github.com/atcharm/Graph/releases) page with automatic in-app updates via Sparkle.
+Signed and notarized DMG builds will be published on the [Releases](https://github.com/duongductrong/Graph/releases) page. The first release is in preparation; until then, build from source below.
+
+## Build from source
+
+Install Xcode 26 and [XcodeGen](https://github.com/yonaskolb/XcodeGen), then run:
+
+```sh
+git clone https://github.com/duongductrong/Graph.git
+cd Graph
+xcodegen generate
+xcodebuild build -project Graph.xcodeproj -scheme Graph -configuration Debug -destination 'platform=macOS' CODE_SIGNING_ALLOWED=NO
+```
+
+The project uses Swift Package Manager for its public dependencies. No sibling checkout or license service is required. See [CONTRIBUTING.md](CONTRIBUTING.md) for tests and contribution steps.
 
 ## Project layout
 
@@ -110,9 +123,7 @@ docs/             Design system, architecture, release guide, and visual assets.
 
 ## License
 
-Copyright © 2026 Trong Duong. **All rights reserved.**
-
-Graph is proprietary software. This repository does not grant any right to copy, modify, or redistribute the software or its branding. The Graph name and icon mark are trademarks of their author.
+Graph is licensed under the [BSD 3-Clause License](LICENSE). Copyright © 2026 Trong Duong Duc. Third-party components retain their own licenses; see [THIRD_PARTY_LICENSES.md](docs/THIRD_PARTY_LICENSES.md).
 
 ## Contact
 

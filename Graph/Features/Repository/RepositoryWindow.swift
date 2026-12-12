@@ -5,13 +5,11 @@ import SwiftUI
 struct WorkspaceWindow: View {
     @Environment(AppState.self) private var appState
     @Environment(WorkspaceStore.self) private var workspace
-    @Environment(LicenseStore.self) private var licensing
     @Environment(\.controlActiveState) private var activeState
     @Environment(\.openWindow) private var openWindow
 
     var body: some View {
         @Bindable var workspace = workspace
-        @Bindable var licensing = licensing
 
         // One view for every state, so the split view, toolbar and tab strip stay alive across tab switches.
         RepositoryContentView(store: workspace.activeStore, workspace: workspace)
@@ -23,7 +21,6 @@ struct WorkspaceWindow: View {
         .onAppear {
             QuickCommitController.shared.openWorkspaceAction = { openWindow(id: "workspace") }
             QuickCommitController.shared.openSettingsAction = { SettingsWindowController.shared.show() }
-            licensing.openSettingsAction = { SettingsWindowController.shared.show(pane: .license) }
             if workspace.tabs.isEmpty {
                 workspace.presentOpenRepository()
             } else {
@@ -51,25 +48,6 @@ struct WorkspaceWindow: View {
         }
         // On a view of its own, so it doesn't compete with the sheets below.
         .background(Color.clear.askpassPrompts(.window))
-        .background(
-            Color.clear
-                .sheet(item: $licensing.paywallRequest) { feature in
-                    ProUpgradeSheet(feature: feature)
-                        .environment(licensing)
-                }
-        )
-        .background(
-            Color.clear
-                .sheet(isPresented: Binding(
-                    get: { licensing.pendingDeepLinkKey != nil },
-                    set: { if !$0 { licensing.pendingDeepLinkKey = nil } }
-                )) {
-                    if let key = licensing.pendingDeepLinkKey {
-                        DeepLinkActivationSheet(key: key)
-                            .environment(licensing)
-                    }
-                }
-        )
         // Folders opened from Finder, the Dock or the CLI that need an answer or couldn't be opened.
         .alert(folderPromptTitle, isPresented: folderPromptBinding, presenting: workspace.folderPrompt) { prompt in
             switch prompt {
@@ -232,8 +210,6 @@ struct RepositoryContentView: View {
                     PlaceholderSidebarView()
                 }
             }
-            // On the column, so the notice stays put across tab switches and under the placeholder sidebar too.
-            .safeAreaInset(edge: .bottom, spacing: 0) { LicenseNotice() }
             .navigationSplitViewColumnWidth(min: Sizing.sidebarWidth.min, ideal: Sizing.sidebarWidth.ideal, max: Sizing.sidebarWidth.max)
         } detail: {
             VStack(spacing: 0) {
@@ -246,11 +222,6 @@ struct RepositoryContentView: View {
                     }
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
-                // With the sidebar hidden the notice sits bottom-center here, so it can't go unseen. A row of its
-                // own rather than an overlay, so it never covers the commit button.
-                if workspace.columnVisibility == .detailOnly {
-                    LicenseNotice(isCentered: true)
-                }
             }
             // Attached to the whole detail column (tab strip included) so the panel runs up to the toolbar
             // and the tab strip only spans the content beside it.
@@ -429,17 +400,7 @@ private struct DetailPaneHost: View {
 
             switch store.sidebarSelection {
             case .conflicts:
-                Group {
-                    if LicenseStore.shared.isEntitled(to: .mergeResolver) {
-                        MergeConflictView(store: store)
-                    } else {
-                        ProFeatureGateView(
-                            feature: .mergeResolver,
-                            secondaryActionTitle: "View in Changes",
-                            secondaryAction: { store.sidebarSelection = .changes }
-                        )
-                    }
-                }
+                MergeConflictView(store: store)
                 .zIndex(2)
             case .stash(let stash):
                 StashDetailView(store: store, stash: stash)
@@ -556,12 +517,7 @@ private struct RepositoryPrompts: View {
                 AccountSheet(store: store, request: request)
             }
             .sheet(item: $store.worktreeEditor) { mode in
-                if LicenseStore.shared.isEntitled(to: .worktrees) {
-                    WorktreeEditorSheet(store: store, mode: mode)
-                } else {
-                    ProUpgradeSheet(feature: .worktrees)
-                        .environment(LicenseStore.shared)
-                }
+                WorktreeEditorSheet(store: store, mode: mode)
             }
             .sheet(item: $store.submoduleEditor) { mode in
                 SubmoduleEditorSheet(store: store, mode: mode)
@@ -573,12 +529,7 @@ private struct RepositoryPrompts: View {
                 RebaseOntoSheet(store: store, request: request)
             }
             .sheet(item: $store.interactiveRebaseRequest) { request in
-                if LicenseStore.shared.isEntitled(to: .interactiveRebase) {
-                    InteractiveRebaseSheet(store: store, request: request)
-                } else {
-                    ProUpgradeSheet(feature: .interactiveRebase)
-                        .environment(LicenseStore.shared)
-                }
+                InteractiveRebaseSheet(store: store, request: request)
             }
             .onChange(of: store.diffRequest) { _, source in
                 guard let source else { return }
@@ -590,7 +541,6 @@ private struct RepositoryPrompts: View {
             .onChange(of: store.compareRequest) { _, request in
                 guard let request else { return }
                 store.compareRequest = nil
-                guard LicenseStore.shared.require(.compare) else { return }
                 openWindow(id: "compare", value: request)
             }
     }

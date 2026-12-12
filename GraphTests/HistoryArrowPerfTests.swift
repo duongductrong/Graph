@@ -275,15 +275,6 @@ final class HistoryArrowPerfTests: XCTestCase {
         print("PERF activation w.isKeyWindow after each swap: \(keyStates)")
         print("PERF activation key-window swap: main-thread busy per swap \(stat(swapCosts))")
 
-        let tL = CFAbsoluteTimeGetCurrent()
-        await LicenseStore.shared.controller.refreshIfNeeded()
-        var licenseBusy = ms(tL)
-        for _ in 0..<12 {
-            let t1 = CFAbsoluteTimeGetCurrent()
-            await frame(w, slack: 0.004)
-            licenseBusy += max(0, ms(t1) - 4)
-        }
-        print("PERF activation licence refresh + following frames busy \(String(format: "%.1f", licenseBusy))ms")
     }
 
     func testArrowSkimRightPanel() async throws { try await runArrows(inline: false) }

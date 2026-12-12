@@ -74,18 +74,6 @@ log_info "signing identity: $SIGN_NAME ($SIGN_SHA)"
 
 log_step "Archiving $GRAPH_SCHEME (unsigned)"
 rm -rf "$ARCHIVE" "$GRAPH_APP_PATH"
-POLAR_BUILD_ARGS=()
-for setting in \
-  GRAPH_POLAR_ORG_ID \
-  GRAPH_POLAR_BENEFIT_PERSONAL_ID \
-  GRAPH_POLAR_BENEFIT_LIFETIME_ID \
-  GRAPH_POLAR_BENEFIT_TEAM_ID \
-  GRAPH_POLAR_CHECKOUT_URL \
-  GRAPH_POLAR_PORTAL_URL; do
-  if [[ -n "${!setting:-}" ]]; then
-    POLAR_BUILD_ARGS+=("$setting=${!setting}")
-  fi
-done
 if ! xcodebuild archive \
   -project "$GRAPH_PROJECT" \
   -scheme "$GRAPH_SCHEME" \
@@ -98,7 +86,6 @@ if ! xcodebuild archive \
   CODE_SIGNING_REQUIRED=NO \
   CODE_SIGNING_ALLOWED=NO \
   ONLY_ACTIVE_ARCH=NO \
-  ${POLAR_BUILD_ARGS[@]+"${POLAR_BUILD_ARGS[@]}"} \
   >"$LOG_DIR/archive.log" 2>&1; then
   grep -E "error:|\*\* ARCHIVE FAILED" "$LOG_DIR/archive.log" | head -40 >&2 || true
   tail -60 "$LOG_DIR/archive.log" >&2
@@ -225,17 +212,6 @@ if [[ -z "$PUBLIC_KEY" || "$PUBLIC_KEY" == '$('* ]]; then
 fi
 if [[ "$FEED_URL" != "$GRAPH_FEED_URL" ]]; then
   placeholder_problem "SUFeedURL is '$FEED_URL', expected $GRAPH_FEED_URL (./release setup)"
-fi
-
-POLAR_ORG="$(plist_value "$INFO" GraphPolarOrganizationID)"
-POLAR_BEN_PERSONAL="$(plist_value "$INFO" GraphPolarBenefitPersonalID)"
-POLAR_BEN_LIFETIME="$(plist_value "$INFO" GraphPolarBenefitLifetimeID)"
-POLAR_BEN_TEAM="$(plist_value "$INFO" GraphPolarBenefitTeamID)"
-# shellcheck disable=SC2016
-if [[ -z "$POLAR_ORG" || "$POLAR_ORG" == '$('* ]]; then
-  log_warn "GraphPolarOrganizationID is empty — Polar licensing will stay inactive in this build (set GRAPH_POLAR_* in .env.release or CI vars)"
-elif [[ -z "$POLAR_BEN_PERSONAL$POLAR_BEN_LIFETIME$POLAR_BEN_TEAM" ]]; then
-  placeholder_problem "GraphPolarOrganizationID is set, but no GraphPolarBenefit*ID is configured"
 fi
 
 log_step_end

@@ -200,10 +200,10 @@ export function TopNav({
           </Link>
           <Link
             to="/"
-            hash="pricing"
+            hash="open-source"
             className="hidden sm:inline-flex graph-nav-link"
           >
-            Pricing
+            Open Source
           </Link>
           <Link
             to="/changelog"

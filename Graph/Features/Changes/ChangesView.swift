@@ -507,7 +507,6 @@ private struct CommitComposer: View {
 
     private func toggleGeneration() {
         if let task = generationTask { task.cancel(); return }
-        guard LicenseStore.shared.require(.aiCommit) else { return }
         let repo = store.repo
         let targetDraft = draft
         let before = (summary: targetDraft.summary, details: targetDraft.details)

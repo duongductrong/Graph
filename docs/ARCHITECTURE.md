@@ -22,7 +22,7 @@ Graph/
     Merge/        Three-way conflict resolver
     Settings/     Settings window, one file per pane
     DesignSystem/ Living catalogue (Debug only)
-  Core/           No UI. Git, Diff, Merge, Graph layout, AI, Avatars, Licenses, Settings, Models, Formatting
+  Core/           No UI. Git, Diff, Merge, Graph layout, AI, Avatars, third-party notices, Settings, Models, Formatting
   Resources/      Asset catalog
 GraphTests/       Unit and workflow tests (Core + store)
 Config/           Info.plist keys merged into the generated one (update feed and key)
@@ -82,10 +82,9 @@ and `RowControlButton` in `Components/RowControls.swift`.
 
 ## Windows
 
-`GraphApp` declares the scenes: Welcome, Repository (`WindowGroup(for: String.self)`, keyed by
-path), Diff (`WindowGroup(for: DiffWindowRequest.self)`), Settings, and in Debug the Design System
-window. Menu commands live in `App/` and reach the active repository through
-`focusedSceneValue(\.repositoryStore)`.
+`GraphApp` declares the tabbed Workspace window, Diff and Compare windows, and in Debug the Design
+System window. `SettingsWindowController` owns the Settings window. Menu commands live in `App/`
+and reach the active repository through `focusedSceneValue(\.repositoryStore)`.
 
 ## Releases and updates
 
@@ -110,7 +109,7 @@ update and which channel it follows.
 |----------|--------|
 | `GRAPH_OPEN_REPO=/path` | open a repository at launch |
 | `GRAPH_OPEN_DESIGN_SYSTEM=1` | (Debug) open the catalogue at launch |
-| `GRAPH_OPEN_SETTINGS=<pane>` | (Debug) open Settings on `general`, `history`, `diff`, `git`, `accounts`, `ai` or `licenses` |
+| `GRAPH_OPEN_SETTINGS=<pane>` | (Debug) open Settings on `general`, `history`, `diff`, `git`, `accounts`, `ai` or `about` |
 
 ```
 open -n Graph.app --env GRAPH_OPEN_REPO=$PWD --env GRAPH_OPEN_DESIGN_SYSTEM=1

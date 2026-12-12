@@ -68,6 +68,8 @@ final class QuickCommitURLTests: XCTestCase {
         XCTAssertNil(GraphDeepLink.parse(URL(string: "https://quick-commit")!))
         XCTAssertNil(GraphDeepLink.parse(URL(string: "graph://unknown")!))
         XCTAssertNil(GraphDeepLink.parse(URL(string: "graph://open")!))
+        XCTAssertNil(GraphDeepLink.parse(URL(string: "graph://license")!))
+        XCTAssertNil(GraphDeepLink.parse(URL(string: "graph://activate?key=GRAPH-1234-ABCD")!))
     }
 
     func testBuildsAndRoundTripsURL() {
@@ -230,10 +232,6 @@ final class QuickCommitModelTests: XCTestCase {
     }
 
     func testPanelPresentationAndLayoutDoesNotCrash() async throws {
-        let previousOverride = LicenseStore.shared.debugOverride
-        LicenseStore.shared.debugOverride = .pro
-        defer { LicenseStore.shared.debugOverride = previousOverride }
-
         let temp = try await TempRepo(initialFiles: ["a.txt": "one\n"])
         try temp.write("a.txt", "two\n")
 

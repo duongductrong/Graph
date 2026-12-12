@@ -1,6 +1,6 @@
 # Third-party licenses
 
-Graph bundles the following open-source components (the tree-sitter ones for syntax highlighting, Sparkle for updates). Each is used under the licence reproduced below. Settings › Licenses shows the same list from `Graph/Core/Licenses/`; `ThirdPartyComponentsTests` fails when the two, or `Package.resolved`, drift apart.
+Graph bundles the following open-source components (the tree-sitter ones for syntax highlighting, Sparkle for updates). Each is used under the licence reproduced below. Settings › About › View Licenses shows the same list from `Graph/Core/Licenses/`; `ThirdPartyComponentsTests` fails when the two, or `Package.resolved`, drift apart.
 
 ## tree-sitter
 
