@@ -356,13 +356,37 @@ extension GitRepository {
         rmArgs += ["--", submodule.path]
         _ = try await raw(rmArgs)
 
-        // 3. Remove cached git metadata under `<gitDir>/modules/<name>`.
-        if let dirs = try? await gitDirectories() {
-            let moduleGitDir = dirs.gitDir.appendingPathComponent("modules").appendingPathComponent(submodule.name)
-            if FileManager.default.fileExists(atPath: moduleGitDir.path) {
-                try? FileManager.default.removeItem(at: moduleGitDir)
-            }
+        // 3. Remove cached git metadata under `<gitDir>/modules/<name>`, guarding against path traversal
+        // from untrusted `.gitmodules` section names.
+        if let dirs = try? await gitDirectories(),
+           let moduleGitDir = Self.safeSubmoduleMetadataDirectory(gitDir: dirs.gitDir, submoduleName: submodule.name),
+           FileManager.default.fileExists(atPath: moduleGitDir.path) {
+            try? FileManager.default.removeItem(at: moduleGitDir)
         }
+    }
+
+    /// Resolves `<gitDir>/modules/<submoduleName>` only when `submoduleName` stays strictly inside `<gitDir>/modules`.
+    static func safeSubmoduleMetadataDirectory(gitDir: URL, submoduleName: String) -> URL? {
+        let trimmed = submoduleName.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, !trimmed.hasPrefix("/"), !trimmed.contains("\0") else { return nil }
+        let components = trimmed.split(separator: "/", omittingEmptySubsequences: false).map(String.init)
+        guard !components.isEmpty,
+              components.allSatisfy({ !$0.isEmpty && $0 != "." && $0 != ".." }) else {
+            return nil
+        }
+        let modulesRoot = URL(fileURLWithPath: Self.canonicalPath(gitDir.appendingPathComponent("modules").path), isDirectory: true)
+            .standardizedFileURL
+        var candidate = modulesRoot
+        for part in components {
+            candidate.appendPathComponent(part, isDirectory: true)
+        }
+        let standardized = candidate.standardizedFileURL
+        let rootPrefix = modulesRoot.path.hasSuffix("/") ? modulesRoot.path : modulesRoot.path + "/"
+        guard standardized.path.hasPrefix(rootPrefix) else { return nil }
+        let parentCanonical = Self.canonicalPath(standardized.deletingLastPathComponent().path)
+        let normalizedRoot = modulesRoot.path.hasSuffix("/") ? String(modulesRoot.path.dropLast()) : modulesRoot.path
+        guard parentCanonical == normalizedRoot || parentCanonical.hasPrefix(rootPrefix) else { return nil }
+        return standardized
     }
 
     // MARK: - Gitlink Inspection (for DiffLoader)

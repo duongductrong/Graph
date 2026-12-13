@@ -1176,6 +1176,109 @@ final class CommitFilesTests: XCTestCase {
         XCTAssertEqual(files.map(\.path), ["a.txt"])
         XCTAssertNil(store.cachedCommitFiles(for: shas[shas.count / 2]), "skimmed commits should not start git")
     }
+
+    func testSHA256RepoUnstageDoesNotDeleteTrackedFiles() async throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("graph-sha256-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let runner = GitRunner(workingDirectory: dir)
+        _ = try await runner.run(["init", "--object-format=sha256", "--initial-branch=main"])
+        _ = try await runner.run(["config", "user.name", "Tester"])
+        _ = try await runner.run(["config", "user.email", "tester@example.com"])
+        _ = try await runner.run(["config", "commit.gpgsign", "false"])
+
+        try "v1\n".write(to: dir.appendingPathComponent("tracked.txt"), atomically: true, encoding: .utf8)
+        let repo = GitRepository(url: dir)
+        try await repo.stage(["tracked.txt"])
+        try await repo.commit(message: "Initial SHA-256 commit")
+
+        let rawHead = try await repo.headSHA()
+        let head = try XCTUnwrap(rawHead)
+        XCTAssertEqual(head.count, 64)
+
+        try "v2\n".write(to: dir.appendingPathComponent("tracked.txt"), atomically: true, encoding: .utf8)
+        try await repo.stage(["tracked.txt"])
+        try await repo.unstage(["tracked.txt"])
+
+        let st = try await repo.status()
+        XCTAssertTrue(st.staged.isEmpty, "unstage in SHA-256 repo must not stage a deletion via git rm --cached")
+        XCTAssertEqual(st.unstaged.map(\.path), ["tracked.txt"])
+        XCTAssertEqual(st.unstaged.first?.status, .modified)
+    }
+
+    func testBranchSharingNameWithRootFileAndSlashRemoteAndOptionSafety() async throws {
+        let t = try await TempRepo(initialFiles: ["docs": "root file named docs\n"])
+        try await t.repo.createBranch("docs", checkout: false)
+        try await t.repo.checkout("docs")
+        let current = try await t.repo.currentBranch()
+        XCTAssertEqual(current, "docs")
+
+        let commits = try await t.repo.log(limit: 10, all: false, ref: "docs")
+        XCTAssertEqual(commits.count, 1)
+        let reflogEntries = try await t.repo.reflog(ref: "docs")
+        XCTAssertFalse(reflogEntries.isEmpty)
+
+        // Slash-containing remote name: refs, checkoutRemote, deleteRemoteBranch.
+        let bareURL = t.root.appendingPathComponent("slash-remote.git")
+        _ = try await GitRunner(workingDirectory: t.root).run(["init", "--bare", bareURL.path])
+        try await t.repo.addRemote(name: "upstream/team", url: bareURL.path)
+        try await t.repo.push(branch: "docs", remote: "upstream/team")
+
+        let allRefs = try await t.repo.refs()
+        let remoteRef = try XCTUnwrap(allRefs.first { $0.kind == .remoteBranch && $0.name == "upstream/team/docs" })
+        XCTAssertEqual(remoteRef.remoteName, "upstream/team")
+
+        try await t.repo.checkout("main")
+        try await t.repo.deleteBranch("docs", force: true)
+        try await t.repo.checkoutRemote("upstream/team/docs")
+        let checkedOut = try await t.repo.currentBranch()
+        XCTAssertEqual(checkedOut, "docs")
+        try await t.repo.deleteRemoteBranch("upstream/team/docs")
+
+        // Option-injection remote name: addRemote rejects leading '-', and even if present in .git/config,
+        // push treats it as a positional remote after `--` rather than executing `--receive-pack`.
+        let marker = t.root.appendingPathComponent("injected-marker")
+        let evilScript = t.root.appendingPathComponent("evil.sh")
+        try "#!/bin/sh\ntouch '\(marker.path)'\nexit 1\n".write(to: evilScript, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: evilScript.path)
+        let injectedName = "--receive-pack=\(evilScript.path)"
+        do {
+            try await t.repo.addRemote(name: injectedName, url: bareURL.path)
+            XCTFail("Expected addRemote to reject remote name starting with '-'")
+        } catch {}
+        let configURL = t.dir.appendingPathComponent(".git/config")
+        let existingConfig = try String(contentsOf: configURL, encoding: .utf8)
+        let poisonedConfig = existingConfig + "\n[remote \"\(injectedName)\"]\n\turl = \(bareURL.path)\n"
+        try poisonedConfig.write(to: configURL, atomically: true, encoding: .utf8)
+        _ = try? await t.repo.push(branch: "main", remote: injectedName)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: marker.path))
+    }
+
+    func testUndoLastCommitRefusesMergeAndHandlesRootCommit() async throws {
+        let rootRepo = try await TempRepo(initialFiles: ["first.txt": "hello\n"])
+        let msg = try await rootRepo.repo.undoLastCommit()
+        XCTAssertEqual(msg, "initial")
+        let headAfterRootUndo = try await rootRepo.repo.headSHA()
+        XCTAssertNil(headAfterRootUndo)
+        let rootStatus = try await rootRepo.repo.status()
+        XCTAssertEqual(rootStatus.staged.map(\.path), ["first.txt"])
+
+        // Merge commit must be refused by undoLastCommit.
+        let m = try await TempRepo(initialFiles: ["a.txt": "base\n"])
+        try await m.repo.createBranch("side", checkout: true)
+        try m.write("side.txt", "side\n"); try await m.commitAll("side commit")
+        try await m.repo.checkout("main")
+        try m.write("main.txt", "main\n"); try await m.commitAll("main commit")
+        try await m.repo.merge("side", noFastForward: true)
+
+        do {
+            _ = try await m.repo.undoLastCommit()
+            XCTFail("Expected merge commit to be refused by undoLastCommit")
+        } catch let err as GitError {
+            XCTAssertTrue(err.stderr.contains("merge commit"))
+        }
+    }
 }
 
 // MARK: - Process runner concurrency

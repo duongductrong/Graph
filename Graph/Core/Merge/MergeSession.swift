@@ -1,12 +1,16 @@
 import Foundation
 
-/// Whole-file conflict (modify/delete, add/add binary, binary content) that has no text markers to resolve per hunk.
+/// Whole-file conflict (modify/delete, add/add binary, binary content, submodule gitlink) that has no text markers to resolve per hunk.
 struct FileLevelConflict: Equatable, Sendable {
     var oursMissing: Bool
     var theirsMissing: Bool
     var binary: Bool
+    var submoduleOursSHA: String? = nil
+    var submoduleTheirsSHA: String? = nil
+    var isSubmodule: Bool = false
 
     var title: String {
+        if isSubmodule { return "Submodule commit conflict" }
         if binary { return "Binary file conflict" }
         if oursMissing { return "Deleted by us" }
         if theirsMissing { return "Deleted by them" }
@@ -24,6 +28,8 @@ struct MergeFileSession: Equatable, Sendable {
     var edited = false
     var fileLevel: FileLevelConflict?
     var stages: Set<Int> = []
+    /// Encoding detected when loading the working tree (`utf8` or lossless `isoLatin1` for non-UTF-8 files).
+    var textEncoding: String.Encoding = .utf8
 
     var hunks: [ConflictHunk] { parsed.hunks }
     var unresolvedCount: Int { hunks.filter { (resolutions[$0.id] ?? .unresolved) == .unresolved }.count }
@@ -49,40 +55,85 @@ struct MergeFileSession: Equatable, Sendable {
 }
 
 enum MergeLoader {
-    /// Which index stages (1 base, 2 ours, 3 theirs) exist for `path`.
-    static func stages(repo: GitRepository, path: String) async -> Set<Int> {
-        guard let out = try? await repo.raw(["ls-files", "-u", "--", path]) else { return [] }
-        var set = Set<Int>()
+    struct StageEntry: Sendable {
+        let mode: String
+        let sha: String
+        let stage: Int
+    }
+
+    static func stageEntries(repo: GitRepository, path: String) async -> [Int: StageEntry] {
+        guard let out = try? await repo.raw(["ls-files", "-u", "--", path]) else { return [:] }
+        var map: [Int: StageEntry] = [:]
         for line in out.split(separator: "\n") {
             let head = line.split(separator: "\t", maxSplits: 1).first ?? ""
-            if let stage = head.split(separator: " ").last.flatMap({ Int($0) }) { set.insert(stage) }
+            let parts = head.split(separator: " ").map(String.init)
+            if parts.count >= 3, let stage = Int(parts[2]) {
+                map[stage] = StageEntry(mode: parts[0], sha: parts[1], stage: stage)
+            }
         }
-        return set
+        return map
+    }
+
+    /// Which index stages (1 base, 2 ours, 3 theirs) exist for `path`.
+    static func stages(repo: GitRepository, path: String) async -> Set<Int> {
+        Set(await stageEntries(repo: repo, path: path).keys)
     }
 
     static func load(repo: GitRepository, path: String) async throws -> MergeFileSession {
-        let stages = await stages(repo: repo, path: path)
-        let working = try await repo.fileContents(path: path, revision: nil)
+        let entries = await stageEntries(repo: repo, path: path)
+        let stages = Set(entries.keys)
+        let isSubmoduleConflict = entries.values.contains { $0.mode == "160000" }
+        if isSubmoduleConflict {
+            let oursSHA = entries[2]?.sha
+            let theirsSHA = entries[3]?.sha
+            let baseSHA = entries[1]?.sha
+            let hunk = ConflictHunk(
+                id: 0,
+                ours: oursSHA.map { ["Subproject commit \($0)"] } ?? [],
+                base: baseSHA.map { ["Subproject commit \($0)"] },
+                theirs: theirsSHA.map { ["Subproject commit \($0)"] } ?? [],
+                oursLabel: "ours",
+                baseLabel: baseSHA != nil ? "base" : nil,
+                theirsLabel: "theirs"
+            )
+            let parsed = ParsedConflictFile(segments: [.conflict(hunk)])
+            var s = MergeFileSession(path: path, original: parsed, parsed: parsed)
+            s.stages = stages
+            s.fileLevel = FileLevelConflict(
+                oursMissing: oursSHA == nil,
+                theirsMissing: theirsSHA == nil,
+                binary: false,
+                submoduleOursSHA: oursSHA,
+                submoduleTheirsSHA: theirsSHA,
+                isSubmodule: true
+            )
+            return s
+        }
+
+        let loadedWorking = try await repo.decodedFileContents(path: path, revision: nil)
+        let working = loadedWorking.text
+        let encoding = loadedWorking.encoding
 
         let missingSide = !stages.isEmpty && (!stages.contains(2) || !stages.contains(3))
-        let binary = working.contains("\u{0}")
+        let binary = loadedWorking.isBinary
         if missingSide || (binary && stages.contains(2) && stages.contains(3)) {
-            let oursText = stages.contains(2) ? try await repo.fileContents(path: path, revision: ":2:") : ""
-            let theirsText = stages.contains(3) ? try await repo.fileContents(path: path, revision: ":3:") : ""
-            let isBinary = binary || oursText.contains("\u{0}") || theirsText.contains("\u{0}")
+            let oursLoaded = stages.contains(2) ? try await repo.decodedFileContents(path: path, revision: ":2:") : (text: "", encoding: .utf8, isBinary: false)
+            let theirsLoaded = stages.contains(3) ? try await repo.decodedFileContents(path: path, revision: ":3:") : (text: "", encoding: .utf8, isBinary: false)
+            let isBinary = binary || oursLoaded.isBinary || theirsLoaded.isBinary
             func lines(_ t: String, present: Bool) -> [String] {
                 if !present { return [] }
                 if isBinary { return ["(binary file)"] }
                 return ConflictParser.parse(t).lines(side: .ours)
             }
             let hunk = ConflictHunk(id: 0,
-                                    ours: lines(oursText, present: stages.contains(2)),
+                                    ours: lines(oursLoaded.text, present: stages.contains(2)),
                                     base: nil,
-                                    theirs: lines(theirsText, present: stages.contains(3)),
+                                    theirs: lines(theirsLoaded.text, present: stages.contains(3)),
                                     oursLabel: "ours", baseLabel: nil, theirsLabel: "theirs")
             let parsed = ParsedConflictFile(segments: [.conflict(hunk)])
             var s = MergeFileSession(path: path, original: parsed, parsed: parsed)
             s.stages = stages
+            s.textEncoding = oursLoaded.encoding == .isoLatin1 || theirsLoaded.encoding == .isoLatin1 ? .isoLatin1 : encoding
             s.fileLevel = FileLevelConflict(oursMissing: !stages.contains(2), theirsMissing: !stages.contains(3), binary: isBinary)
             return s
         }
@@ -93,6 +144,7 @@ enum MergeLoader {
         }
         var s = MergeFileSession(path: path, original: parsed, parsed: parsed)
         s.stages = stages
+        s.textEncoding = encoding
         return s
     }
 
@@ -133,6 +185,21 @@ enum MergeLoader {
     static func finish(_ session: MergeFileSession, repo: GitRepository) async throws {
         let path = session.path
         if let fl = session.fileLevel {
+            if fl.isSubmodule {
+                let chosenSHA: String?
+                switch session.resolution(0) {
+                case .ours: chosenSHA = fl.submoduleOursSHA
+                case .theirs: chosenSHA = fl.submoduleTheirsSHA
+                default:
+                    throw GitError(command: "resolve \(path)", status: 1, stderr: "Choose a side for \(path) first.")
+                }
+                if let sha = chosenSHA {
+                    _ = try await repo.raw(["update-index", "--cacheinfo", "160000,\(sha),\(path)"])
+                } else {
+                    _ = try await repo.raw(["rm", "-f", "--", path])
+                }
+                return
+            }
             switch session.resolution(0) {
             case .ours:
                 if fl.oursMissing { _ = try await repo.raw(["rm", "-f", "--", path]) }
@@ -144,7 +211,7 @@ enum MergeLoader {
                 throw GitError(command: "resolve \(path)", status: 1, stderr: "Choose a side for \(path) first.")
             }
         } else if session.needsRewrite {
-            try await repo.resolveConflict(path: path, content: session.composedText)
+            try await repo.resolveConflict(path: path, content: session.composedText, encoding: session.textEncoding)
         } else {
             _ = try await repo.raw(["add", "--", path])
         }

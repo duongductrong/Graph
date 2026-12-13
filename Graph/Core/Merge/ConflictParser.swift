@@ -150,11 +150,13 @@ enum ConflictParser {
             let line = lines[j]
             switch phase {
             case .ours:
-                if isMarker(line, "|") { phase = .base; base = []; baseLabel = label(line, 7) }
+                if isMarker(line, "<") { return nil }
+                else if isMarker(line, "|") { phase = .base; base = []; baseLabel = label(line, 7) }
                 else if isMarker(line, "=", exact: true) { phase = .theirs }
                 else { ours.append(line) }
             case .base:
-                if isMarker(line, "=", exact: true) { phase = .theirs }
+                if isMarker(line, "<") { return nil }
+                else if isMarker(line, "=", exact: true) { phase = .theirs }
                 else { base?.append(line) }
             case .theirs:
                 if isMarker(line, ">") {

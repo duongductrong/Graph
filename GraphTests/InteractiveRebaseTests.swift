@@ -146,4 +146,43 @@ final class InteractiveRebaseTests: XCTestCase {
         let dirs = try await t.repo.gitDirectories()
         XCTAssertFalse(FileManager.default.fileExists(atPath: dirs.gitDir.appendingPathComponent("graph-rebase-msgs").path))
     }
+
+    func testSkippingConflictedRewordDoesNotOverwriteOntoCommit() async throws {
+        let t = try await TempRepo(initialFiles: ["shared.txt": "onto-line\n"])
+        let rawOnto = try await t.repo.headSHA()
+        let ontoSHA = try XCTUnwrap(rawOnto)
+        let rawOntoSubject = try await t.repo.commit(ontoSHA)?.subject
+        let ontoSubject = try XCTUnwrap(rawOntoSubject)
+
+        try t.write("shared.txt", "c1-line\n"); try await t.commitAll("c1")
+        try t.write("shared.txt", "c2-line\n"); try await t.commitAll("c2")
+        try t.write("clean.txt", "ok\n"); try await t.commitAll("c3")
+
+        let commits = try await t.repo.rebaseableCommits(onto: ontoSHA)
+        var entries = commits.map { RebaseEntry(commit: $0) }
+        // Put c2 first (conflicts against onto-line) and mark it `.reword`; drop c1; keep c3.
+        entries = [entries[1], entries[0], entries[2]]
+        entries[0].action = .reword
+        entries[0].editedMessage = "SHOULD NOT OVERWRITE ONTO"
+        entries[1].action = .drop
+
+        do {
+            try await t.repo.runInteractiveRebase(InteractiveRebasePlan(onto: ontoSHA, entries: entries))
+            XCTFail("Expected conflict on c2")
+        } catch {}
+
+        let currentOp1 = try await t.repo.currentOperation()
+        XCTAssertEqual(currentOp1, .rebase)
+        // User clicks Skip on the conflicted reword commit.
+        try await t.repo.skipOperation(.rebase)
+        let currentOp2 = try await t.repo.currentOperation()
+        XCTAssertNil(currentOp2)
+
+        // `onto` commit must retain its exact SHA and message, and `c3` must sit cleanly on top of `onto`.
+        let rawOntoAfter = try await t.repo.commit(ontoSHA)
+        let ontoAfter = try XCTUnwrap(rawOntoAfter)
+        XCTAssertEqual(ontoAfter.subject, ontoSubject)
+        let rebased = try await t.repo.rebaseableCommits(onto: ontoSHA)
+        XCTAssertEqual(rebased.map(\.subject), ["c3"])
+    }
 }

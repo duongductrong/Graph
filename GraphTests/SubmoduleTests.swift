@@ -243,4 +243,92 @@ final class SubmoduleTests: XCTestCase {
         XCTAssertEqual(workspace.tabs.map(\.id), [tab.id])
         XCTAssertTrue(store.submodules.isEmpty)
     }
+
+    func testSafeSubmoduleMetadataDirectoryRejectsPathTraversal() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("sub-sec-\(UUID().uuidString)")
+        let gitDir = root.appendingPathComponent("repo/.git", isDirectory: true)
+        let victim = root.appendingPathComponent("victim", isDirectory: true)
+        try FileManager.default.createDirectory(at: gitDir.appendingPathComponent("modules"), withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: victim, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        XCTAssertNil(GitRepository.safeSubmoduleMetadataDirectory(gitDir: gitDir, submoduleName: ""))
+        XCTAssertNil(GitRepository.safeSubmoduleMetadataDirectory(gitDir: gitDir, submoduleName: "."))
+        XCTAssertNil(GitRepository.safeSubmoduleMetadataDirectory(gitDir: gitDir, submoduleName: ".."))
+        XCTAssertNil(GitRepository.safeSubmoduleMetadataDirectory(gitDir: gitDir, submoduleName: "../../victim"))
+        XCTAssertNil(GitRepository.safeSubmoduleMetadataDirectory(gitDir: gitDir, submoduleName: "vendor/../../../victim"))
+        XCTAssertNil(GitRepository.safeSubmoduleMetadataDirectory(gitDir: gitDir, submoduleName: "/tmp/outside"))
+
+        let valid = GitRepository.safeSubmoduleMetadataDirectory(gitDir: gitDir, submoduleName: "vendor/lib")
+        XCTAssertNotNil(valid)
+        XCTAssertTrue(valid?.path.hasSuffix("/modules/vendor/lib") == true)
+    }
+
+    func testSubmoduleConflictDetectionAndDiffPayloadLabels() async throws {
+        let child = try await TempRepo(initialFiles: ["lib.txt": "v1\n"])
+        let rawC1 = try await child.repo.headSHA()
+        let c1 = try XCTUnwrap(rawC1)
+        try child.write("lib.txt", "v2\n"); try await child.commitAll("v2")
+        let rawC2 = try await child.repo.headSHA()
+        let c2 = try XCTUnwrap(rawC2)
+        // Diverge from c1 on a second branch so c2 and c3 have no fast-forward relationship.
+        try await child.repo.createBranch("alt", from: c1, checkout: true)
+        try child.write("lib.txt", "v3\n"); try await child.commitAll("v3")
+        let rawC3 = try await child.repo.headSHA()
+        let c3 = try XCTUnwrap(rawC3)
+        let bareURL = try await child.addRemote(push: false)
+        _ = try await child.g("push", "origin", "--all")
+        _ = bareURL
+        let childRemotePath = child.root.appendingPathComponent("remote.git").path
+
+        let parent = try await TempRepo(initialFiles: ["root.txt": "ok\n"])
+        try await parent.g("config", "protocol.file.allow", "always")
+        try await parent.repo.addSubmodule(url: childRemotePath, path: "deps/lib", environment: allowFileProtocolEnv)
+        let subGit = GitRunner(workingDirectory: parent.dir.appendingPathComponent("deps/lib"))
+        _ = try await subGit.run(["fetch", "--all"])
+        _ = try await subGit.run(["checkout", c1])
+        try await parent.commitAll("Pin c1")
+
+        try await parent.repo.createBranch("feat", checkout: true)
+        _ = try await subGit.run(["checkout", c3])
+        try await parent.commitAll("Pin c3 on feat")
+
+        try await parent.repo.checkout("main")
+        _ = try await subGit.run(["checkout", c2])
+        try await parent.commitAll("Pin c2 on main")
+
+        do {
+            try await parent.repo.merge("feat")
+            XCTFail("Expected submodule gitlink conflict")
+        } catch {}
+
+        var session = try await MergeLoader.load(repo: parent.repo, path: "deps/lib")
+        XCTAssertEqual(session.fileLevel?.isSubmodule, true)
+        XCTAssertEqual(session.fileLevel?.submoduleOursSHA, c2)
+        XCTAssertEqual(session.fileLevel?.submoduleTheirsSHA, c3)
+        XCTAssertFalse(session.readyToResolve)
+
+        session.resolutions[0] = .theirs
+        XCTAssertTrue(session.readyToResolve)
+        try await MergeLoader.finish(session, repo: parent.repo)
+        let statusAfter = try await parent.repo.status()
+        XCTAssertTrue(statusAfter.conflicted.isEmpty)
+
+        // Cover all SubmoduleDiffPayload labels and deltas.
+        let sample = SubmoduleCommitSummary(sha: c1, subject: "s", authorName: "A", date: .now)
+        XCTAssertEqual(SubmoduleDiffPayload(path: "a/b", url: nil, oldSHA: nil, newSHA: c1, oldCommit: nil, newCommit: sample, commits: [], direction: .added, isDirty: false, hasUntracked: false, isUninitialized: false).statusLabel, "Added")
+        XCTAssertEqual(SubmoduleDiffPayload(path: "a/b", url: nil, oldSHA: c1, newSHA: nil, oldCommit: sample, newCommit: nil, commits: [], direction: .removed, isDirty: false, hasUntracked: false, isUninitialized: false).statusLabel, "Removed")
+        let rew = SubmoduleDiffPayload(path: "a/b", url: nil, oldSHA: c2, newSHA: c1, oldCommit: sample, newCommit: sample, commits: [sample], direction: .rewound, isDirty: false, hasUntracked: false, isUninitialized: false)
+        XCTAssertEqual(rew.statusLabel, "Rewound")
+        XCTAssertEqual(rew.deltaLabel, "−1 commit")
+        let div = SubmoduleDiffPayload(path: "a/b", url: nil, oldSHA: c2, newSHA: c3, oldCommit: sample, newCommit: sample, commits: [sample, sample], direction: .diverged, isDirty: false, hasUntracked: false, isUninitialized: false)
+        XCTAssertEqual(div.statusLabel, "Diverged")
+        XCTAssertEqual(div.deltaLabel, "2 commits")
+        let dirty = SubmoduleDiffPayload(path: "a/b", url: nil, oldSHA: c1, newSHA: c1, oldCommit: sample, newCommit: sample, commits: [], direction: .dirtyOnly, isDirty: true, hasUntracked: true, isUninitialized: false)
+        XCTAssertEqual(dirty.statusLabel, "Dirty Working Tree")
+        XCTAssertEqual(dirty.deltaLabel, "Modified & untracked")
+        let uninit = SubmoduleDiffPayload(path: "a/b", url: nil, oldSHA: c1, newSHA: c1, oldCommit: nil, newCommit: nil, commits: [], direction: .unchanged, isDirty: false, hasUntracked: false, isUninitialized: true)
+        XCTAssertEqual(uninit.statusLabel, "Uninitialized")
+        XCTAssertNil(uninit.deltaLabel)
+    }
 }

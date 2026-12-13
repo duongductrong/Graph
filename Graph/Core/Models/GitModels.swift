@@ -31,12 +31,15 @@ struct GitRef: Identifiable, Hashable, Sendable {
     var behind: Int = 0
     /// Folder of the worktree that has this local branch checked out, this one included.
     var worktreePath: String? = nil
+    /// Resolved remote name when known (handles remotes whose name contains `/`).
+    var explicitRemoteName: String? = nil
 
     /// A worktree other than this one holds the branch, so git refuses to check it out or delete it here.
     var isCheckedOutElsewhere: Bool { kind == .localBranch && !isCurrent && worktreePath != nil }
 
     var remoteName: String? {
         guard kind == .remoteBranch else { return nil }
+        if let explicitRemoteName, !explicitRemoteName.isEmpty { return explicitRemoteName }
         return name.split(separator: "/").first.map(String.init)
     }
 }

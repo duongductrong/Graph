@@ -176,4 +176,61 @@ final class ConflictParserTests: XCTestCase {
         XCTAssertTrue(status.conflicted.isEmpty)
         XCTAssertTrue(status.mergeInProgress)
     }
+
+    func testStrayOpeningMarkerDoesNotSwallowInterveningCode() {
+        let text = """
+        let docExample = "<<<<<<< example marker"
+        func importantCode() -> Int { 42 }
+        <<<<<<< HEAD
+        let v = 1
+        =======
+        let v = 2
+        >>>>>>> feature
+        """
+        let parsed = ConflictParser.parse(text)
+        XCTAssertEqual(parsed.hunks.count, 1)
+        XCTAssertEqual(parsed.hunks[0].ours, ["let v = 1"])
+        XCTAssertEqual(parsed.hunks[0].theirs, ["let v = 2"])
+        let resolvedTheirs = parsed.compose([0: .theirs])
+        XCTAssertTrue(resolvedTheirs.contains("func importantCode() -> Int { 42 }"))
+        XCTAssertTrue(resolvedTheirs.contains("let v = 2"))
+    }
+
+    func testNonUTF8ConflictPreservesLatin1BytesAndRebaseMergeHeads() async throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("graph-latin1-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        _ = try git(["init", "-q", "-b", "main"], in: dir)
+        // 0xE9 = 'é' in ISO-8859-1 (invalid standalone UTF-8 byte).
+        let baseBytes = Data([0x63, 0x61, 0x66, 0xE9, 0x0A, 0x76, 0x30, 0x0A])
+        try baseBytes.write(to: dir.appendingPathComponent("latin.txt"))
+        _ = try git(["add", "latin.txt"], in: dir)
+        _ = try git(["commit", "-qm", "base"], in: dir)
+
+        _ = try git(["checkout", "-q", "-b", "topic"], in: dir)
+        try Data([0x63, 0x61, 0x66, 0xE9, 0x0A, 0x76, 0x32, 0x0A]).write(to: dir.appendingPathComponent("latin.txt"))
+        _ = try git(["commit", "-qam", "topic"], in: dir)
+
+        _ = try git(["checkout", "-q", "main"], in: dir)
+        try Data([0x63, 0x61, 0x66, 0xE9, 0x0A, 0x76, 0x31, 0x0A]).write(to: dir.appendingPathComponent("latin.txt"))
+        _ = try git(["commit", "-qam", "main"], in: dir)
+
+        // Cherry-pick topic onto main so CHERRY_PICK_HEAD (not MERGE_HEAD) is active.
+        let (code, _) = try git(["cherry-pick", "topic"], in: dir)
+        XCTAssertNotEqual(code, 0)
+
+        let repo = GitRepository(url: dir)
+        let heads = try await repo.mergeHeads()
+        XCTAssertNotNil(heads.theirs, "mergeHeads() must resolve CHERRY_PICK_HEAD when MERGE_HEAD is absent")
+
+        var session = try await MergeLoader.load(repo: repo, path: "latin.txt")
+        XCTAssertEqual(session.textEncoding, .isoLatin1)
+        XCTAssertEqual(session.hunks.count, 1)
+        session.resolutions[0] = .theirs
+        try await MergeLoader.finish(session, repo: repo)
+
+        let savedBytes = try Data(contentsOf: dir.appendingPathComponent("latin.txt"))
+        XCTAssertEqual(savedBytes, Data([0x63, 0x61, 0x66, 0xE9, 0x0A, 0x76, 0x32, 0x0A]))
+    }
 }
