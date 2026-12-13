@@ -10,10 +10,23 @@ enum GraphMetrics {
     static let expandedRowHeight: CGFloat = expandedHeaderHeight + inlineDetailHeight
     static let laneWidth: CGFloat = 14
     static let padding: CGFloat = 10
-    static let maxVisibleLanes = 14
+    static let maxVisibleLanes = 32
     static let dateWidth: CGFloat = 132
     static let authorWidth: CGFloat = 150
     static let commitWidth: CGFloat = 78
+
+    static func rowHeight(scale: CGFloat) -> CGFloat {
+        scale == 1 ? rowHeight : round(rowHeight * scale)
+    }
+    static func expandedHeaderHeight(scale: CGFloat) -> CGFloat {
+        scale == 1 ? expandedHeaderHeight : round(expandedHeaderHeight * scale)
+    }
+    static func inlineDetailHeight(scale: CGFloat) -> CGFloat {
+        scale == 1 ? inlineDetailHeight : round(inlineDetailHeight * scale)
+    }
+    static func expandedRowHeight(scale: CGFloat) -> CGFloat {
+        scale == 1 ? expandedRowHeight : expandedHeaderHeight(scale: scale) + inlineDetailHeight(scale: scale)
+    }
 
     static func graphWidth(lanes: Int) -> CGFloat {
         max(56, padding * 2 + CGFloat(min(max(lanes, 1), maxVisibleLanes)) * laneWidth)
@@ -60,6 +73,13 @@ private struct NamePrompt {
     let sha: String
     var title: String { kind == .branch ? "Create Branch" : "Create Tag" }
     var message: String { "At commit \(sha.prefix(8))" }
+}
+
+private struct PublishedResetPrompt {
+    let sha: String
+    let shortID: String
+    let mode: String
+    var modeLabel: String { mode == "--soft" ? "Soft" : "Mixed" }
 }
 
 /// Display-ready history of one repository (row models, lane layout, id index). Built off the main thread and
@@ -116,6 +136,7 @@ struct CommitGraphView: View {
     @State private var showNamePrompt = false
     @State private var hardResetTarget: Commit?
     @State private var showHardReset = false
+    @State private var publishedResetTarget: PublishedResetPrompt?
     /// A drop that moves a branch off commits it holds: confirmed first.
     @State private var pendingBranchMove: BranchMove?
     @State private var detachTarget: Commit?
@@ -126,8 +147,15 @@ struct CommitGraphView: View {
     @State private var listTier = ListTier.wide
     @State private var headerTier = 0
 
+    @Environment(\.appearance) private var appearance
     @AppStorage(CommitInspectorStyle.storageKey) private var inspectorStyleRaw = CommitInspectorStyle.rightPanel.rawValue
     @AppStorage(CommitFilesViewMode.storageKey) private var filesViewModeRaw = CommitFilesViewMode.tree.rawValue
+    @AppStorage("history.graphColumnBonus") private var graphColumnBonus: Double = 0
+    @AppStorage("history.dateColumnWidth") private var storedDateWidth: Double = Double(GraphMetrics.dateWidth)
+    @AppStorage("history.authorColumnWidth") private var storedAuthorWidth: Double = Double(GraphMetrics.authorWidth)
+    @State private var graphDragStart: Double?
+    @State private var dateDragStart: Double?
+    @State private var authorDragStart: Double?
 
     @FocusState private var searchFocused: Bool
 
@@ -244,6 +272,20 @@ struct CommitGraphView: View {
             Button("Cancel", role: .cancel) {}
         } message: {
             Text("This moves the current branch to \(hardResetTarget?.shortID ?? "") and discards all uncommitted changes. You can recover the previous commit from Reflog.")
+        }
+        .alert("Reset Published Branch?", isPresented: Binding(
+            get: { publishedResetTarget != nil },
+            set: { if !$0 { publishedResetTarget = nil } }
+        )) {
+            Button("Reset Branch", role: .destructive) {
+                if let target = publishedResetTarget {
+                    Task { await store.reset(to: target.sha, mode: target.mode) }
+                }
+                publishedResetTarget = nil
+            }
+            Button("Cancel", role: .cancel) { publishedResetTarget = nil }
+        } message: {
+            Text("\(publishedResetTarget?.modeLabel ?? "Reset") reset moves the published branch to \(publishedResetTarget?.shortID ?? ""), rewriting pushed history. Pushing afterward will require a force push.")
         }
         .modifier(BranchMoveConfirmation(pending: $pendingBranchMove, store: store))
     }
@@ -385,6 +427,7 @@ struct CommitGraphView: View {
                 }
                 .buttonStyle(.plain)
                 .pointingHandCursor()
+                .accessibilityLabel("Clear search")
             }
         }
         .padding(.horizontal, Spacing.l).padding(.vertical, 5)
@@ -536,6 +579,7 @@ struct CommitGraphView: View {
             }
             .buttonStyle(.plain)
             .pointingHandCursor()
+            .accessibilityLabel("Remove \(label) filter")
         }
         .padding(.horizontal, Spacing.m)
         .padding(.vertical, Spacing.xxs)
@@ -544,26 +588,105 @@ struct CommitGraphView: View {
 
     // MARK: Columns
 
+    private var effectiveGraphWidth: CGFloat {
+        let base = GraphMetrics.graphWidth(lanes: maxLanes)
+        return min(520, max(56, base + CGFloat(graphColumnBonus)))
+    }
+
+    private var effectiveDateWidth: CGFloat {
+        min(240, max(96, CGFloat(storedDateWidth)))
+    }
+
+    private var effectiveAuthorWidth: CGFloat {
+        min(280, max(100, CGFloat(storedAuthorWidth)))
+    }
+
     private func columns(isSearching: Bool) -> ColumnLayout {
         ColumnLayout(showGraph: !isSearching,
-                     graphWidth: GraphMetrics.graphWidth(lanes: maxLanes),
+                     graphWidth: effectiveGraphWidth,
                      showDate: listTier != .narrow,
-                     showAuthor: listTier == .wide)
+                     showAuthor: listTier == .wide,
+                     dateWidth: effectiveDateWidth,
+                     authorWidth: effectiveAuthorWidth)
     }
 
     private func columnHeader(_ cols: ColumnLayout) -> some View {
         HStack(spacing: 0) {
-            if cols.showGraph { headerCell("Graph").frame(width: cols.graphWidth, alignment: .leading).padding(.leading, 0) }
-            headerCell("Description").padding(.leading, cols.showGraph ? 4 : 14).frame(maxWidth: .infinity, alignment: .leading)
-            if cols.showDate { headerCell("Date").frame(width: GraphMetrics.dateWidth, alignment: .leading) }
-            if cols.showAuthor { headerCell("Author").frame(width: GraphMetrics.authorWidth, alignment: .leading) }
+            if cols.showGraph {
+                headerCell("Graph")
+                    .frame(width: cols.graphWidth, alignment: .leading)
+                    .overlay(alignment: .trailing) {
+                        columnResizeHandle(
+                            onDrag: { delta in
+                                let base = Double(GraphMetrics.graphWidth(lanes: maxLanes))
+                                let start = graphDragStart ?? graphColumnBonus
+                                graphDragStart = start
+                                let target = min(520, max(56, base + start + delta))
+                                graphColumnBonus = target - base
+                            },
+                            onEnd: { graphDragStart = nil },
+                            onReset: { graphColumnBonus = 0 }
+                        )
+                    }
+            }
+            headerCell("Description")
+                .padding(.leading, cols.showGraph ? 4 : 14)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            if cols.showDate {
+                headerCell("Date")
+                    .frame(width: cols.dateWidth, alignment: .leading)
+                    .overlay(alignment: .leading) {
+                        columnResizeHandle(
+                            onDrag: { delta in
+                                let start = dateDragStart ?? Double(cols.dateWidth)
+                                dateDragStart = start
+                                storedDateWidth = min(240, max(96, start - delta))
+                            },
+                            onEnd: { dateDragStart = nil },
+                            onReset: { storedDateWidth = Double(GraphMetrics.dateWidth) }
+                        )
+                    }
+            }
+            if cols.showAuthor {
+                headerCell("Author")
+                    .frame(width: cols.authorWidth, alignment: .leading)
+                    .overlay(alignment: .leading) {
+                        columnResizeHandle(
+                            onDrag: { delta in
+                                let start = authorDragStart ?? Double(cols.authorWidth)
+                                authorDragStart = start
+                                storedAuthorWidth = min(280, max(100, start - delta))
+                            },
+                            onEnd: { authorDragStart = nil },
+                            onReset: { storedAuthorWidth = Double(GraphMetrics.authorWidth) }
+                        )
+                    }
+            }
             headerCell("Commit").frame(width: GraphMetrics.commitWidth, alignment: .leading)
         }
         .padding(.trailing, 14)
-        .frame(height: 24)
+        .frame(minHeight: 24)
         .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
         .clipped()
         .background(Palette.surface)
+    }
+
+    private func columnResizeHandle(
+        onDrag: @escaping (Double) -> Void,
+        onEnd: @escaping () -> Void,
+        onReset: @escaping () -> Void
+    ) -> some View {
+        Color.clear
+            .frame(width: 8, height: 24)
+            .contentShape(Rectangle())
+            .columnResizeCursor()
+            .onTapGesture(count: 2, perform: onReset)
+            .gesture(
+                DragGesture(minimumDistance: 1, coordinateSpace: .global)
+                    .onChanged { drag in onDrag(Double(drag.translation.width)) }
+                    .onEnded { _ in onEnd() }
+            )
+            .accessibilityHidden(true)
     }
 
     private func headerCell(_ title: String) -> some View {
@@ -625,6 +748,7 @@ struct CommitGraphView: View {
                 columns: cols,
                 inspectorStyle: inspectorStyle,
                 filesViewMode: filesViewMode,
+                uiScale: CGFloat(appearance.uiScale),
                 scrollRequest: scrollRequest,
                 focusListToken: focusListToken,
                 actions: tableActions(commits: projection.commits)
@@ -678,7 +802,7 @@ struct CommitGraphView: View {
                 run("Reverting…", success: "Reverted \(commit.shortID)") { try await $0.revert(sha) }
             },
             onReset: { commit, mode in
-                Task { await store.reset(to: commit.id, mode: mode) }
+                requestNonHardReset(sha: commit.id, shortID: commit.shortID, mode: mode)
             },
             onHardReset: { commit in
                 hardResetTarget = commit
@@ -789,7 +913,7 @@ struct CommitGraphView: View {
                 hardResetTarget = commit
                 showHardReset = true
             } else {
-                Task { await store.reset(to: sha, mode: mode) }
+                requestNonHardReset(sha: sha, shortID: String(sha.prefix(8)), mode: mode)
             }
         case let .cherryPick(sha, onto, checkoutFirst):
             Task {
@@ -990,6 +1114,16 @@ struct CommitGraphView: View {
         }
     }
 
+    private func requestNonHardReset(sha: String, shortID: String, mode: String) {
+        Task {
+            if (try? await store.repo.isHeadPublished()) == true {
+                publishedResetTarget = PublishedResetPrompt(sha: sha, shortID: shortID, mode: mode)
+            } else {
+                await store.reset(to: sha, mode: mode)
+            }
+        }
+    }
+
     private func run(_ label: String, success: String, _ op: @escaping @Sendable (GitRepository) async throws -> Void) {
         Task { await store.perform(label, success: success, op) }
     }
@@ -1074,7 +1208,8 @@ private struct BranchFilterMenu: View {
                     .appFont(.control, isFiltered ? .semibold : .medium)
                     .foregroundStyle(.primary)
                     .lineLimit(1)
-                    .fixedSize()
+                    .truncationMode(.middle)
+                    .frame(maxWidth: 200)
                 Image(systemName: "chevron.up.chevron.down")
                     .appFont(.nano, .semibold)
                     .foregroundStyle(.tertiary)
@@ -1086,9 +1221,9 @@ private struct BranchFilterMenu: View {
             .contentShape(Capsule())
         }
         .buttonStyle(.plain)
-        .fixedSize()
+        .fixedSize(horizontal: false, vertical: true)
         .pointingHandCursor()
-        .help("Filter by branch")
+        .help(store.branchFilter.map { "Filtered by branch “\($0)”" } ?? "Filter by branch")
     }
 
     private func presentMenu() {
@@ -1159,6 +1294,7 @@ private struct CommitGraphListHost: View {
     let columns: ColumnLayout
     let inspectorStyle: CommitInspectorStyle
     let filesViewMode: CommitFilesViewMode
+    let uiScale: CGFloat
     let scrollRequest: ScrollRequest?
     let focusListToken: Int
     let actions: CommitGraphTableActions
@@ -1196,6 +1332,7 @@ private struct CommitGraphListHost: View {
                 secondarySelectedCommitID: store.secondarySelectedCommitID,
                 expandedCommitID: expandedCommitID,
                 filesViewMode: filesViewMode,
+                uiScale: uiScale,
                 headSHA: store.headSHA,
                 scrollRequest: scrollRequest,
                 focusListToken: focusListToken

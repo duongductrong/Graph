@@ -301,6 +301,7 @@ struct PlaceholderToolbar: ToolbarContent {
                         .padding(.horizontal, Spacing.l)
                         .padding(.vertical, Spacing.xs)
                         .frame(minWidth: 190, minHeight: 28)
+                        .glassCapsule(interactive: true)
                         .contentShape(Capsule())
                 }
                 .buttonStyle(.plain)

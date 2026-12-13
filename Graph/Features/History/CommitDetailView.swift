@@ -20,13 +20,13 @@ struct CommitDetailView: View {
 
     var body: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 14) {
+            VStack(alignment: .leading, spacing: Spacing.xxl) {
                 header
                 if !badges.isEmpty { refsRow }
                 message
                 fileSection
             }
-            .padding(12)
+            .padding(Spacing.xl)
         }
         .background(Palette.surface)
         .task(id: commit.id) { await loadFiles() }
@@ -35,10 +35,10 @@ struct CommitDetailView: View {
     // MARK: Header
 
     private var header: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            HStack(alignment: .top, spacing: 10) {
+        VStack(alignment: .leading, spacing: Spacing.xl) {
+            HStack(alignment: .top, spacing: Spacing.l) {
                 AvatarView(name: commit.authorName, email: commit.authorEmail, size: 40)
-                VStack(alignment: .leading, spacing: 2) {
+                VStack(alignment: .leading, spacing: Spacing.xxs) {
                     Text(commit.authorName).appFont(.subtitle, .semibold).lineLimit(1)
                     Text(commit.authorEmail)
                         .appFont(.detail).foregroundStyle(.secondary)
@@ -47,7 +47,7 @@ struct CommitDetailView: View {
                         .appFont(.detail).foregroundStyle(.secondary)
                 }
                 Spacer(minLength: 0)
-                HStack(spacing: 6) {
+                HStack(spacing: Spacing.s) {
                     Button { inspectorStyleRaw = CommitInspectorStyle.inline.rawValue } label: {
                         Image(systemName: CommitInspectorStyle.inline.symbol)
                             .foregroundStyle(.tertiary)
@@ -55,19 +55,21 @@ struct CommitDetailView: View {
                     }
                     .buttonStyle(.plain)
                     .help("Switch to Inline Commit Details")
+                    .accessibilityLabel("Switch to Inline Commit Details")
                     Button { store.showCommitInspector = false } label: {
                         Image(systemName: "xmark.circle.fill").foregroundStyle(.tertiary).appFont(.heading)
                     }
                     .buttonStyle(.plain)
                     .help("Close Inspector (⇧⌘B)")
+                    .accessibilityLabel("Close Inspector")
                 }
             }
 
             Divider().opacity(0.5)
 
-            VStack(alignment: .leading, spacing: 8) {
+            VStack(alignment: .leading, spacing: Spacing.m) {
                 labeled("Commit") {
-                    HStack(spacing: 6) {
+                    HStack(spacing: Spacing.s) {
                         Text(commit.id)
                             .appFont(.caption, design: .monospaced)
                             .lineLimit(1).truncationMode(.middle)
@@ -80,28 +82,30 @@ struct CommitDetailView: View {
                         }
                         .buttonStyle(.plain)
                         .help("Copy SHA (⇧⌘C)")
+                        .accessibilityLabel(copied ? "Copied commit SHA" : "Copy commit SHA")
                     }
                 }
                 if !commit.parents.isEmpty {
                     labeled(commit.parents.count > 1 ? "Parents" : "Parent") {
-                        HStack(spacing: 6) {
+                        HStack(spacing: Spacing.s) {
                             ForEach(commit.parents, id: \.self) { parent in
                                 Button { selectParent(parent) } label: {
                                     Text(String(parent.prefix(8)))
                                         .appFont(.caption, design: .monospaced)
-                                        .padding(.horizontal, 7).padding(.vertical, 2)
+                                        .padding(.horizontal, 7).padding(.vertical, Spacing.xxs)
                                         .background(accent.opacity(0.16), in: Capsule())
                                         .foregroundStyle(accent)
                                 }
                                 .buttonStyle(.plain)
                                 .help("Go to parent")
+                                .accessibilityLabel("Go to parent \(parent.prefix(8))")
                             }
                         }
                     }
                 }
             }
         }
-        .padding(12)
+        .padding(Spacing.xl)
         .glassCard(cornerRadius: Radius.panel)
     }
 

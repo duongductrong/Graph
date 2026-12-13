@@ -92,14 +92,14 @@ struct RefBadgeView: View {
         case .local: color
         case .head: color
         case .remote: color.opacity(0.62)
-        case .tag: Color.yellow.opacity(0.28)
+        case .tag: Palette.adaptive(Palette.conflict, light: 0.24, dark: 0.18)
         }
     }
     private var stroke: Color {
         switch badge.kind {
-        case .local, .head: .white.opacity(0.18)
+        case .local, .head: Palette.onFill.opacity(0.18)
         case .remote: color.opacity(0.9)
-        case .tag: Color.yellow.opacity(0.55)
+        case .tag: Palette.adaptive(Palette.conflict, light: 0.50, dark: 0.38)
         }
     }
 }

@@ -51,6 +51,7 @@ final class ReflogViewTests: XCTestCase {
 
     func testBothListsOnlyCreateViewsForVisibleRows() async throws {
         let r = try await ReflogFixture.make(entries: 400, bigCommitFiles: 600, commits: 5)
+        defer { _ = r }
         let (_, w, hv) = try await open(r)
         defer { w.close() }
         try await settle(hv, until: { self.fileTable(hv)?.numberOfRows == 600 }, seconds: 15)
@@ -68,6 +69,7 @@ final class ReflogViewTests: XCTestCase {
 
     func testSelectionStaysOnItsEntryWhenGitRecordsANewOne() async throws {
         let r = try await ReflogFixture.make(entries: 20, commits: 5)
+        defer { _ = r }
         let (store, w, hv) = try await open(r)
         defer { w.close() }
         let table = try XCTUnwrap(entryTable(hv))
@@ -96,6 +98,7 @@ final class ReflogViewTests: XCTestCase {
 
     func testDanglingTagFollowsTheRefs() async throws {
         let r = try await TempRepo()
+        defer { _ = r }
         try r.write("a.txt", "two\n")
         try await r.commitAll("two")
         let lost = try await r.g("rev-parse", "HEAD").trimmingCharacters(in: .whitespacesAndNewlines)
@@ -119,6 +122,7 @@ final class ReflogViewTests: XCTestCase {
     func testScrollingToTheEndLoadsOlderEntries() async throws {
         let total = ReflogView.pageSize + 120
         let r = try await ReflogFixture.make(entries: total, commits: 5)
+        defer { _ = r }
         let (_, w, hv) = try await open(r)
         defer { w.close() }
         let table = try XCTUnwrap(entryTable(hv))
@@ -185,6 +189,7 @@ final class ReflogViewTests: XCTestCase {
     func testRenderSnapshots() async throws {
         guard let dir = ProcessInfo.processInfo.environment["GRAPH_UI_SNAPSHOT"] else { throw XCTSkip("GRAPH_UI_SNAPSHOT not set") }
         let r = try await TempRepo(initialFiles: ["README.md": "hello\n"])
+        defer { _ = r }
         try r.write("Sources/App/View.swift", "let a = 1\n")
         try r.write("README.md", "hello again\n")
         try await r.commitAll("feat: add the first view and update the readme with a deliberately long subject line")

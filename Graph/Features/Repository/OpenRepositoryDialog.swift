@@ -246,27 +246,39 @@ struct OpenRepositoryDialog: View {
     // MARK: Footer
 
     private var footer: some View {
-        HStack(spacing: Spacing.m) {
-            Button("Open Folder…") { chooseFolder() }
-                .help("Open a repository from this Mac (⌘O)")
-                .disabled(isResolvingFolder)
-            Button("Clone…") { workspace.activeSheet = .clone }
-                .help("Clone a remote repository (⌥⌘C)")
-            Button("New…") { workspace.activeSheet = .create }
-                .help("Create a new repository (⌥⌘N)")
+        GlassGroup(spacing: Spacing.m) {
+            HStack(spacing: Spacing.m) {
+                Button("Open Folder…") { chooseFolder() }
+                    .glassButtonStyle()
+                    .help("Open a repository from this Mac (⌘O)")
+                    .disabled(isResolvingFolder)
+                    .pointingHandCursor(!isResolvingFolder)
+                Button("Clone…") { workspace.activeSheet = .clone }
+                    .glassButtonStyle()
+                    .help("Clone a remote repository (⌥⌘C)")
+                    .pointingHandCursor()
+                Button("New…") { workspace.activeSheet = .create }
+                    .glassButtonStyle()
+                    .help("Create a new repository (⌥⌘N)")
+                    .pointingHandCursor()
 
-            Spacer(minLength: Spacing.l)
+                Spacer(minLength: Spacing.l)
 
-            if isResolvingFolder {
-                ProgressView().controlSize(.small)
+                if isResolvingFolder {
+                    ProgressView().controlSize(.small)
+                }
+                Button("Cancel") { dismiss() }
+                    .glassButtonStyle()
+                    .keyboardShortcut(.cancelAction)
+                    .pointingHandCursor()
+                Button("Open") { openSelection() }
+                    .glassButtonStyle(prominent: true)
+                    .keyboardShortcut(.defaultAction)
+                    .disabled(selectedURL == nil && filteredRepositories.isEmpty)
+                    .pointingHandCursor(selectedURL != nil || !filteredRepositories.isEmpty)
             }
-            Button("Cancel") { dismiss() }
-                .keyboardShortcut(.cancelAction)
-            Button("Open") { openSelection() }
-                .keyboardShortcut(.defaultAction)
-                .disabled(selectedURL == nil && filteredRepositories.isEmpty)
         }
-        .controlSize(.large)
+        .controlSize(.regular)
     }
 
     // MARK: Behavior
@@ -376,8 +388,10 @@ struct EmptyWorkspaceView: View {
             Text("Open a repository to start browsing its history.")
         } actions: {
             Button("Open Repository…") { workspace.presentOpenRepository() }
+                .glassButtonStyle(prominent: true)
                 .keyboardShortcut(.defaultAction)
-                .controlSize(.large)
+                .controlSize(.regular)
+                .pointingHandCursor()
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }

@@ -16,8 +16,13 @@ enum ReflogMetrics {
     static let shortRowHeight: CGFloat = 32
     static let fileRowHeight: CGFloat = 26
 
-    static func height(of entry: ReflogEntry) -> CGFloat {
-        entry.commitSubject.isEmpty ? shortRowHeight : tallRowHeight
+    static func height(of entry: ReflogEntry, scale: CGFloat = 1.0) -> CGFloat {
+        let base = entry.commitSubject.isEmpty ? shortRowHeight : tallRowHeight
+        return scale == 1 ? base : round(base * scale)
+    }
+
+    static func fileRowHeight(scale: CGFloat) -> CGFloat {
+        scale == 1 ? fileRowHeight : round(fileRowHeight * scale)
     }
 }
 
@@ -37,6 +42,7 @@ struct ReflogEntryList: NSViewRepresentable {
     @Binding var selection: String?
     /// False on a detached HEAD, where there is no branch to reset.
     let canReset: Bool
+    var uiScale: CGFloat = 1.0
     let actions: ReflogListActions
     /// The user scrolled to the last few rows.
     let onNearEnd: () -> Void
@@ -93,6 +99,7 @@ struct ReflogEntryList: NSViewRepresentable {
         private var unreachable: Set<String> = []
         private var version = -1
         private var ref = ""
+        private var uiScale: CGFloat = 1.0
         private var shownSelection: String?
         private weak var scrollView: NSScrollView?
         private weak var table: ReflogNSTableView?
@@ -161,8 +168,10 @@ struct ReflogEntryList: NSViewRepresentable {
             defer { isApplying = false }
 
             let refChanged = !initialLoad && !repoChanged && new.ref != ref
+            let scaleChanged = new.uiScale != uiScale
             ref = new.ref
-            if repoChanged || initialLoad || new.version != version || new.unreachable != unreachable {
+            uiScale = new.uiScale
+            if repoChanged || initialLoad || new.version != version || new.unreachable != unreachable || scaleChanged {
                 version = new.version
                 unreachable = new.unreachable
                 entries = new.entries
@@ -197,7 +206,8 @@ struct ReflogEntryList: NSViewRepresentable {
             }
             table.refreshHover()
             let bottom = clip.bounds.maxY
-            guard !isApplying, clip.bounds.minY > 0, bottom >= table.frame.height - ReflogMetrics.tallRowHeight * 5 else { return }
+            let threshold = ReflogMetrics.tallRowHeight * uiScale * 5
+            guard !isApplying, clip.bounds.minY > 0, bottom >= table.frame.height - threshold else { return }
             // Not from inside a layout or view update.
             DispatchQueue.main.async { [weak self] in self?.parent.onNearEnd() }
         }
@@ -207,7 +217,7 @@ struct ReflogEntryList: NSViewRepresentable {
         func numberOfRows(in tableView: NSTableView) -> Int { entries.count }
 
         func tableView(_ tableView: NSTableView, heightOfRow row: Int) -> CGFloat {
-            ReflogMetrics.height(of: entries[row])
+            ReflogMetrics.height(of: entries[row], scale: uiScale)
         }
 
         func tableView(_ tableView: NSTableView, rowViewForRow row: Int) -> NSTableRowView? {
@@ -218,7 +228,7 @@ struct ReflogEntryList: NSViewRepresentable {
             let cell = tableView.makeView(withIdentifier: ReflogCellView.reuseIdentifier, owner: nil) as? ReflogCellView
                 ?? ReflogCellView()
             let entry = entries[row]
-            cell.configure(entry, isDangling: unreachable.contains(entry.sha), isHovered: row == hoveredRow)
+            cell.configure(entry, isDangling: unreachable.contains(entry.sha), uiScale: uiScale, isHovered: row == hoveredRow)
             return cell
         }
 
@@ -273,7 +283,7 @@ struct ReflogEntryList: NSViewRepresentable {
             resetItem.submenu = reset
             resetItem.isEnabled = parent.canReset
             menu.addItem(resetItem)
-            add("Check Out Commit (Detached HEAD)", to: menu) { actions.checkout(entry) }
+            add("Check Out Commit (Detached HEAD)…", to: menu) { actions.checkout(entry) }
             add("Cherry-Pick Commit", to: menu) { actions.cherryPick(entry) }
             menu.addItem(.separator())
             if !unreachable.contains(entry.sha) { add("Reveal in Commit Graph", to: menu) { actions.reveal(entry) } }
@@ -355,18 +365,46 @@ private final class ReflogRowView: NSTableRowView {
 final class ReflogCellView: NSTableCellView, NSViewToolTipOwner {
     static let reuseIdentifier = NSUserInterfaceItemIdentifier("ReflogCell")
 
-    private static let selectorFont = NSFont.monospacedSystemFont(ofSize: AppFont.label.size, weight: .medium)
-    private static let kindFont = NSFont.systemFont(ofSize: AppFont.micro.size, weight: .semibold)
-    private static let actionFont = NSFont.systemFont(ofSize: AppFont.row.size, weight: .medium)
-    private static let subjectFont = NSFont.systemFont(ofSize: AppFont.detail.size)
-    private static let tagFont = NSFont.systemFont(ofSize: AppFont.mini.size, weight: .semibold)
-    private static let shaFont = NSFont.monospacedSystemFont(ofSize: AppFont.label.size, weight: .regular)
-    private static let dateFont = NSFont.monospacedDigitSystemFont(ofSize: AppFont.label.size, weight: .regular)
-    private static let columnWidth: CGFloat = 72
-    private static let dateWidth: CGFloat = 36
+    private struct FontSet {
+        let selector: NSFont
+        let kind: NSFont
+        let action: NSFont
+        let subject: NSFont
+        let tag: NSFont
+        let sha: NSFont
+        let date: NSFont
+        let columnWidth: CGFloat
+        let dateWidth: CGFloat
+
+        init(scale: CGFloat) {
+            func sz(_ base: CGFloat) -> CGFloat { scale == 1 ? base : (base * scale).rounded() }
+            self.selector = NSFont.monospacedSystemFont(ofSize: sz(AppFont.label.size), weight: .medium)
+            self.kind = NSFont.systemFont(ofSize: sz(AppFont.micro.size), weight: .semibold)
+            self.action = NSFont.systemFont(ofSize: sz(AppFont.row.size), weight: .medium)
+            self.subject = NSFont.systemFont(ofSize: sz(AppFont.detail.size))
+            self.tag = NSFont.systemFont(ofSize: sz(AppFont.mini.size), weight: .semibold)
+            self.sha = NSFont.monospacedSystemFont(ofSize: sz(AppFont.label.size), weight: .regular)
+            self.date = NSFont.monospacedDigitSystemFont(ofSize: sz(AppFont.label.size), weight: .regular)
+            self.columnWidth = scale == 1 ? 72 : round(72 * scale)
+            self.dateWidth = scale == 1 ? 36 : round(36 * scale)
+        }
+    }
+
+    private static let defaultFonts = FontSet(scale: 1)
+    private static var fontCache: [Int: FontSet] = [100: defaultFonts]
+
+    private static func fonts(for uiScale: CGFloat) -> FontSet {
+        let key = max(50, Int((uiScale * 100).rounded()))
+        if key == 100 { return defaultFonts }
+        if let cached = fontCache[key] { return cached }
+        let built = FontSet(scale: CGFloat(key) / 100)
+        fontCache[key] = built
+        return built
+    }
 
     private(set) var entry: ReflogEntry?
     private(set) var isDangling = false
+    private var uiScale: CGFloat = 1.0
     var isHovered = false {
         didSet { if oldValue != isHovered { needsDisplay = true } }
     }
@@ -386,9 +424,10 @@ final class ReflogCellView: NSTableCellView, NSViewToolTipOwner {
     override var isFlipped: Bool { true }
     override var backgroundStyle: NSView.BackgroundStyle { didSet { needsDisplay = true } }
 
-    func configure(_ entry: ReflogEntry, isDangling: Bool, isHovered: Bool) {
+    func configure(_ entry: ReflogEntry, isDangling: Bool, uiScale: CGFloat = 1.0, isHovered: Bool) {
         self.entry = entry
         self.isDangling = isDangling
+        self.uiScale = uiScale
         self.isHovered = isHovered
         danglingRect = .zero
         needsDisplay = true
@@ -411,18 +450,19 @@ final class ReflogCellView: NSTableCellView, NSViewToolTipOwner {
 
     func view(_ view: NSView, stringForToolTip tag: NSView.ToolTipTag, point: NSPoint, userData data: UnsafeMutableRawPointer?) -> String {
         guard let entry else { return "" }
+        let f = Self.fonts(for: uiScale)
         if danglingRect.contains(point) { return "This commit is not reachable from any branch, tag or stash" }
-        if point.x >= Self.pillRect(in: bounds).maxX - Spacing.l - Self.dateWidth { return entry.date.longGraphDate }
+        if point.x >= Self.pillRect(in: bounds).maxX - Spacing.l - f.dateWidth { return entry.date.longGraphDate }
         return ""
     }
 
     private static func color(of kind: ReflogActionKind) -> NSColor {
         switch kind {
         case .reset: Palette.deletionNS
-        case .rebase: .systemOrange
+        case .rebase: Palette.conflictNS
         case .commit, .amend: Palette.additionNS
         case .merge, .pull: Palette.modificationNS
-        case .checkout, .branch: .systemBlue
+        case .checkout, .branch: Palette.modificationNS
         case .cherryPick, .revert: .controlAccentColor
         case .other: .secondaryLabelColor
         }
@@ -461,52 +501,53 @@ final class ReflogCellView: NSTableCellView, NSViewToolTipOwner {
             CanvasText.draw(line, x: x, baseline: CanvasText.baseline(font, top: pill.minY, height: pill.height), in: ctx)
         }
 
+        let f = Self.fonts(for: uiScale)
         var x = pill.minX + Spacing.l
-        centred(CanvasText.truncated(entry.selector, font: Self.selectorFont, color: color(.secondaryLabelColor, selectedAlpha: 0.9),
-                                     width: Self.columnWidth, type: .middle), Self.selectorFont, x: x)
-        x += Self.columnWidth + Spacing.m
+        centred(CanvasText.truncated(entry.selector, font: f.selector, color: color(.secondaryLabelColor, selectedAlpha: 0.9),
+                                     width: f.columnWidth, type: .middle), f.selector, x: x)
+        x += f.columnWidth + Spacing.m
 
         let kindColor = Self.color(of: entry.kind)
-        chip(CanvasText.line(entry.kind.label, font: Self.kindFont, color: color(kindColor)), font: Self.kindFont,
+        chip(CanvasText.line(entry.kind.label, font: f.kind, color: color(kindColor)), font: f.kind,
              x: x, midY: midY, padding: CGSize(width: Spacing.s, height: Spacing.xxs), radius: nil,
              fill: selected ? NSColor.white.withAlphaComponent(0.2) : kindColor.faded(0.14), in: ctx)
-        x += Self.columnWidth + Spacing.m
+        x += f.columnWidth + Spacing.m
 
         // Trailing: age, then the SHA chip.
         var right = pill.maxX - Spacing.l
-        let date = CanvasText.line(entry.date.compactRelativeDate(), font: Self.dateFont,
+        let date = CanvasText.line(entry.date.compactRelativeDate(), font: f.date,
                                    color: color(.tertiaryLabelColor, selectedAlpha: 0.85))
-        centred(date, Self.dateFont, x: right - CanvasText.width(date))
-        right -= Self.dateWidth + Spacing.m
-        let sha = CanvasText.line(entry.shortSHA, font: Self.shaFont, color: color(.secondaryLabelColor, selectedAlpha: 0.9))
+        centred(date, f.date, x: right - CanvasText.width(date))
+        right -= f.dateWidth + Spacing.m
+        let sha = CanvasText.line(entry.shortSHA, font: f.sha, color: color(.secondaryLabelColor, selectedAlpha: 0.9))
         let shaWidth = ceil(CanvasText.width(sha)) + Spacing.s * 2
         right -= shaWidth
-        chip(sha, font: Self.shaFont, x: right, midY: midY, padding: CGSize(width: Spacing.s, height: Spacing.xxs),
+        chip(sha, font: f.sha, x: right, midY: midY, padding: CGSize(width: Spacing.s, height: Spacing.xxs),
              radius: Radius.chip, fill: selected ? NSColor.white.withAlphaComponent(0.15) : NSColor.secondaryLabelColor.faded(0.18), in: ctx)
         right -= Spacing.m
 
         let width = right - x
         guard width > 8 else { return }
-        let actionHeight = Self.lineHeight(Self.actionFont)
-        let subjectHeight = entry.commitSubject.isEmpty ? 0 : Self.lineHeight(Self.subjectFont) + Spacing.xxs
+        let actionHeight = Self.lineHeight(f.action)
+        let subjectHeight = entry.commitSubject.isEmpty ? 0 : Self.lineHeight(f.subject) + Spacing.xxs
         let top = floor(midY - (actionHeight + subjectHeight) / 2)
 
-        let tag = isDangling ? CanvasText.line("Dangling", font: Self.tagFont, color: color(.systemOrange)) : nil
+        let tag = isDangling ? CanvasText.line("Dangling", font: f.tag, color: color(Palette.conflictNS)) : nil
         let tagWidth = tag.map { ceil(CanvasText.width($0)) + Spacing.xs * 2 + Spacing.s } ?? 0
-        let action = CanvasText.truncated(entry.action, font: Self.actionFont, color: color(.labelColor),
+        let action = CanvasText.truncated(entry.action, font: f.action, color: color(.labelColor),
                                           width: max(8, width - tagWidth), type: .end)
-        CanvasText.draw(action, x: x, baseline: CanvasText.baseline(Self.actionFont, top: top, height: actionHeight), in: ctx)
+        CanvasText.draw(action, x: x, baseline: CanvasText.baseline(f.action, top: top, height: actionHeight), in: ctx)
         danglingRect = .zero
         if let tag, width > tagWidth {
-            danglingRect = chip(tag, font: Self.tagFont, x: x + ceil(CanvasText.width(action)) + Spacing.s,
+            danglingRect = chip(tag, font: f.tag, x: x + ceil(CanvasText.width(action)) + Spacing.s,
                                 midY: top + actionHeight / 2, padding: CGSize(width: Spacing.xs, height: 1), radius: Radius.badge,
-                                fill: selected ? NSColor.white.withAlphaComponent(0.2) : NSColor.systemOrange.faded(0.16), in: ctx)
+                                fill: selected ? NSColor.white.withAlphaComponent(0.2) : Palette.conflictNS.faded(0.16), in: ctx)
         }
         if !entry.commitSubject.isEmpty {
-            let height = Self.lineHeight(Self.subjectFont)
-            CanvasText.draw(CanvasText.truncated(entry.commitSubject, font: Self.subjectFont,
+            let height = Self.lineHeight(f.subject)
+            CanvasText.draw(CanvasText.truncated(entry.commitSubject, font: f.subject,
                                                  color: color(.secondaryLabelColor, selectedAlpha: 0.8), width: width, type: .end),
-                            x: x, baseline: CanvasText.baseline(Self.subjectFont, top: top + actionHeight + Spacing.xxs, height: height),
+                            x: x, baseline: CanvasText.baseline(f.subject, top: top + actionHeight + Spacing.xxs, height: height),
                             in: ctx)
         }
     }
@@ -528,6 +569,7 @@ final class ReflogCellView: NSTableCellView, NSViewToolTipOwner {
 /// The selected entry's changed files, on the recycled table and cell the commit graph's inline details use.
 struct ReflogFileList: NSViewRepresentable {
     let files: [CommitFile]
+    var uiScale: CGFloat = 1.0
     let onOpen: (_ path: String) -> Void
 
     func makeCoordinator() -> Coordinator { Coordinator(self) }
@@ -545,7 +587,7 @@ struct ReflogFileList: NSViewRepresentable {
         table.headerView = nil
         table.backgroundColor = .clear
         table.intercellSpacing = .zero
-        table.rowHeight = ReflogMetrics.fileRowHeight
+        table.rowHeight = ReflogMetrics.fileRowHeight(scale: uiScale)
         table.selectionHighlightStyle = .none
         table.focusRingType = .none
         table.columnAutoresizingStyle = .uniformColumnAutoresizingStyle
@@ -573,6 +615,7 @@ struct ReflogFileList: NSViewRepresentable {
     final class Coordinator: NSObject, NSTableViewDataSource, NSTableViewDelegate {
         private var parent: ReflogFileList
         private var files: [CommitFile] = []
+        private var uiScale: CGFloat = 1.0
         private weak var table: InlineCommitFilesTableView?
 
         init(_ parent: ReflogFileList) { self.parent = parent }
@@ -594,10 +637,16 @@ struct ReflogFileList: NSViewRepresentable {
 
         func apply(_ new: ReflogFileList) {
             parent = new
-            guard new.files != files else { return }
+            let scaleChanged = new.uiScale != uiScale
+            uiScale = new.uiScale
+            if scaleChanged {
+                table?.rowHeight = ReflogMetrics.fileRowHeight(scale: new.uiScale)
+            }
+            guard new.files != files || scaleChanged else { return }
+            let filesChanged = new.files != files
             files = new.files
             table?.reloadData()
-            table?.scrollRowToVisible(0)
+            if filesChanged { table?.scrollRowToVisible(0) }
         }
 
         func numberOfRows(in tableView: NSTableView) -> Int { files.count }
@@ -608,10 +657,10 @@ struct ReflogFileList: NSViewRepresentable {
             cell.identifier = InlineCommitFileCellView.reuseIdentifier
             let file = files[row]
             cell.configure(.file(file, name: file.path, directory: "", depth: 0), showDirectory: false,
-                           isHovered: table?.hoveredRowIndex == row)
+                           uiScale: uiScale, isHovered: table?.isRowActive(row) == true)
             cell.setAccessibilityElement(true)
             cell.setAccessibilityRole(.cell)
-            cell.setAccessibilityLabel("\(file.path), \(file.status.label)")
+            cell.setAccessibilityLabel("\(file.path), \(file.status.label), +\(file.additions), −\(file.deletions)")
             return cell
         }
 

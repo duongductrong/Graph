@@ -116,7 +116,8 @@ struct RepositoryTabBar: View {
                 newTabButton
             }
             .padding(.horizontal, Spacing.l)
-            .frame(height: Sizing.tabBarHeight)
+            .padding(.vertical, Spacing.xs)
+            .frame(minHeight: Sizing.tabBarHeight)
 
             Rectangle()
                 .fill(Color.primary.opacity(0.08))
@@ -245,7 +246,8 @@ struct RepositoryTabBar: View {
             TabCloseButton(visible: showsClose) { workspace.closeTab(tab.id) }
         }
         .padding(.horizontal, Spacing.xl)
-        .frame(height: Sizing.tabHeight)
+        .padding(.vertical, Spacing.xxs)
+        .frame(minHeight: Sizing.tabHeight)
         .containerRelativeFrame(.horizontal) { length, _ in tabWidth(in: length) }
         .background {
             if isDragged && !isActive {
@@ -268,6 +270,9 @@ struct RepositoryTabBar: View {
         .accessibilityElement(children: .contain)
         .accessibilityLabel(workspace.disambiguatedTitle(for: tab))
         .accessibilityAddTraits(isActive ? [.isButton, .isSelected] : .isButton)
+        .modifier(TabCloseAccessibilityAction(enabled: !tab.isPinned) {
+            workspace.closeTab(tab.id)
+        })
         .contextMenu {
             tabContextMenu(for: tab)
         }
@@ -386,5 +391,19 @@ private struct TabCloseButton: View {
         .accessibilityHidden(!visible)
         .animation(.easeOut(duration: 0.12), value: visible)
         .help("Close Tab (⌘W)")
+        .accessibilityLabel("Close Tab")
+    }
+}
+
+private struct TabCloseAccessibilityAction: ViewModifier {
+    let enabled: Bool
+    let action: () -> Void
+
+    func body(content: Content) -> some View {
+        if enabled {
+            content.accessibilityAction(named: "Close Tab", action)
+        } else {
+            content
+        }
     }
 }

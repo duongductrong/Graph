@@ -128,13 +128,27 @@ extension RepositoryStore {
 
     func deleteTags(_ refs: [GitRef], alsoRemote: Bool) async {
         guard !refs.isEmpty else { return }
+        if refs.count == 1 {
+            await deleteTag(refs[0], alsoRemote: alsoRemote)
+            sidebarBatch.clear()
+            return
+        }
         let names = refs.map(\.name)
         let noun = SidebarBatchKind.tag.noun(names.count)
-        let ok = await perform("Deleting \(names.count) \(noun)…",
-                               success: "Deleted \(names.count) \(noun)\(alsoRemote ? " locally and on the remote" : "")") {
+        let ok = await perform("Deleting \(names.count) \(noun)…") {
             try await $0.deleteTags(names, alsoRemote: alsoRemote)
         }
-        if ok { sidebarBatch.clear() }
+        if ok {
+            sidebarBatch.clear()
+            if alsoRemote {
+                toast = Toast(kind: .success, message: "Deleted \(names.count) \(noun) locally and on the remote")
+            } else {
+                let deleted = refs.map { UndoableAction.DeletedTag(name: $0.name, sha: $0.target) }
+                let action = UndoableAction.deleteTags(tags: deleted)
+                recordUndo(action)
+                toast = Toast(kind: .success, message: "Deleted \(names.count) \(noun)", actions: [.undoAction(action.id)])
+            }
+        }
     }
 
     func pushTags(_ refs: [GitRef]) async {

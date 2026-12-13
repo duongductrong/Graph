@@ -132,9 +132,8 @@ struct StashSheet: View {
                 Button("Stash all files instead") {
                     scopedPaths = []
                 }
-                .buttonStyle(.borderless)
-                .appFont(.micro)
-                .foregroundStyle(Palette.accent)
+                .glassButtonStyle()
+                .controlSize(.small)
                 .disabled(isSubmitting)
                 .pointingHandCursor(!isSubmitting)
             }

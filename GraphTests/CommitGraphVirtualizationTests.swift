@@ -694,4 +694,112 @@ final class CommitGraphVirtualizationTests: XCTestCase {
         for sub in root.subviews { total += countViews(ofType: type, in: sub) }
         return total
     }
+
+    func testGraphMetricsSupportsUpTo32VisibleLanesAndScaledRowHeights() {
+        XCTAssertEqual(GraphMetrics.maxVisibleLanes, 32)
+        XCTAssertGreaterThan(GraphMetrics.graphWidth(lanes: 24), GraphMetrics.graphWidth(lanes: 14))
+        XCTAssertEqual(GraphMetrics.rowHeight(scale: 1.0), 26)
+        XCTAssertEqual(GraphMetrics.expandedRowHeight(scale: 1.0), 266)
+        XCTAssertEqual(GraphMetrics.rowHeight(scale: 1.25), round(26 * 1.25))
+        XCTAssertEqual(GraphMetrics.expandedRowHeight(scale: 1.25), round(30 * 1.25) + round(236 * 1.25))
+    }
+
+    func testCellAccessibilityIncludesRefBadgesAndFileStats() {
+        let refs = [
+            GitRef(fullName: "refs/heads/main", name: "main", kind: .localBranch, target: "aaaa", isCurrent: true),
+            GitRef(fullName: "refs/tags/v1.0.0", name: "v1.0.0", kind: .tag, target: "aaaa"),
+        ]
+        let commit = makeCommit(String(repeating: "a", count: 40), subject: "ship v1", refs: refs)
+        let history = HistoryModel.build(commits: [commit], head: commit.id, paletteSize: Palette.lanes.count)
+        let cols = ColumnLayout(showGraph: true, graphWidth: 56, showDate: true, showAuthor: true)
+
+        let graphCell = CommitGraphCellView(frame: NSRect(x: 0, y: 0, width: 800, height: 26))
+        graphCell.configureCommit(history.rows[0], columns: cols, isSelected: true, isHovered: false)
+        let graphLabel = graphCell.accessibilityLabel() ?? ""
+        XCTAssertTrue(graphLabel.contains("ship v1"))
+        XCTAssertTrue(graphLabel.contains("main"), "Expected branch badge in accessibility label: \(graphLabel)")
+        XCTAssertTrue(graphLabel.contains("v1.0.0"), "Expected tag badge in accessibility label: \(graphLabel)")
+
+        let file = CommitFile(path: "Graph/App.swift", oldPath: nil, status: .modified, additions: 12, deletions: 4)
+        let fileCell = InlineCommitFileCellView(frame: NSRect(x: 0, y: 0, width: 300, height: 24))
+        fileCell.configure(.file(file, name: "App.swift", directory: "Graph", depth: 0), showDirectory: true, isHovered: false)
+        XCTAssertTrue(fileCell.isAccessibilityElement())
+        XCTAssertEqual(fileCell.accessibilityLabel(), "App.swift in Graph, Modified, +12, −4")
+    }
+
+    func testKeyboardArrowReachesUncommittedChangesRowAndReturnOpensChanges() {
+        let history = makeLinearHistory(count: 10)
+        let cols = ColumnLayout(showGraph: true, graphWidth: 70, showDate: true, showAuthor: true)
+        var openedUncommitted = 0
+        let actions = CommitGraphTableActions(
+            onSelectUncommitted: { openedUncommitted += 1 },
+            onClickCommit: { _ in },
+            onMoveSelection: { _ in },
+            onToggleInspectorOrSelectFirst: {},
+            onEscape: { false },
+            onCheckoutDetached: { _ in },
+            onCheckoutBadge: { _, _ in },
+            onCreateBranch: { _ in },
+            onCreateTag: { _ in },
+            onCherryPick: { _ in },
+            onRevert: { _ in },
+            onReset: { _, _ in },
+            onHardReset: { _ in },
+            onUndoLastCommit: {},
+            onCopy: { _ in }
+        )
+        let snapshot = CommitGraphTableSnapshot(
+            commits: history.rows,
+            commitsVersion: 1,
+            indexByID: history.indexByID,
+            uncommitted: UncommittedRowInfo(count: 2, headLane: 0, colorIndex: 0, connectsToHead: true),
+            columns: cols,
+            selectedCommitID: history.rows[0].id,
+            headSHA: history.head,
+            scrollRequest: nil,
+            focusListToken: 0
+        )
+        let hv = NSHostingView(rootView: CommitGraphTableView(snapshot: snapshot, actions: actions))
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 900, height: 500), styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = hv
+        window.orderBack(nil)
+        defer { window.close() }
+
+        for _ in 0..<3 {
+            RunLoop.main.run(mode: .default, before: Date().addingTimeInterval(0.004))
+            hv.layoutSubtreeIfNeeded()
+            hv.displayIfNeeded()
+        }
+
+        guard let scrollView = findView(ofType: NSScrollView.self, in: hv),
+              let table = scrollView.documentView as? GraphTableView else {
+            return XCTFail("Expected GraphTableView")
+        }
+
+        func sendKey(_ keyCode: UInt16) {
+            let e = NSEvent.keyEvent(
+                with: .keyDown, location: .zero, modifierFlags: [],
+                timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber, context: nil,
+                characters: "", charactersIgnoringModifiers: "", isARepeat: false, keyCode: keyCode
+            )!
+            table.keyDown(with: e)
+        }
+
+        // Row 1 is commits[0], row 0 is Uncommitted Changes. Pressing Up moves focus onto row 0.
+        sendKey(126) // Up arrow
+        let uncommittedCell = table.view(atColumn: 0, row: 0, makeIfNecessary: false) as? CommitGraphCellView
+        let firstCommitCell = table.view(atColumn: 0, row: 1, makeIfNecessary: false) as? CommitGraphCellView
+        XCTAssertEqual(uncommittedCell?.isAccessibilitySelected(), true)
+        XCTAssertEqual(firstCommitCell?.isAccessibilitySelected(), false)
+
+        // Pressing Return on row 0 invokes onSelectUncommitted.
+        sendKey(36) // Return
+        XCTAssertEqual(openedUncommitted, 1)
+
+        // Pressing Down moves back onto commits[0].
+        sendKey(125) // Down arrow
+        XCTAssertEqual(uncommittedCell?.isAccessibilitySelected(), false)
+        XCTAssertEqual(firstCommitCell?.isAccessibilitySelected(), true)
+    }
 }

@@ -101,19 +101,27 @@ struct SidebarExpansionState: Equatable, Sendable {
     }
 
     mutating func toggle(_ section: SidebarSection) {
+        setExpanded(section, !isExpanded(section))
+    }
+
+    mutating func setExpanded(_ section: SidebarSection, _ expanded: Bool) {
         switch section {
-        case .branches: branches.toggle()
-        case .worktrees: worktrees.toggle()
-        case .submodules: submodules.toggle()
-        case .remotes: remotes.toggle()
-        case .tags: tags.toggle()
-        case .stashes: stashes.toggle()
+        case .branches: branches = expanded
+        case .worktrees: worktrees = expanded
+        case .submodules: submodules = expanded
+        case .remotes: remotes = expanded
+        case .tags: tags = expanded
+        case .stashes: stashes = expanded
         }
     }
 
     mutating func toggleRemote(_ name: String) {
-        if expandedRemotes.contains(name) { expandedRemotes.remove(name) }
-        else { expandedRemotes.insert(name) }
+        setRemoteExpanded(name, !expandedRemotes.contains(name))
+    }
+
+    mutating func setRemoteExpanded(_ name: String, _ expanded: Bool) {
+        if expanded { expandedRemotes.insert(name) }
+        else { expandedRemotes.remove(name) }
     }
 }
 
@@ -151,6 +159,30 @@ enum SidebarRow: Identifiable, Equatable, Sendable {
         case .tag(let ref): .tag(ref)
         case .stash(let stash): .stash(stash)
         case .sectionHeader, .worktree, .submodule, .remoteGroup, .remoteEmptyHint, .emptyHint: nil
+        }
+    }
+
+    var isKeyboardNavigable: Bool {
+        switch self {
+        case .sectionHeader, .localBranch, .worktree, .submodule, .remoteGroup, .remoteBranch, .tag, .stash:
+            true
+        case .remoteEmptyHint, .emptyHint:
+            false
+        }
+    }
+
+    var parentRowID: String? {
+        switch self {
+        case .sectionHeader: nil
+        case .localBranch: "section:branches"
+        case .worktree: "section:worktrees"
+        case .submodule: "section:submodules"
+        case .remoteGroup: "section:remotes"
+        case .remoteBranch(let ref, _): "remote-group:\(ref.remoteName ?? "origin")"
+        case .remoteEmptyHint(let name): "remote-group:\(name)"
+        case .tag: "section:tags"
+        case .stash: "section:stashes"
+        case .emptyHint(let section, _): "section:\(section.rawValue)"
         }
     }
 }
@@ -307,7 +339,9 @@ struct SidebarView: View {
     @State private var confirmPrune = false
     @State private var submoduleToDeinit: GitSubmodule?
     @State private var submoduleToRemove: GitSubmodule?
+    @State private var rebaseOntoTarget: String?
     @State private var batchRequest: SidebarBatchRequest?
+    @State private var focusedRowID: String?
     @FocusState private var filterFocused: Bool
     @FocusState private var listFocused: Bool
 
@@ -343,6 +377,7 @@ struct SidebarView: View {
             pruneWorktrees: { confirmPrune = true },
             deinitSubmodule: { submoduleToDeinit = $0 },
             removeSubmodule: { submoduleToRemove = $0 },
+            requestRebaseOnto: { rebaseOntoTarget = $0 },
             dropStash: { stashAction = StashAction(kind: .drop, stash: $0) },
             run: { label, success, op in run(label, success: success, op) },
             copy: { copy($0) },
@@ -362,13 +397,19 @@ struct SidebarView: View {
         return ScrollViewReader { proxy in
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: SidebarMetrics.rowSpacing) {
-                    WorkspaceSectionView(store: store, onFocus: {
+                    WorkspaceSectionView(store: store, onFocus: { id in
                         listFocused = true
+                        focusedRowID = id
                         sidebarState.batch.clear()
                     })
 
                     ForEach(rows) { row in
-                        SidebarRowHost(row: row, store: store, actions: actions)
+                        SidebarRowHost(
+                            row: row,
+                            isKeyboardFocused: listFocused && focusedRowID == row.id,
+                            store: store,
+                            actions: actions
+                        )
                     }
                 }
                 .padding(.horizontal, Spacing.l)
@@ -382,6 +423,9 @@ struct SidebarView: View {
             .focusEffectDisabled()
             .onKeyPress(.downArrow) { moveSelection(1, rows: rows, proxy: proxy); return .handled }
             .onKeyPress(.upArrow) { moveSelection(-1, rows: rows, proxy: proxy); return .handled }
+            .onKeyPress(.leftArrow) { handleHorizontalArrow(expand: false, rows: rows, proxy: proxy) }
+            .onKeyPress(.rightArrow) { handleHorizontalArrow(expand: true, rows: rows, proxy: proxy) }
+            .onKeyPress(.return) { handleReturnKey(rows: rows) }
             .onKeyPress(.escape) {
                 guard !sidebarState.batch.isEmpty else { return .ignored }
                 sidebarState.batch.clear()
@@ -481,21 +525,19 @@ struct SidebarView: View {
                             titleVisibility: .visible) {
             Button("Delete Local Tag", role: .destructive) {
                 if let t = tagToDelete {
-                    let name = t.name
-                    run("Deleting tag…", success: "Deleted tag \(name)") { try await $0.deleteTag(name, alsoRemote: false) }
+                    Task { await store.deleteTag(t, alsoRemote: false) }
                 }
                 tagToDelete = nil
             }
             Button("Delete Local & Remote", role: .destructive) {
                 if let t = tagToDelete {
-                    let name = t.name
-                    run("Deleting tag…", success: "Deleted tag \(name) locally and on the remote") { try await $0.deleteTag(name, alsoRemote: true) }
+                    Task { await store.deleteTag(t, alsoRemote: true) }
                 }
                 tagToDelete = nil
             }
             Button("Cancel", role: .cancel) { tagToDelete = nil }
         } message: {
-            Text("Deleting from the remote affects everyone who fetches it.")
+            Text("Deleting from the remote affects everyone who fetches it. Local-only tag deletion can be undone right after.")
         }
         .confirmationDialog("Remove worktree “\(worktreeToRemove?.name ?? "")”?",
                             isPresented: Binding(get: { worktreeToRemove != nil }, set: { if !$0 { worktreeToRemove = nil } }),
@@ -580,6 +622,21 @@ struct SidebarView: View {
         } message: {
             Text("New branch starting at \(createFrom?.name ?? "").")
         }
+        .confirmationDialog(
+            "Rebase “\(store.status.branch ?? "current branch")” onto “\(rebaseOntoTarget ?? "")”?",
+            isPresented: Binding(get: { rebaseOntoTarget != nil }, set: { if !$0 { rebaseOntoTarget = nil } }),
+            titleVisibility: .visible
+        ) {
+            Button("Rebase Branch") {
+                if let target = rebaseOntoTarget {
+                    Task { await store.rebase(onto: target) }
+                }
+                rebaseOntoTarget = nil
+            }
+            Button("Cancel", role: .cancel) { rebaseOntoTarget = nil }
+        } message: {
+            Text("Replays commits on “\(store.status.branch ?? "current branch")” on top of “\(rebaseOntoTarget ?? "")”, rewriting commit SHAs.")
+        }
     }
 
     // MARK: - Pieces
@@ -618,6 +675,8 @@ struct SidebarView: View {
             if !state.filter.isEmpty {
                 Button { state.filter = "" } label: { Image(systemName: "xmark.circle.fill").foregroundStyle(.secondary) }
                     .buttonStyle(.plain)
+                    .pointingHandCursor()
+                    .accessibilityLabel("Clear sidebar filter")
             }
         }
         .padding(.horizontal, Spacing.l).padding(.vertical, Spacing.s)
@@ -650,6 +709,7 @@ struct SidebarView: View {
             state.batch.select(key)
             if let item { store.sidebarSelection = item }
         }
+        focusedRowID = state.rows(for: store).first(where: { $0.batchKey == key })?.id ?? focusedRowID
     }
 
     /// Selects every row of `kind` the sidebar shows (so the filter narrows it), expanding its section first.
@@ -766,26 +826,120 @@ struct SidebarView: View {
         }
     }
 
-    private func moveSelection(_ delta: Int, rows: [SidebarRow], proxy: ScrollViewProxy) {
-        var selectable: [(id: String, item: SidebarItem)] = [
-            ("workspace:history", .history),
-            ("workspace:changes", .changes),
+    private struct NavigableEntry {
+        let id: String
+        let item: SidebarItem?
+        let row: SidebarRow?
+    }
+
+    private func navigableEntries(rows: [SidebarRow]) -> [NavigableEntry] {
+        var entries: [NavigableEntry] = [
+            NavigableEntry(id: "workspace:history", item: .history, row: nil),
+            NavigableEntry(id: "workspace:changes", item: .changes, row: nil),
         ]
         if !store.status.conflicted.isEmpty {
-            selectable.append(("workspace:conflicts", .conflicts))
+            entries.append(NavigableEntry(id: "workspace:conflicts", item: .conflicts, row: nil))
         }
-        selectable.append(("workspace:reflog", .reflog))
-        for row in rows {
-            if let item = row.selectionItem {
-                selectable.append((row.id, item))
-            }
+        entries.append(NavigableEntry(id: "workspace:reflog", item: .reflog, row: nil))
+        for row in rows where row.isKeyboardNavigable {
+            entries.append(NavigableEntry(id: row.id, item: row.selectionItem, row: row))
         }
-        guard !selectable.isEmpty else { return }
-        let current = store.sidebarSelection.flatMap { sel in selectable.firstIndex { $0.item == sel } }
-        let next = current.map { min(max($0 + delta, 0), selectable.count - 1) } ?? 0
-        let target = selectable[next]
-        store.sidebarSelection = target.item
+        return entries
+    }
+
+    private func currentKeyboardIndex(in entries: [NavigableEntry]) -> Int? {
+        if let focusedRowID, let idx = entries.firstIndex(where: { $0.id == focusedRowID }) {
+            return idx
+        }
+        return store.sidebarSelection.flatMap { sel in entries.firstIndex { $0.item == sel } }
+    }
+
+    private func moveSelection(_ delta: Int, rows: [SidebarRow], proxy: ScrollViewProxy) {
+        let entries = navigableEntries(rows: rows)
+        guard !entries.isEmpty else { return }
+        let current = currentKeyboardIndex(in: entries)
+        let next = current.map { min(max($0 + delta, 0), entries.count - 1) } ?? 0
+        let target = entries[next]
+        focusedRowID = target.id
+        if let item = target.item {
+            store.sidebarSelection = item
+        }
         proxy.scrollTo(target.id, anchor: nil)
+    }
+
+    private func handleHorizontalArrow(expand: Bool, rows: [SidebarRow], proxy: ScrollViewProxy) -> KeyPress.Result {
+        let entries = navigableEntries(rows: rows)
+        guard let idx = currentKeyboardIndex(in: entries), let row = entries[idx].row else {
+            return .ignored
+        }
+        let state = sidebarState
+        switch row {
+        case .sectionHeader(let section, _, let isExpanded):
+            if expand && !isExpanded {
+                if section == .submodules { state.userToggledSubmodules = true }
+                state.expansion.setExpanded(section, true)
+                return .handled
+            } else if !expand && isExpanded {
+                if section == .submodules { state.userToggledSubmodules = true }
+                state.expansion.setExpanded(section, false)
+                return .handled
+            }
+            return .ignored
+        case .remoteGroup(let remote, let isExpanded):
+            if expand && !isExpanded {
+                state.expansion.setRemoteExpanded(remote.name, true)
+                return .handled
+            } else if !expand {
+                if isExpanded {
+                    state.expansion.setRemoteExpanded(remote.name, false)
+                } else {
+                    focusedRowID = "section:remotes"
+                    proxy.scrollTo("section:remotes", anchor: nil)
+                }
+                return .handled
+            }
+            return .ignored
+        default:
+            if !expand, let parentID = row.parentRowID {
+                focusedRowID = parentID
+                proxy.scrollTo(parentID, anchor: nil)
+                return .handled
+            }
+            return .ignored
+        }
+    }
+
+    private func handleReturnKey(rows: [SidebarRow]) -> KeyPress.Result {
+        let entries = navigableEntries(rows: rows)
+        guard let idx = currentKeyboardIndex(in: entries), let row = entries[idx].row else {
+            return .ignored
+        }
+        switch row {
+        case .sectionHeader(let section, _, _):
+            if section == .submodules { sidebarState.userToggledSubmodules = true }
+            sidebarState.expansion.toggle(section)
+            return .handled
+        case .remoteGroup(let remote, _):
+            sidebarState.expansion.toggleRemote(remote.name)
+            return .handled
+        case .worktree(let worktree) where worktree.canOpen:
+            store.openWorktree(at: worktree.path)
+            return .handled
+        case .submodule(let submodule):
+            if submodule.canOpen {
+                store.openSubmodule(at: submodule.absolutePath)
+                return .handled
+            } else if submodule.state == .uninitialized {
+                Task { await store.updateSubmodule(submodule, remote: false) }
+                return .handled
+            }
+            return .ignored
+        case .localBranch(let ref) where !ref.isCurrent && !ref.isCheckedOutElsewhere:
+            Task { await store.checkout(.local(ref.name)) }
+            return .handled
+        default:
+            return .ignored
+        }
     }
 
     private func run(_ label: String, success: String, _ op: @escaping @Sendable (GitRepository) async throws -> Void) {
@@ -845,7 +999,7 @@ struct PlaceholderSidebarView: View {
 /// these 2–3 rows without touching the virtualized ref list below.
 private struct WorkspaceSectionView: View {
     @Bindable var store: RepositoryStore
-    let onFocus: () -> Void
+    let onFocus: (String) -> Void
     @Environment(\.controlActiveState) private var activeState
     @Environment(ShortcutHints.self) private var shortcutHints: ShortcutHints?
 
@@ -872,7 +1026,7 @@ private struct WorkspaceSectionView: View {
             .equatable()
             .id("workspace:history")
             .onTapGesture {
-                onFocus()
+                onFocus("workspace:history")
                 store.sidebarSelection = .history
             }
 
@@ -888,7 +1042,7 @@ private struct WorkspaceSectionView: View {
             .equatable()
             .id("workspace:changes")
             .onTapGesture {
-                onFocus()
+                onFocus("workspace:changes")
                 store.sidebarSelection = .changes
             }
 
@@ -905,7 +1059,7 @@ private struct WorkspaceSectionView: View {
                 .equatable()
                 .id("workspace:conflicts")
                 .onTapGesture {
-                    onFocus()
+                    onFocus("workspace:conflicts")
                     store.sidebarSelection = .conflicts
                 }
             }
@@ -922,7 +1076,7 @@ private struct WorkspaceSectionView: View {
             .equatable()
             .id("workspace:reflog")
             .onTapGesture {
-                onFocus()
+                onFocus("workspace:reflog")
                 store.sidebarSelection = .reflog
             }
         }
@@ -991,7 +1145,8 @@ private struct WorkspaceRow: View, Equatable {
             .animation(.easeOut(duration: 0.12), value: shortcutHint)
         }
         .padding(.horizontal, Spacing.m)
-        .frame(height: SidebarMetrics.workspaceRowHeight)
+        .padding(.vertical, 2)
+        .frame(minHeight: SidebarMetrics.workspaceRowHeight)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(SidebarRowBackground(isSelected: isSelected, isWindowActive: isWindowActive, hovering: hovering))
         .contentShape(RoundedRectangle(cornerRadius: Radius.row, style: .continuous))
@@ -1016,6 +1171,7 @@ private struct SidebarRowActions {
     let pruneWorktrees: () -> Void
     let deinitSubmodule: (GitSubmodule) -> Void
     let removeSubmodule: (GitSubmodule) -> Void
+    let requestRebaseOnto: (String) -> Void
     let dropStash: (Stash) -> Void
     let run: (String, String, @escaping @Sendable (GitRepository) async throws -> Void) -> Void
     let copy: (String) -> Void
@@ -1031,6 +1187,7 @@ private struct SidebarRowActions {
 /// Because `SidebarView.body` does not read `store.sidebarSelection`, changing selection never re-diffs `ForEach(rows)`.
 private struct SidebarRowHost: View {
     let row: SidebarRow
+    var isKeyboardFocused = false
     @Bindable var store: RepositoryStore
     let actions: SidebarRowActions
     @Environment(\.controlActiveState) private var activeState
@@ -1057,7 +1214,8 @@ private struct SidebarRowHost: View {
     }
 
     var body: some View {
-        switch row {
+        Group {
+            switch row {
         case .sectionHeader(let section, let title, let isExpanded):
             let isRemotes = section == .remotes
             let isWorktrees = section == .worktrees
@@ -1184,7 +1342,7 @@ private struct SidebarRowHost: View {
                 .foregroundStyle(.tertiary)
                 .padding(.leading, SidebarMetrics.remoteChildIndent)
                 .padding(.trailing, Spacing.m)
-                .frame(height: SidebarMetrics.emptyHintHeight)
+                .frame(minHeight: SidebarMetrics.emptyHintHeight)
                 .frame(maxWidth: .infinity, alignment: .leading)
 
         case .tag(let ref):
@@ -1227,6 +1385,13 @@ private struct SidebarRowHost: View {
             } else {
                 SidebarEmptyHintRow(text: text)
             }
+            }
+        }
+        .overlay {
+            if isKeyboardFocused && row.selectionItem == nil {
+                RoundedRectangle(cornerRadius: Radius.row, style: .continuous)
+                    .strokeBorder(Palette.accent.opacity(0.65), lineWidth: 1)
+            }
         }
     }
 
@@ -1240,7 +1405,7 @@ private struct SidebarRowHost: View {
             }
             .foregroundStyle(.secondary)
             .padding(.horizontal, Spacing.m)
-            .frame(height: SidebarMetrics.emptyHintHeight)
+            .frame(minHeight: SidebarMetrics.emptyHintHeight)
             .frame(maxWidth: .infinity, alignment: .leading)
             .contentShape(Rectangle())
         }
@@ -1366,7 +1531,7 @@ private struct SidebarRowHost: View {
         }
         Button("Merge into Current") { actions.run("Merging…", "Merged \(name)") { try await $0.merge(name) } }
             .disabled(ref.isCurrent)
-        Button("Rebase Current onto This") { Task { await store.rebase(onto: name) } }
+        Button("Rebase Current onto This…") { actions.requestRebaseOnto(name) }
             .disabled(ref.isCurrent)
         Button("Rebase Current onto This (--onto)…") { store.presentRebaseOnto(newBase: name) }
             .disabled(ref.isCurrent)
@@ -1462,7 +1627,7 @@ private struct SidebarRowHost: View {
         Button("Checkout as Local Tracking Branch") { Task { await store.checkoutRemoteBranch(ref) } }
         Button("Review in New Worktree…") { store.reviewInNewWorktree(ref) }
         Button("Merge into Current") { actions.run("Merging…", "Merged \(name)") { try await $0.merge(name) } }
-        Button("Rebase Current onto This") { Task { await store.rebase(onto: name) } }
+        Button("Rebase Current onto This…") { actions.requestRebaseOnto(name) }
         Button("Rebase Current onto This (--onto)…") { store.presentRebaseOnto(newBase: name) }
         if let current = store.status.branch ?? store.headSHA.map({ String($0.prefix(8)) }) {
             Button("Compare with \(current)") {
@@ -1624,6 +1789,7 @@ private struct SidebarSectionHeaderRow: View, Equatable {
                 .buttonStyle(.plain)
                 .opacity(hovering || alwaysShowAdd ? 1 : 0)
                 .help(addHelp ?? "Add")
+                .accessibilityLabel(addHelp ?? "Add to \(title)")
                 .pointingHandCursor()
             }
 
@@ -1638,7 +1804,7 @@ private struct SidebarSectionHeaderRow: View, Equatable {
         .padding(.horizontal, Spacing.m)
         .padding(.top, Spacing.l)
         .padding(.bottom, Spacing.xs)
-        .frame(height: SidebarMetrics.sectionHeaderHeight, alignment: .bottom)
+        .frame(minHeight: SidebarMetrics.sectionHeaderHeight, alignment: .bottom)
         .frame(maxWidth: .infinity, alignment: .leading)
         // The whole row, gaps included, counts as hovered. Without this, crossing the gap before the add
         // button ends the hover and hides the button before the pointer reaches it.
@@ -1656,7 +1822,7 @@ private struct SidebarEmptyHintRow: View {
             .appFont(.micro)
             .foregroundStyle(.tertiary)
             .padding(.horizontal, Spacing.m)
-            .frame(height: SidebarMetrics.emptyHintHeight)
+            .frame(minHeight: SidebarMetrics.emptyHintHeight)
             .frame(maxWidth: .infinity, alignment: .leading)
     }
 }
@@ -1689,7 +1855,8 @@ private struct RemoteGroupRow: View, Equatable {
             Spacer(minLength: 0)
         }
         .padding(.horizontal, Spacing.m)
-        .frame(height: SidebarMetrics.itemRowHeight)
+        .padding(.vertical, 2)
+        .frame(minHeight: SidebarMetrics.itemRowHeight)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(SidebarRowBackground(isSelected: false, isWindowActive: true, hovering: hovering))
         .contentShape(RoundedRectangle(cornerRadius: Radius.row, style: .continuous))
@@ -1736,7 +1903,8 @@ private struct LocalBranchRow: View, Equatable {
             }
         }
         .padding(.horizontal, Spacing.m)
-        .frame(height: SidebarMetrics.itemRowHeight)
+        .padding(.vertical, 2)
+        .frame(minHeight: SidebarMetrics.itemRowHeight)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(SidebarRowBackground(isSelected: isSelected, isWindowActive: isWindowActive, hovering: hovering))
         .contentShape(RoundedRectangle(cornerRadius: Radius.row, style: .continuous))
@@ -1804,7 +1972,8 @@ private struct WorktreeRow: View, Equatable {
             }
         }
         .padding(.horizontal, Spacing.m)
-        .frame(height: SidebarMetrics.itemRowHeight)
+        .padding(.vertical, 2)
+        .frame(minHeight: SidebarMetrics.itemRowHeight)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(SidebarRowBackground(isSelected: isSelected, isWindowActive: isWindowActive, hovering: hovering))
         .contentShape(RoundedRectangle(cornerRadius: Radius.row, style: .continuous))
@@ -1870,7 +2039,8 @@ private struct SubmoduleRow: View, Equatable {
         }
         .padding(.leading, Spacing.m + CGFloat(submodule.depth) * 14)
         .padding(.trailing, Spacing.m)
-        .frame(height: SidebarMetrics.itemRowHeight)
+        .padding(.vertical, 2)
+        .frame(minHeight: SidebarMetrics.itemRowHeight)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(SidebarRowBackground(isSelected: false, isWindowActive: true, hovering: hovering))
         .contentShape(RoundedRectangle(cornerRadius: Radius.row, style: .continuous))
@@ -1905,7 +2075,8 @@ private struct RemoteBranchRow: View, Equatable {
         }
         .padding(.leading, SidebarMetrics.remoteChildIndent)
         .padding(.trailing, Spacing.m)
-        .frame(height: SidebarMetrics.itemRowHeight)
+        .padding(.vertical, 2)
+        .frame(minHeight: SidebarMetrics.itemRowHeight)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(SidebarRowBackground(isSelected: isSelected, isWindowActive: isWindowActive, hovering: hovering))
         .contentShape(RoundedRectangle(cornerRadius: Radius.row, style: .continuous))
@@ -1942,7 +2113,8 @@ private struct SimpleItemRow: View, Equatable {
             Spacer(minLength: 0)
         }
         .padding(.horizontal, Spacing.m)
-        .frame(height: SidebarMetrics.itemRowHeight)
+        .padding(.vertical, 2)
+        .frame(minHeight: SidebarMetrics.itemRowHeight)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(SidebarRowBackground(isSelected: isSelected, isWindowActive: isWindowActive, hovering: hovering))
         .contentShape(RoundedRectangle(cornerRadius: Radius.row, style: .continuous))

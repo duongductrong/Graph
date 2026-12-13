@@ -15,6 +15,7 @@ struct SubmoduleEditorSheet: View {
     @State private var isSaving = false
     @State private var progress: CloneProgress?
     @State private var errorMessage: String?
+    @State private var existingFolderConflict = false
     @State private var activeTask: Task<Void, Never>?
     @State private var askScope = AskpassScope.sheet(UUID())
     @FocusState private var urlFocused: Bool
@@ -62,8 +63,7 @@ struct SubmoduleEditorSheet: View {
         if store.submodules.contains(where: { $0.path == trimmedPath }) {
             return "A submodule already exists at “\(trimmedPath)”."
         }
-        if FileManager.default.fileExists(atPath: destinationURL.path),
-           (try? FileManager.default.contentsOfDirectory(atPath: destinationURL.path))?.isEmpty != true {
+        if existingFolderConflict {
             return "A non-empty folder or file already exists at “\(trimmedPath)”."
         }
         return nil
@@ -158,6 +158,21 @@ struct SubmoduleEditorSheet: View {
         }
         .onAppear { urlFocused = true }
         .onDisappear { activeTask?.cancel() }
+        .task(id: trimmedPath) {
+            guard editingSubmodule == nil, !trimmedPath.isEmpty else {
+                existingFolderConflict = false
+                return
+            }
+            let targetPath = destinationURL.path
+            try? await Task.sleep(for: .milliseconds(80))
+            guard !Task.isCancelled else { return }
+            let conflicts = await Task.detached(priority: .utility) {
+                FileManager.default.fileExists(atPath: targetPath)
+                    && (try? FileManager.default.contentsOfDirectory(atPath: targetPath))?.isEmpty != true
+            }.value
+            guard !Task.isCancelled else { return }
+            existingFolderConflict = conflicts
+        }
         .askpassPrompts(askScope)
     }
 

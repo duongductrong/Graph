@@ -9,6 +9,8 @@ struct ColumnLayout: Equatable, Sendable {
     var graphWidth: CGFloat
     var showDate: Bool
     var showAuthor: Bool
+    var dateWidth: CGFloat = GraphMetrics.dateWidth
+    var authorWidth: CGFloat = GraphMetrics.authorWidth
 }
 
 struct UncommittedRowInfo: Equatable, Sendable {
@@ -102,6 +104,7 @@ struct CommitGraphTableSnapshot {
     let secondarySelectedCommitID: String?
     let expandedCommitID: String?
     let filesViewMode: CommitFilesViewMode
+    let uiScale: CGFloat
     let headSHA: String?
     let scrollRequest: ScrollRequest?
     let focusListToken: Int
@@ -118,6 +121,7 @@ struct CommitGraphTableSnapshot {
         secondarySelectedCommitID: String? = nil,
         expandedCommitID: String? = nil,
         filesViewMode: CommitFilesViewMode = .tree,
+        uiScale: CGFloat = 1.0,
         headSHA: String?,
         scrollRequest: ScrollRequest?,
         focusListToken: Int
@@ -133,6 +137,7 @@ struct CommitGraphTableSnapshot {
         self.secondarySelectedCommitID = secondarySelectedCommitID
         self.expandedCommitID = expandedCommitID
         self.filesViewMode = filesViewMode
+        self.uiScale = uiScale
         self.headSHA = headSHA
         self.scrollRequest = scrollRequest
         self.focusListToken = focusListToken
@@ -323,7 +328,8 @@ struct CommitGraphTableView: NSViewRepresentable {
         tableView.backgroundColor = .clear
         tableView.usesAlternatingRowBackgroundColors = false
         tableView.intercellSpacing = .zero
-        tableView.rowHeight = GraphMetrics.rowHeight
+        tableView.rowHeight = GraphMetrics.rowHeight(scale: snapshot.uiScale)
+        tableView.expandedHeaderHeight = GraphMetrics.expandedHeaderHeight(scale: snapshot.uiScale)
         tableView.selectionHighlightStyle = .none
         tableView.gridStyleMask = []
         tableView.focusRingType = .none
@@ -351,12 +357,20 @@ struct CommitGraphTableView: NSViewRepresentable {
         tableView.onArrowMove = { [weak coordinator] delta, isRepeat in coordinator?.handleArrowMove(delta, isRepeat: isRepeat) }
         tableView.onArrowEnd = { [weak coordinator] in coordinator?.flushLocalSelection() }
         tableView.onReturnOrSpace = { [weak coordinator] in
-            coordinator?.flushLocalSelection()
-            coordinator?.actions.onToggleInspectorOrSelectFirst()
+            guard let coordinator else { return }
+            if coordinator.activateFocusedUncommittedIfNeeded() {
+                return
+            }
+            coordinator.flushLocalSelection()
+            coordinator.actions.onToggleInspectorOrSelectFirst()
         }
         tableView.onEscape = { [weak coordinator] in
-            coordinator?.flushLocalSelection()
-            return coordinator?.actions.onEscape() ?? false
+            guard let coordinator else { return false }
+            if coordinator.clearFocusedUncommittedIfNeeded() {
+                return true
+            }
+            coordinator.flushLocalSelection()
+            return coordinator.actions.onEscape()
         }
         tableView.onBuildContextMenu = { [weak coordinator] row in coordinator?.buildContextMenu(forTableRow: row) }
         coordinator.drag.table = tableView
@@ -430,6 +444,9 @@ struct CommitGraphTableView: NSViewRepresentable {
         // through SwiftUI cost a full view-graph update per key repeat.
         /// Selection shown ahead of the store while the user is skimming.
         private var localSelectionID: String?
+        /// True when keyboard navigation has focused row 0 (`Uncommitted Changes`).
+        private var localUncommittedSelected = false
+        private static let uncommittedSelectionToken = "__uncommitted__"
         /// Ids already handed to the store whose snapshot has not arrived yet. A late snapshot for one of them is stale.
         private var flushedSelectionIDs: Set<String> = []
         private var pendingFlush: Timer?
@@ -496,6 +513,7 @@ struct CommitGraphTableView: NSViewRepresentable {
             self.actions = newActions
             if repoChanged {
                 localSelectionID = nil
+                localUncommittedSelected = false
                 flushedSelectionIDs.removeAll()
                 pendingFlush?.invalidate()
                 pendingFlush = nil
@@ -506,13 +524,19 @@ struct CommitGraphTableView: NSViewRepresentable {
                 lastFocusListToken = newSnapshot.focusListToken
                 lastScrollToken = newSnapshot.scrollRequest?.token
             }
+            if !newSnapshot.hasUncommitted {
+                localUncommittedSelected = false
+            }
             reconcileLocalSelection(with: newSnapshot)
 
             guard let tableView else { return }
+            tableView.rowHeight = GraphMetrics.rowHeight(scale: newSnapshot.uiScale)
+            tableView.expandedHeaderHeight = GraphMetrics.expandedHeaderHeight(scale: newSnapshot.uiScale)
 
             let structureChanged = repoChanged
                 || old.commitsVersion != newSnapshot.commitsVersion
                 || old.hasUncommitted != newSnapshot.hasUncommitted
+            let scaleChanged = old.uiScale != newSnapshot.uiScale
 
             // Prepare inline file loading state without touching table cell views while `tableView.numberOfRows`
             // still reflects the previous repository/snapshot; `reloadData()` below will render the new cell.
@@ -541,12 +565,21 @@ struct CommitGraphTableView: NSViewRepresentable {
                     }
                 }
 
+                if scaleChanged && tableView.numberOfRows > 0 {
+                    tableView.noteHeightOfRows(withIndexesChanged: IndexSet(integersIn: 0..<tableView.numberOfRows))
+                }
                 if old.uncommitted != newSnapshot.uncommitted, let info = newSnapshot.uncommitted {
                     if let cell = cellView(at: 0) {
-                        cell.configureUncommitted(info, columns: newSnapshot.columns, isHovered: tableView.isRowHighlighted(0))
+                        cell.configureUncommitted(
+                            info,
+                            columns: newSnapshot.columns,
+                            uiScale: newSnapshot.uiScale,
+                            isSelected: localUncommittedSelected,
+                            isHovered: tableView.isRowHighlighted(0)
+                        )
                     }
                 }
-                if old.columns != newSnapshot.columns {
+                if old.columns != newSnapshot.columns || scaleChanged {
                     tableView.enumerateAvailableRowViews { [weak self] rowView, rowIndex in
                         guard let self else { return }
                         if let cell = rowView.view(atColumn: 0) as? CommitGraphCellView {
@@ -667,10 +700,22 @@ struct CommitGraphTableView: NSViewRepresentable {
             guard let tableView else { return }
             let highlighted = tableView.isRowHighlighted(row)
             if snapshot.hasUncommitted && row == 0, let info = snapshot.uncommitted {
-                cell.configureUncommitted(info, columns: snapshot.columns, isHovered: highlighted)
+                cell.configureUncommitted(
+                    info,
+                    columns: snapshot.columns,
+                    uiScale: snapshot.uiScale,
+                    isSelected: localUncommittedSelected,
+                    isHovered: highlighted
+                )
             } else if let commitRow = snapshot.commit(atTableRow: row) {
                 let isSelected = isDrawnSelected(commitRow.id)
-                cell.configureCommit(commitRow, columns: snapshot.columns, isSelected: isSelected, isHovered: highlighted)
+                cell.configureCommit(
+                    commitRow,
+                    columns: snapshot.columns,
+                    uiScale: snapshot.uiScale,
+                    isSelected: isSelected,
+                    isHovered: highlighted
+                )
             }
         }
 
@@ -689,6 +734,7 @@ struct CommitGraphTableView: NSViewRepresentable {
                 columns: snapshot.columns,
                 filesState: inlineFilesState,
                 filesViewMode: snapshot.filesViewMode,
+                uiScale: snapshot.uiScale,
                 callbacks: callbacks
             )
         }
@@ -700,7 +746,9 @@ struct CommitGraphTableView: NSViewRepresentable {
         }
 
         func tableView(_ tableView: NSTableView, heightOfRow row: Int) -> CGFloat {
-            snapshot.isExpandedRow(row) ? GraphMetrics.expandedRowHeight : GraphMetrics.rowHeight
+            snapshot.isExpandedRow(row)
+                ? GraphMetrics.expandedRowHeight(scale: snapshot.uiScale)
+                : GraphMetrics.rowHeight(scale: snapshot.uiScale)
         }
 
         func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row: Int) -> NSView? {
@@ -754,7 +802,7 @@ struct CommitGraphTableView: NSViewRepresentable {
                 return
             }
             guard let commitRow = snapshot.commit(atTableRow: row) else { return }
-            switch CommitGraphRowRenderer.badgeHit(at: pointInRow, row: commitRow, columns: snapshot.columns, rowWidth: rowWidth) {
+            switch CommitGraphRowRenderer.badgeHit(at: pointInRow, row: commitRow, columns: snapshot.columns, rowWidth: rowWidth, uiScale: snapshot.uiScale) {
             case .badge(let badge):
                 if clickCount == 2 { actions.onCheckoutBadge(badge, commitRow.commit) }
             case .remote(_, let badge):
@@ -770,11 +818,54 @@ struct CommitGraphTableView: NSViewRepresentable {
             }
         }
 
+        func activateFocusedUncommittedIfNeeded() -> Bool {
+            guard localUncommittedSelected, snapshot.hasUncommitted else { return false }
+            actions.onSelectUncommitted()
+            return true
+        }
+
+        func clearFocusedUncommittedIfNeeded() -> Bool {
+            guard localUncommittedSelected else { return false }
+            localUncommittedSelected = false
+            refreshSelectionHighlight()
+            return true
+        }
+
         func handleArrowMove(_ delta: Int, isRepeat: Bool = false) {
             let commits = snapshot.commits
-            guard !commits.isEmpty else { return }
+            if commits.isEmpty {
+                if snapshot.hasUncommitted && !localUncommittedSelected {
+                    localUncommittedSelected = true
+                    refreshSelectionHighlight()
+                    scrollRowIntoView(0, centered: false, animated: false)
+                }
+                return
+            }
+
+            if localUncommittedSelected {
+                guard delta > 0 else { return }
+                localUncommittedSelected = false
+                let nextID = commits[0].id
+                localSelectionID = nextID
+                refreshSelectionHighlight()
+                if let targetRow = snapshot.tableRow(forCommitID: nextID) {
+                    scrollRowIntoView(targetRow, centered: false, animated: false)
+                }
+                scheduleFlush(after: isRepeat ? Self.heldCommitFallback : Self.tapCommitDelay)
+                return
+            }
+
             let currentID = localSelectionID ?? snapshot.selectedCommitID
             let currentIdx = currentID.flatMap { snapshot.indexByID[$0] }
+            if delta < 0 && snapshot.hasUncommitted && currentIdx == 0 {
+                flushLocalSelection()
+                localSelectionID = nil
+                localUncommittedSelected = true
+                refreshSelectionHighlight()
+                scrollRowIntoView(0, centered: false, animated: false)
+                return
+            }
+
             let nextIdx = currentIdx.map { min(max($0 + delta, 0), commits.count - 1) } ?? 0
             let nextID = commits[nextIdx].id
 
@@ -792,11 +883,13 @@ struct CommitGraphTableView: NSViewRepresentable {
 
         /// The ids that should be drawn as selected: the skimmed-to commit while skimming, else the store's selection.
         private func desiredSelection() -> Set<String> {
+            if localUncommittedSelected && snapshot.hasUncommitted { return [Self.uncommittedSelectionToken] }
             if let localSelectionID { return [localSelectionID] }
             return Set([snapshot.selectedCommitID, snapshot.secondarySelectedCommitID].compactMap { $0 })
         }
 
         private func isDrawnSelected(_ id: String) -> Bool {
+            if localUncommittedSelected && snapshot.hasUncommitted { return false }
             if let localSelectionID { return id == localSelectionID }
             return id == snapshot.selectedCommitID || id == snapshot.secondarySelectedCommitID
         }
@@ -806,10 +899,18 @@ struct CommitGraphTableView: NSViewRepresentable {
             let desired = desiredSelection()
             guard desired != drawnSelection else { return }
             for id in drawnSelection.subtracting(desired) {
-                if let r = snapshot.tableRow(forCommitID: id) { cellView(at: r)?.setRowSelected(false) }
+                if id == Self.uncommittedSelectionToken {
+                    if snapshot.hasUncommitted { cellView(at: 0)?.setRowSelected(false) }
+                } else if let r = snapshot.tableRow(forCommitID: id) {
+                    cellView(at: r)?.setRowSelected(false)
+                }
             }
             for id in desired.subtracting(drawnSelection) {
-                if let r = snapshot.tableRow(forCommitID: id) { cellView(at: r)?.setRowSelected(true) }
+                if id == Self.uncommittedSelectionToken {
+                    if snapshot.hasUncommitted { cellView(at: 0)?.setRowSelected(true) }
+                } else if let r = snapshot.tableRow(forCommitID: id) {
+                    cellView(at: r)?.setRowSelected(true)
+                }
             }
             drawnSelection = desired
         }
@@ -839,6 +940,7 @@ struct CommitGraphTableView: NSViewRepresentable {
             pendingFlush?.invalidate()
             pendingFlush = nil
             localSelectionID = nil
+            localUncommittedSelected = false
             flushedSelectionIDs.removeAll()
             refreshSelectionHighlight()
         }
@@ -1006,7 +1108,8 @@ struct CommitGraphTableView: NSViewRepresentable {
                 at: pointInRow,
                 row: commitRow,
                 columns: snapshot.columns,
-                rowWidth: rowWidth
+                rowWidth: rowWidth,
+                uiScale: snapshot.uiScale
             ) ?? ""
         }
 
@@ -1176,6 +1279,7 @@ final class GraphTableView: NSTableView, NSViewToolTipOwner {
     var onCommandRowClick: ((Int, CGPoint, CGFloat, Int) -> Void)?
     /// Returns true for the commit row currently expanded inline (header behaves like a row, body hosts AppKit controls).
     var onIsExpandedRow: ((Int) -> Bool)?
+    var expandedHeaderHeight: CGFloat = GraphMetrics.expandedHeaderHeight
     var onArrowMove: ((Int, Bool) -> Void)?
     /// An arrow key was released: the keyboard skim is over.
     var onArrowEnd: (() -> Void)?
@@ -1280,7 +1384,7 @@ final class GraphTableView: NSTableView, NSViewToolTipOwner {
         let r = row(at: pt)
         if r >= 0 {
             let rowPt = point(pt, inRow: r)
-            if onIsExpandedRow?(r) == true && rowPt.y > GraphMetrics.expandedHeaderHeight {
+            if onIsExpandedRow?(r) == true && rowPt.y > expandedHeaderHeight {
                 super.mouseDown(with: event)
                 return
             }
@@ -1437,7 +1541,7 @@ final class GraphTableView: NSTableView, NSViewToolTipOwner {
         let r = row(at: pt)
         guard r >= 0 else { return nil }
         let rowPt = point(pt, inRow: r)
-        if onIsExpandedRow?(r) == true && rowPt.y > GraphMetrics.expandedHeaderHeight {
+        if onIsExpandedRow?(r) == true && rowPt.y > expandedHeaderHeight {
             return nil
         }
         guard let menu = onBuildContextMenu?(r) else { return nil }
@@ -1482,7 +1586,7 @@ final class GraphTableView: NSTableView, NSViewToolTipOwner {
         let r = row(at: point)
         guard r >= 0 else { return "" }
         let rowPt = self.point(point, inRow: r)
-        if onIsExpandedRow?(r) == true && rowPt.y > GraphMetrics.expandedHeaderHeight {
+        if onIsExpandedRow?(r) == true && rowPt.y > expandedHeaderHeight {
             return ""
         }
         return onToolTip?(r, rowPt, bounds.width) ?? ""
@@ -1517,6 +1621,7 @@ final class CommitGraphCellView: NSView {
 
     private var content: Content = .empty
     private var columns = ColumnLayout(showGraph: true, graphWidth: 56, showDate: true, showAuthor: true)
+    private var uiScale: CGFloat = 1.0
     private var isRowSelected = false
     private var isHovered = false
 
@@ -1551,26 +1656,28 @@ final class CommitGraphCellView: NSView {
         needsDisplay = true
     }
 
-    func configureCommit(_ row: CommitRowModel, columns: ColumnLayout, isSelected: Bool, isHovered: Bool) {
+    func configureCommit(_ row: CommitRowModel, columns: ColumnLayout, uiScale: CGFloat = 1.0, isSelected: Bool, isHovered: Bool) {
         let newContent = Content.commit(row)
-        if content == newContent && self.columns == columns && isRowSelected == isSelected && self.isHovered == isHovered {
+        if content == newContent && self.columns == columns && self.uiScale == uiScale && isRowSelected == isSelected && self.isHovered == isHovered {
             return
         }
         content = newContent
         self.columns = columns
+        self.uiScale = uiScale
         isRowSelected = isSelected
         self.isHovered = isHovered
         needsDisplay = true
     }
 
-    func configureUncommitted(_ info: UncommittedRowInfo, columns: ColumnLayout, isHovered: Bool) {
+    func configureUncommitted(_ info: UncommittedRowInfo, columns: ColumnLayout, uiScale: CGFloat = 1.0, isSelected: Bool = false, isHovered: Bool) {
         let newContent = Content.uncommitted(info)
-        if content == newContent && self.columns == columns && !isRowSelected && self.isHovered == isHovered {
+        if content == newContent && self.columns == columns && self.uiScale == uiScale && isRowSelected == isSelected && self.isHovered == isHovered {
             return
         }
         content = newContent
         self.columns = columns
-        isRowSelected = false
+        self.uiScale = uiScale
+        isRowSelected = isSelected
         self.isHovered = isHovered
         needsDisplay = true
     }
@@ -1597,7 +1704,9 @@ final class CommitGraphCellView: NSView {
             CommitGraphRowRenderer.drawUncommitted(
                 info,
                 columns: columns,
+                isSelected: isRowSelected,
                 isHovered: isHovered,
+                uiScale: uiScale,
                 in: ctx,
                 bounds: bounds
             )
@@ -1608,6 +1717,7 @@ final class CommitGraphCellView: NSView {
                 isSelected: isRowSelected,
                 isHovered: isHovered,
                 scale: scale,
+                uiScale: uiScale,
                 in: ctx,
                 bounds: bounds
             )
@@ -1627,7 +1737,8 @@ final class CommitGraphCellView: NSView {
         case .uncommitted(let info):
             return "Uncommitted Changes (\(info.count))"
         case .commit(let row):
-            return "\(row.commit.subject), \(row.commit.authorName), \(row.commit.shortID)"
+            let refsText = row.badges.isEmpty ? "" : " [\(row.badges.map(\.label).joined(separator: ", "))]"
+            return "\(row.commit.subject)\(refsText), \(row.commit.authorName), \(row.commit.shortID)"
         }
     }
 }
@@ -1640,18 +1751,48 @@ enum CommitGraphRowRenderer {
     private static let trailingPadding: CGFloat = 14
     private static let colorSpace = CGColorSpaceCreateDeviceRGB()
 
-    // Cached fonts (allocated once).
-    private static let rowFont = NSFont.systemFont(ofSize: AppFont.row.size, weight: .regular)
-    private static let rowBoldFont = NSFont.systemFont(ofSize: AppFont.row.size, weight: .bold)
-    private static let rowItalicFont: NSFont = {
-        let base = NSFont.systemFont(ofSize: AppFont.row.size, weight: .regular)
-        return NSFontManager.shared.convert(base, toHaveTrait: .italicFontMask)
-    }()
-    private static let detailMonoFont = NSFont.monospacedSystemFont(ofSize: AppFont.detail.size, weight: .regular)
-    private static let captionSemiboldFont = NSFont.systemFont(ofSize: AppFont.caption.size, weight: .semibold)
-    private static let captionBoldFont = NSFont.systemFont(ofSize: AppFont.caption.size, weight: .bold)
-    private static let microMediumFont = NSFont.systemFont(ofSize: AppFont.micro.size, weight: .medium)
-    private static let labelSemiboldFont = NSFont.systemFont(ofSize: AppFont.label.size, weight: .semibold)
+    // Cached font sets by quantized UI scale (`100` == `1.0`).
+    private struct FontSet {
+        let row: NSFont
+        let rowBold: NSFont
+        let rowItalic: NSFont
+        let detailMono: NSFont
+        let captionSemibold: NSFont
+        let captionBold: NSFont
+        let microMedium: NSFont
+        let labelSemibold: NSFont
+        let badgeIconConfig: NSImage.SymbolConfiguration
+        let uncommittedIconConfig: NSImage.SymbolConfiguration
+
+        init(scale: CGFloat) {
+            func sz(_ base: CGFloat) -> CGFloat { scale == 1 ? base : (base * scale).rounded() }
+            let rowSize = sz(AppFont.row.size)
+            let baseRow = NSFont.systemFont(ofSize: rowSize, weight: .regular)
+            self.row = baseRow
+            self.rowBold = NSFont.systemFont(ofSize: rowSize, weight: .bold)
+            self.rowItalic = NSFontManager.shared.convert(baseRow, toHaveTrait: .italicFontMask)
+            self.detailMono = NSFont.monospacedSystemFont(ofSize: sz(AppFont.detail.size), weight: .regular)
+            self.captionSemibold = NSFont.systemFont(ofSize: sz(AppFont.caption.size), weight: .semibold)
+            self.captionBold = NSFont.systemFont(ofSize: sz(AppFont.caption.size), weight: .bold)
+            self.microMedium = NSFont.systemFont(ofSize: sz(AppFont.micro.size), weight: .medium)
+            self.labelSemibold = NSFont.systemFont(ofSize: sz(AppFont.label.size), weight: .semibold)
+            self.badgeIconConfig = NSImage.SymbolConfiguration(pointSize: sz(AppFont.mini.size), weight: .bold)
+            self.uncommittedIconConfig = NSImage.SymbolConfiguration(pointSize: sz(AppFont.caption.size), weight: .regular)
+        }
+    }
+
+    private static let defaultFonts = FontSet(scale: 1)
+    private static var fontCache: [Int: FontSet] = [100: defaultFonts]
+
+    private static func fonts(for uiScale: CGFloat) -> FontSet {
+        let key = max(50, Int((uiScale * 100).rounded()))
+        if key == 100 { return defaultFonts }
+        if let cached = fontCache[key] { return cached }
+        let built = FontSet(scale: CGFloat(key) / 100)
+        fontCache[key] = built
+        return built
+    }
+
     private static let avatarFont = NSFont.systemFont(ofSize: 16 * 0.4, weight: .semibold)
 
     private static let middleStyle: NSParagraphStyle = {
@@ -1659,9 +1800,6 @@ enum CommitGraphRowRenderer {
         p.lineBreakMode = .byTruncatingMiddle
         return p
     }()
-
-    private static let badgeIconConfig = NSImage.SymbolConfiguration(pointSize: AppFont.mini.size, weight: .bold)
-    private static let uncommittedIconConfig = NSImage.SymbolConfiguration(pointSize: AppFont.caption.size, weight: .regular)
 
     // Small bounded cache of pre-rendered 16pt circular avatars.
     private struct AvatarKey: Hashable {
@@ -1686,8 +1824,8 @@ enum CommitGraphRowRenderer {
     private static func columnFrames(columns: ColumnLayout, width: CGFloat) -> ColumnFrames {
         let rightEdge = width - trailingPadding
         let commitX = rightEdge - GraphMetrics.commitWidth
-        let authorX = columns.showAuthor ? commitX - GraphMetrics.authorWidth : commitX
-        let dateX = columns.showDate ? authorX - GraphMetrics.dateWidth : authorX
+        let authorX = columns.showAuthor ? commitX - columns.authorWidth : commitX
+        let dateX = columns.showDate ? authorX - columns.dateWidth : authorX
         let descX: CGFloat = columns.showGraph ? columns.graphWidth + 4 : 14
         return ColumnFrames(descX: descX, descMaxX: dateX, dateX: dateX, authorX: authorX, commitX: commitX)
     }
@@ -1714,11 +1852,14 @@ enum CommitGraphRowRenderer {
     static func drawUncommitted(
         _ info: UncommittedRowInfo,
         columns: ColumnLayout,
+        isSelected: Bool = false,
         isHovered: Bool,
+        uiScale: CGFloat = 1.0,
         in ctx: CGContext,
         bounds: CGRect
     ) {
-        drawRowBackground(isSelected: false, isHovered: isHovered, in: ctx, bounds: bounds)
+        let f = fonts(for: uiScale)
+        drawRowBackground(isSelected: isSelected, isHovered: isHovered, in: ctx, bounds: bounds)
 
         let h = bounds.height
         let mid = h * 0.5
@@ -1763,7 +1904,7 @@ enum CommitGraphRowRenderer {
         let secondary = NSColor.secondaryLabelColor
         var cursorX = startX
 
-        if let img = tintedSymbol("pencil.and.list.clipboard", config: uncommittedIconConfig, color: secondary) {
+        if let img = tintedSymbol("pencil.and.list.clipboard", config: f.uncommittedIconConfig, color: secondary) {
             let iconSize = img.size
             let iconRect = CGRect(x: cursorX, y: floor((h - iconSize.height) * 0.5), width: iconSize.width, height: iconSize.height)
             img.draw(in: iconRect)
@@ -1772,7 +1913,7 @@ enum CommitGraphRowRenderer {
 
         let title = "Uncommitted Changes (\(info.count))"
         let availableW = max(0, bounds.width - trailingPadding - cursorX)
-        drawSingleLine(title, font: rowItalicFont, color: secondary, x: cursorX, width: availableW, rowHeight: h, in: ctx)
+        drawSingleLine(title, font: f.rowItalic, color: secondary, x: cursorX, width: availableW, rowHeight: h, in: ctx)
     }
 
     // MARK: Commit row
@@ -1783,11 +1924,13 @@ enum CommitGraphRowRenderer {
         isSelected: Bool,
         isHovered: Bool,
         scale: CGFloat,
+        uiScale: CGFloat = 1.0,
         in ctx: CGContext,
         bounds: CGRect,
         drawBackground: Bool = true,
         drawGraph: Bool = true
     ) {
+        let f = fonts(for: uiScale)
         if drawBackground {
             drawRowBackground(isSelected: isSelected, isHovered: isHovered, in: ctx, bounds: bounds)
         }
@@ -1806,13 +1949,13 @@ enum CommitGraphRowRenderer {
             ctx.clip(to: CGRect(x: frames.descX, y: 0, width: frames.descMaxX - frames.descX, height: h))
             var cursorX = frames.descX
             if !row.badges.isEmpty {
-                cursorX = drawBadges(row.badges, laneColorIndex: row.layout.colorIndex, startX: cursorX, maxX: frames.descMaxX, rowHeight: h, in: ctx)
+                cursorX = drawBadges(row.badges, laneColorIndex: row.layout.colorIndex, startX: cursorX, maxX: frames.descMaxX, rowHeight: h, fonts: f, in: ctx)
             }
             let subjectWidth = max(0, frames.descMaxX - cursorX - 6)
             if subjectWidth > 2 {
                 drawSingleLine(
                     row.commit.subject,
-                    font: row.isHead ? rowBoldFont : rowFont,
+                    font: row.isHead ? f.rowBold : f.row,
                     color: NSColor.labelColor,
                     x: cursorX,
                     width: subjectWidth,
@@ -1827,7 +1970,7 @@ enum CommitGraphRowRenderer {
 
         // 3. Date column
         if columns.showDate {
-            drawSingleLine(row.dateText, font: rowFont, color: secondary, x: frames.dateX, width: GraphMetrics.dateWidth - 6, rowHeight: h, in: ctx)
+            drawSingleLine(row.dateText, font: f.row, color: secondary, x: frames.dateX, width: max(0, columns.dateWidth - 6), rowHeight: h, in: ctx)
         }
 
         // 4. Author column
@@ -1843,12 +1986,12 @@ enum CommitGraphRowRenderer {
                 ctx.restoreGState()
             }
             let nameX = frames.authorX + avatarSize + 6
-            let nameW = max(0, GraphMetrics.authorWidth - avatarSize - 12)
-            drawSingleLine(row.commit.authorName, font: rowFont, color: secondary, x: nameX, width: nameW, rowHeight: h, in: ctx)
+            let nameW = max(0, columns.authorWidth - avatarSize - 12)
+            drawSingleLine(row.commit.authorName, font: f.row, color: secondary, x: nameX, width: nameW, rowHeight: h, in: ctx)
         }
 
         // 5. Commit SHA column
-        drawSingleLine(row.commit.shortID, font: detailMonoFont, color: secondary, x: frames.commitX, width: GraphMetrics.commitWidth, rowHeight: h, in: ctx)
+        drawSingleLine(row.commit.shortID, font: f.detailMono, color: secondary, x: frames.commitX, width: GraphMetrics.commitWidth, rowHeight: h, in: ctx)
     }
 
     // MARK: Graph column
@@ -1957,6 +2100,7 @@ enum CommitGraphRowRenderer {
         startX: CGFloat,
         maxX: CGFloat,
         rowHeight h: CGFloat,
+        fonts f: FontSet,
         in ctx: CGContext
     ) -> CGFloat {
         let laneColor = Palette.laneNSColor(laneColorIndex)
@@ -1968,7 +2112,7 @@ enum CommitGraphRowRenderer {
             let fg = badgeForeground(for: badge)
             let bg = badgeBackground(for: badge, laneColor: laneColor)
             let stroke = badgeStroke(for: badge, laneColor: laneColor)
-            let font = badge.isCurrent ? captionBoldFont : captionSemiboldFont
+            let font = badge.isCurrent ? f.captionBold : f.captionSemibold
 
             let labelAttrs: [NSAttributedString.Key: Any] = [
                 .font: font,
@@ -1980,7 +2124,7 @@ enum CommitGraphRowRenderer {
             let textW = min(ceil(rawSize.width), Sizing.refBadgeMaxWidth)
             let textH = ceil(rawSize.height)
 
-            let icon = tintedSymbol(badgeIconName(for: badge), config: badgeIconConfig, color: fg)
+            let icon = tintedSymbol(badgeIconName(for: badge), config: f.badgeIconConfig, color: fg)
             let iconW = icon?.size.width ?? 10
             let iconH = icon?.size.height ?? 10
 
@@ -2032,7 +2176,7 @@ enum CommitGraphRowRenderer {
                 x += 4
                 if x >= maxX { break }
                 let remoteAttrs: [NSAttributedString.Key: Any] = [
-                    .font: microMediumFont,
+                    .font: f.microMedium,
                     .foregroundColor: NSColor.secondaryLabelColor,
                 ]
                 let remoteStr = remote as NSString
@@ -2062,7 +2206,7 @@ enum CommitGraphRowRenderer {
         if badges.count > maxBadges && x < maxX {
             let overflow = "+\(badges.count - maxBadges)" as NSString
             let attrs: [NSAttributedString.Key: Any] = [
-                .font: labelSemiboldFont,
+                .font: f.labelSemibold,
                 .foregroundColor: NSColor.secondaryLabelColor,
             ]
             let size = overflow.size(withAttributes: attrs)
@@ -2083,24 +2227,25 @@ enum CommitGraphRowRenderer {
     }
 
     /// Mirrors the horizontal layout of `drawBadges`.
-    static func badgeHit(at point: CGPoint, row: CommitRowModel, columns: ColumnLayout, rowWidth: CGFloat) -> BadgeHit? {
-        badgeHitSpan(at: point, row: row, columns: columns, rowWidth: rowWidth)?.hit
+    static func badgeHit(at point: CGPoint, row: CommitRowModel, columns: ColumnLayout, rowWidth: CGFloat, uiScale: CGFloat = 1.0) -> BadgeHit? {
+        badgeHitSpan(at: point, row: row, columns: columns, rowWidth: rowWidth, uiScale: uiScale)?.hit
     }
 
     /// The part of the badge strip under a point and its horizontal extent in the row, for drop highlights.
     static func badgeHitSpan(at point: CGPoint, row: CommitRowModel, columns: ColumnLayout,
-                             rowWidth: CGFloat) -> (hit: BadgeHit, minX: CGFloat, maxX: CGFloat)? {
+                             rowWidth: CGFloat, uiScale: CGFloat = 1.0) -> (hit: BadgeHit, minX: CGFloat, maxX: CGFloat)? {
         guard !row.badges.isEmpty else { return nil }
+        let f = fonts(for: uiScale)
         let frames = columnFrames(columns: columns, width: rowWidth)
         guard point.x >= frames.descX && point.x <= frames.descMaxX else { return nil }
 
         var x = frames.descX
         for badge in row.badges.prefix(maxBadges) {
             if x >= frames.descMaxX { break }
-            let font = badge.isCurrent ? captionBoldFont : captionSemiboldFont
+            let font = badge.isCurrent ? f.captionBold : f.captionSemibold
             let rawSize = (badge.label as NSString).size(withAttributes: [.font: font])
             let textW = min(ceil(rawSize.width), Sizing.refBadgeMaxWidth)
-            let iconW = baseSymbol(badgeIconName(for: badge), config: badgeIconConfig)?.size.width ?? 10
+            let iconW = baseSymbol(badgeIconName(for: badge), config: f.badgeIconConfig)?.size.width ?? 10
             let pillW = 7 + iconW + 4 + textW + 7
             if point.x >= x && point.x <= x + pillW { return (.badge(badge), x, min(x + pillW, frames.descMaxX)) }
             x += pillW
@@ -2108,7 +2253,7 @@ enum CommitGraphRowRenderer {
             for remote in badge.remotes {
                 x += 4
                 if x >= frames.descMaxX { break }
-                let rSize = (remote as NSString).size(withAttributes: [.font: microMediumFont])
+                let rSize = (remote as NSString).size(withAttributes: [.font: f.microMedium])
                 let rw = ceil(rSize.width) + 10
                 if point.x >= x && point.x <= x + rw { return (.remote(remote, of: badge), x, min(x + rw, frames.descMaxX)) }
                 x += rw
@@ -2118,14 +2263,14 @@ enum CommitGraphRowRenderer {
 
         if row.badges.count > maxBadges && x < frames.descMaxX {
             let overflow = "+\(row.badges.count - maxBadges)" as NSString
-            let size = overflow.size(withAttributes: [.font: labelSemiboldFont])
+            let size = overflow.size(withAttributes: [.font: f.labelSemibold])
             if point.x >= x && point.x <= x + ceil(size.width) { return (.overflow, x, x + ceil(size.width)) }
         }
         return nil
     }
 
-    static func toolTip(at point: CGPoint, row: CommitRowModel, columns: ColumnLayout, rowWidth: CGFloat) -> String? {
-        switch badgeHit(at: point, row: row, columns: columns, rowWidth: rowWidth) {
+    static func toolTip(at point: CGPoint, row: CommitRowModel, columns: ColumnLayout, rowWidth: CGFloat, uiScale: CGFloat = 1.0) -> String? {
+        switch badgeHit(at: point, row: row, columns: columns, rowWidth: rowWidth, uiScale: uiScale) {
         case .badge(let badge):
             badge.kind == .head || badge.isCurrent ? nil : "Double-click to check out “\(badge.label)”"
         case .remote(let remote, _):
@@ -2193,7 +2338,7 @@ enum CommitGraphRowRenderer {
         switch badge.kind {
         case .local, .head: laneColor
         case .remote: laneColor.withAlphaComponent(0.62)
-        case .tag: NSColor.systemYellow.withAlphaComponent(0.28)
+        case .tag: Palette.conflictNS.withAlphaComponent(0.24)
         }
     }
 
@@ -2201,7 +2346,7 @@ enum CommitGraphRowRenderer {
         switch badge.kind {
         case .local, .head: NSColor.white.withAlphaComponent(0.18)
         case .remote: laneColor.withAlphaComponent(0.9)
-        case .tag: NSColor.systemYellow.withAlphaComponent(0.55)
+        case .tag: Palette.conflictNS.withAlphaComponent(0.50)
         }
     }
 

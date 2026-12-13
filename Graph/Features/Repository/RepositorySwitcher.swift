@@ -1,5 +1,6 @@
 import AppKit
 import SwiftUI
+import UniformTypeIdentifiers
 
 /// Center toolbar pill: shows the active branch, dirty marker, and ahead/behind counts,
 /// opening the branch switcher on click (and hosting the ⇧⌘O repository switcher popover).
@@ -65,12 +66,14 @@ struct RepositorySwitcherPill: View {
 
             if store.status.ahead > 0 {
                 Text("↑\(store.status.ahead)")
-                    .font(Font.app(.label, .semibold).monospacedDigit())
+                    .appFont(.label, .semibold)
+                    .monospacedDigit()
                     .foregroundStyle(.secondary)
             }
             if store.status.behind > 0 {
                 Text("↓\(store.status.behind)")
-                    .font(Font.app(.label, .semibold).monospacedDigit())
+                    .appFont(.label, .semibold)
+                    .monospacedDigit()
                     .foregroundStyle(.secondary)
             }
 
@@ -191,6 +194,7 @@ struct RepositorySwitcherPopover: View {
                         .appFont(.caption)
                 }
                 .buttonStyle(.plain)
+                .accessibilityLabel("Clear repository filter")
                 .pointingHandCursor()
             }
         }
@@ -223,6 +227,8 @@ struct RepositorySwitcherPopover: View {
         }
     }
 
+    private static let cachedFolderIcon: NSImage = NSWorkspace.shared.icon(for: .folder)
+
     private func repositoryRow(_ url: URL) -> some View {
         let isCurrent = url.standardizedFileURL == store.repo.url.standardizedFileURL
         let isOpenInTab = !isCurrent && openURLs.contains(url.standardizedFileURL)
@@ -232,7 +238,7 @@ struct RepositorySwitcherPopover: View {
         return HStack(spacing: Spacing.l) {
             Button { switchTo(url) } label: {
                 HStack(spacing: Spacing.l) {
-                    Image(nsImage: NSWorkspace.shared.icon(forFile: url.path))
+                    Image(nsImage: Self.cachedFolderIcon)
                         .resizable()
                         .interpolation(.high)
                         .frame(width: 24, height: 24)
@@ -443,6 +449,7 @@ struct BranchSwitcherPopover: View {
                         .appFont(.caption)
                 }
                 .buttonStyle(.plain)
+                .accessibilityLabel("Clear branch filter")
                 .pointingHandCursor()
             }
         }
@@ -523,12 +530,14 @@ struct BranchSwitcherPopover: View {
 
                 if ref.ahead > 0 {
                     Text("↑\(ref.ahead)")
-                        .font(Font.app(.micro, .medium).monospacedDigit())
+                        .appFont(.micro, .medium)
+                        .monospacedDigit()
                         .foregroundStyle(.secondary)
                 }
                 if ref.behind > 0 {
                     Text("↓\(ref.behind)")
-                        .font(Font.app(.micro, .medium).monospacedDigit())
+                        .appFont(.micro, .medium)
+                        .monospacedDigit()
                         .foregroundStyle(.secondary)
                 }
                 if ref.isCurrent {
