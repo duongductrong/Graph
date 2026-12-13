@@ -43,15 +43,26 @@ enum AskpassWire {
     }
 
     /// One message per line. Nil when the peer closed first or sent more than a prompt could be.
+    /// Buffered because the askpass protocol is strictly half-duplex (one request line, then wait for reply).
     static func readLine(from fd: Int32) -> Data? {
+        let maxBytes = 65_536
         var line = Data()
-        var byte: UInt8 = 0
-        while line.count < 65_536 {
-            let n = read(fd, &byte, 1)
+        var chunk = [UInt8](repeating: 0, count: 4_096)
+        while line.count <= maxBytes {
+            let n = chunk.withUnsafeMutableBytes { buf in
+                read(fd, buf.baseAddress!, buf.count)
+            }
             if n < 0, errno == EINTR { continue }
-            guard n == 1 else { return nil }
-            if byte == UInt8(ascii: "\n") { return line }
-            line.append(byte)
+            guard n > 0 else { return nil }
+            let slice = chunk[0..<n]
+            if let nlIndex = slice.firstIndex(of: UInt8(ascii: "\n")) {
+                let prefixCount = nlIndex - slice.startIndex
+                guard line.count + prefixCount < maxBytes else { return nil }
+                line.append(contentsOf: slice[slice.startIndex..<nlIndex])
+                return line
+            }
+            guard line.count + n < maxBytes else { return nil }
+            line.append(contentsOf: slice)
         }
         return nil
     }

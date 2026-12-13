@@ -107,4 +107,40 @@ enum GraphCLIParser {
         let exists = FileManager.default.fileExists(atPath: path, isDirectory: &isDir)
         return (exists, isDir.boolValue)
     }
+
+    static func defaultRealpath(_ path: String) -> String? {
+        guard let raw = realpath(path, nil) else { return nil }
+        defer { free(raw) }
+        return String(cString: raw)
+    }
+
+    /// Resolves the enclosing `.app` bundle for the `graph` CLI binary (e.g. when invoked through a `/usr/local/bin/graph` symlink).
+    static func enclosingAppBundleURL(
+        executablePath: String,
+        currentDirectory: String = FileManager.default.currentDirectoryPath,
+        realpathResolver: (String) -> String? = defaultRealpath
+    ) -> URL? {
+        let trimmed = executablePath.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        let candidate: String
+        if trimmed.hasPrefix("/") {
+            candidate = trimmed
+        } else if trimmed.contains("/") {
+            candidate = URL(fileURLWithPath: currentDirectory, isDirectory: true)
+                .appendingPathComponent(trimmed).standardizedFileURL.path
+        } else {
+            candidate = trimmed
+        }
+        let resolvedPath = realpathResolver(candidate) ?? URL(fileURLWithPath: candidate).standardizedFileURL.path
+        var cursor = URL(fileURLWithPath: resolvedPath)
+        while cursor.path != "/" && !cursor.path.isEmpty {
+            let parent = cursor.deletingLastPathComponent()
+            if parent.path == cursor.path { break }
+            cursor = parent
+            if cursor.pathExtension.lowercased() == "app" {
+                return cursor
+            }
+        }
+        return nil
+    }
 }

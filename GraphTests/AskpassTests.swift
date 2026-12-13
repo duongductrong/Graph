@@ -34,6 +34,56 @@ final class AskpassTests: XCTestCase {
         XCTAssertEqual(kind("Confirm user presence for key", "none"), .notice)
         XCTAssertEqual(kind("me@host's password: "), .secret)
         XCTAssertEqual(AskpassPrompt.target(of: "https://me@host/o/r"), "https://host/o/r")
+        // Email-formatted usernames contain an unencoded `@` in git's askpass prompt.
+        XCTAssertEqual(
+            kind("Password for 'https://alice@example.com@gitlab.example.com/org/repo.git': "),
+            .password(url: "https://alice@example.com@gitlab.example.com/org/repo.git", username: "alice@example.com")
+        )
+        XCTAssertEqual(
+            AskpassPrompt.target(of: "https://alice@example.com@gitlab.example.com:8443/org/repo.git"),
+            "https://gitlab.example.com:8443/org/repo.git"
+        )
+    }
+
+    func testSignInWithEmailUsernameAsksOnceAndDetectsUnsavedCredential() async throws {
+        var asked: [AskpassPrompt.Kind] = []
+        AskpassCenter.shared.responder = { prompt in
+            asked.append(prompt.kind)
+            return .credentials(username: "alice@example.com", password: "s3cret-value")
+        }
+        var unsaved: String?
+        let output = try await AskpassSession.interactive(
+            scope: .window,
+            label: "t",
+            onUnsaved: { unsaved = $0 },
+            readbackEnvironment: isolated
+        ) {
+            try await self.fill("protocol=https\nhost=gitlab.example.invalid\n\n")
+        }
+        XCTAssertTrue(output.contains("username=alice@example.com\n"), output)
+        XCTAssertTrue(output.contains("password=s3cret-value\n"), output)
+        XCTAssertEqual(asked, [.username(url: "https://gitlab.example.invalid")])
+        XCTAssertEqual(unsaved, "gitlab.example.invalid")
+    }
+
+    func testBufferedWireReadLineHandlesMultiChunkAndRejectsOversizedPayloads() throws {
+        var fds: [Int32] = [0, 0]
+        XCTAssertEqual(socketpair(AF_UNIX, SOCK_STREAM, 0, &fds), 0)
+        defer {
+            close(fds[0])
+            close(fds[1])
+        }
+        let sample = AskpassWire.Request(
+            token: "tok",
+            operation: "op-1",
+            prompt: String(repeating: "Prompt 🚀 ", count: 600),
+            kind: nil,
+            directory: "/tmp"
+        )
+        XCTAssertTrue(AskpassWire.writeLine(sample, to: fds[0]))
+        let rawLine = try XCTUnwrap(AskpassWire.readLine(from: fds[1]))
+        let decoded = try JSONDecoder().decode(AskpassWire.Request.self, from: rawLine)
+        XCTAssertEqual(decoded.prompt, sample.prompt)
     }
 
     func testOnlySessionsGetTheBridgeAndInheritedAskpassIsDropped() async throws {

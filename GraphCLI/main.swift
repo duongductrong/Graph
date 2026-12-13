@@ -1,27 +1,25 @@
 import Darwin
 import Foundation
+import MachO
 
 // Bundled `graph` CLI helper living at `Graph.app/Contents/SharedSupport/graph`.
 // Forwards `graph quick [path]`, `graph commit [path]`, and `graph open [path]` to Graph via `graph://` URLs.
 
-private func enclosingAppBundleURL() -> URL? {
-    guard let arg0 = CommandLine.arguments.first else { return nil }
-    let resolvedPath: String
-    if let real = realpath(arg0, nil) {
-        defer { free(real) }
-        resolvedPath = String(cString: real)
-    } else {
-        resolvedPath = URL(fileURLWithPath: arg0).standardizedFileURL.path
-    }
-
-    var cursor = URL(fileURLWithPath: resolvedPath)
-    for _ in 0..<6 {
-        cursor = cursor.deletingLastPathComponent()
-        if cursor.pathExtension == "app" {
-            return cursor
+private func currentExecutablePath() -> String? {
+    var size: UInt32 = 0
+    _ = _NSGetExecutablePath(nil, &size)
+    if size > 0 {
+        var buffer = [CChar](repeating: 0, count: Int(size))
+        if _NSGetExecutablePath(&buffer, &size) == 0 {
+            return String(cString: buffer)
         }
     }
-    return nil
+    return CommandLine.arguments.first
+}
+
+private func enclosingAppBundleURL() -> URL? {
+    guard let exe = currentExecutablePath() else { return nil }
+    return GraphCLIParser.enclosingAppBundleURL(executablePath: exe)
 }
 
 private func appVersion(bundleURL: URL?) -> String {
