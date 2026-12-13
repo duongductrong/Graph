@@ -1,14 +1,14 @@
 import { createServerFn } from '@tanstack/react-start'
-import fs from 'node:fs/promises'
-import path from 'node:path'
-import { withBase } from '~/lib/base'
+
+const RELEASES_URL = 'https://github.com/duongductrong/Graph/releases'
+export const LATEST_RELEASE_URL = `${RELEASES_URL}/latest`
+const APPCAST_URL = 'https://raw.githubusercontent.com/duongductrong/Graph/updates/appcast.xml'
 
 export interface ReleaseMeta {
   version: string
   build: string
   minMacOS: string
-  downloadUrl: string
-  comingSoon: boolean
+  downloadUrl: string | null
   copyright: string
   changelogEntries: Array<{
     version: string
@@ -22,8 +22,7 @@ const FALLBACK_META: ReleaseMeta = {
   version: '1.0.0',
   build: '1',
   minMacOS: 'macOS 14+',
-  downloadUrl: withBase('/changelog'),
-  comingSoon: true,
+  downloadUrl: null,
   copyright: '© 2026 Trong Duong',
   changelogEntries: [
     {
@@ -45,68 +44,47 @@ const FALLBACK_META: ReleaseMeta = {
   ],
 }
 
-const RELEASE_API = 'https://api.github.com/repos/duongductrong/Graph/releases/latest'
-const DOWNLOAD_PREFIX = 'https://github.com/duongductrong/Graph/releases/download/'
-type PublishedRelease = Pick<ReleaseMeta, 'version' | 'downloadUrl' | 'comingSoon'>
-let cachedRelease: { expiresAt: number; value: PublishedRelease | null } | undefined
+type PublishedRelease = Pick<ReleaseMeta, 'version' | 'build' | 'minMacOS'> & {
+  downloadUrl: string
+}
+let cachedRelease: PublishedRelease | null = null
+let refreshAfter = 0
 
-async function latestPublishedRelease(): Promise<PublishedRelease | null> {
-  if (cachedRelease && Date.now() < cachedRelease.expiresAt) return cachedRelease.value
+function stableRelease(appcast: string): PublishedRelease | null {
+  // The release tooling writes items newest first, with a channel tag on beta builds.
+  const feed = appcast.replace(/<!\[CDATA\[[\s\S]*?\]\]>|<!--[\s\S]*?-->/g, '')
+  for (const [, item] of feed.matchAll(/<item>([\s\S]*?)<\/item>/g)) {
+    if (item.includes('<sparkle:channel>')) continue
 
-  let value: PublishedRelease | null = null
-  try {
-    const response = await fetch(RELEASE_API, {
-      headers: { Accept: 'application/vnd.github+json', 'User-Agent': 'graph-website' },
-      signal: AbortSignal.timeout(4000),
-    })
-    if (response.ok) {
-      const release = (await response.json()) as {
-        tag_name?: string
-        assets?: Array<{ name?: string; browser_download_url?: string }>
-      }
-      const version = release.tag_name?.match(/^v(\d+\.\d+\.\d+)$/)?.[1]
-      const asset = release.assets?.find((item) => item.name === `Graph-${version}.dmg`)
-      if (version && asset?.browser_download_url?.startsWith(DOWNLOAD_PREFIX)) {
-        value = { version, downloadUrl: asset.browser_download_url, comingSoon: false }
-      }
-    }
-  } catch {
-    // Keep the source link available when GitHub is temporarily unavailable.
+    const version = item.match(/<sparkle:shortVersionString>\s*(\d+\.\d+\.\d+)\s*<\/sparkle:shortVersionString>/)?.[1]
+    const build = item.match(/<sparkle:version>\s*(\d+)\s*<\/sparkle:version>/)?.[1]
+    const macOS = item.match(/<sparkle:minimumSystemVersion>\s*(\d+(?:\.\d+)*)\s*<\/sparkle:minimumSystemVersion>/)?.[1]
+    const downloadUrl = item.match(/<enclosure\b[^>]*\surl="([^"]+)"/)?.[1]
+    if (!version || !build || !macOS || downloadUrl !== `${RELEASES_URL}/download/v${version}/Graph-${version}.dmg`) continue
+
+    return { version, build, minMacOS: `macOS ${macOS.replace(/(?:\.0)+$/, '')}+`, downloadUrl }
   }
-  cachedRelease = { expiresAt: Date.now() + 5 * 60_000, value }
-  return value
+  return null
 }
 
-// ponytail: reads parent project.yml once per SSR request; cache or bundle JSON if deployed standalone without repo root.
-export const getReleaseMeta = createServerFn({ method: 'GET' }).handler(
-  async (): Promise<ReleaseMeta> => {
-    let projectMeta = FALLBACK_META
-    try {
-      const projectYmlPath = path.resolve(process.cwd(), '../project.yml')
-      const raw = await fs.readFile(projectYmlPath, 'utf8')
-      const version =
-        raw.match(/MARKETING_VERSION:\s*"([^"]+)"/)?.[1] ??
-        FALLBACK_META.version
-      const build =
-        raw.match(/CURRENT_PROJECT_VERSION:\s*"([^"]+)"/)?.[1] ??
-        FALLBACK_META.build
-      const macOS =
-        raw.match(/macOS:\s*"([^"]+)"/)?.[1]?.replace(/\.0$/, '') ?? '14'
-      const copyright =
-        raw.match(/INFOPLIST_KEY_NSHumanReadableCopyright:\s*"([^"]+)"/)?.[1] ??
-        FALLBACK_META.copyright
+async function latestPublishedRelease(): Promise<PublishedRelease | null> {
+  if (Date.now() < refreshAfter) return cachedRelease
 
-      projectMeta = {
-        ...FALLBACK_META,
-        version,
-        build,
-        minMacOS: `macOS ${macOS}+`,
-        copyright,
-      }
-    } catch {
-      projectMeta = FALLBACK_META
+  try {
+    const response = await fetch(APPCAST_URL, { signal: AbortSignal.timeout(4000) })
+    const release = response.ok ? stableRelease(await response.text()) : null
+    if (release) {
+      cachedRelease = release
+      refreshAfter = Date.now() + 5 * 60_000
+      return release
     }
-    const published = await latestPublishedRelease()
-    return { ...projectMeta, ...published }
-  },
+  } catch {
+    // Keep serving the last known release while the feed is unavailable.
+  }
+  refreshAfter = Date.now() + 30_000
+  return cachedRelease
+}
+
+export const getReleaseMeta = createServerFn({ method: 'GET' }).handler(
+  async (): Promise<ReleaseMeta> => ({ ...FALLBACK_META, ...await latestPublishedRelease() }),
 )

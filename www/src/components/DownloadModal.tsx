@@ -11,7 +11,7 @@ import { Link } from '@tanstack/react-router'
 import { useThemeToggle } from '~/components/Chrome'
 import { withBase } from '~/lib/base'
 import { GraphAppIcon } from '~/components/Icons'
-import type { ReleaseMeta } from '~/lib/release'
+import { LATEST_RELEASE_URL, type ReleaseMeta } from '~/lib/release'
 
 interface DownloadModalContextValue {
   openDownloadModal: (meta: ReleaseMeta) => void
@@ -46,12 +46,7 @@ export function DownloadModalProvider({ children }: { children: ReactNode }) {
 
     setActiveMeta(meta)
 
-    if (
-      !meta.comingSoon &&
-      meta.downloadUrl &&
-      meta.downloadUrl.startsWith('http') &&
-      typeof document !== 'undefined'
-    ) {
+    if (meta.downloadUrl && typeof document !== 'undefined') {
       const link = document.createElement('a')
       link.href = meta.downloadUrl
       link.rel = 'noreferrer'
@@ -202,13 +197,13 @@ function DownloadModal({
         <div className="px-6 sm:px-9 pt-6 sm:pt-8 pb-6">
           <div className="flex items-center justify-between gap-4 mb-3">
             <div className="inline-flex items-center gap-2 text-[13px] font-medium text-[var(--ink-muted)]">
-              {meta.comingSoon ? (
+              {!meta.downloadUrl ? (
                 <>
                   <span
                     className="w-2 h-2 rounded-full bg-amber-500 shrink-0"
                     aria-hidden="true"
                   />
-                  <span>Coming soon</span>
+                  <span>Download on GitHub</span>
                 </>
               ) : (
                 <>
@@ -252,21 +247,15 @@ function DownloadModal({
           </h2>
 
           <p className="mt-2.5 mb-0 text-[14.5px] leading-[1.55] text-[var(--ink-body)] max-w-[660px]">
-            {meta.comingSoon ? (
-              <>
-                <span className="font-medium text-[var(--ink)]">
-                  Graph {meta.version} for {meta.minMacOS} (Universal)
-                </span>
-                <span className="mx-2 text-[var(--ink-faint)]">·</span>
-                <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full text-[12px] font-medium bg-amber-500/12 text-amber-700 dark:text-amber-300 align-baseline">
-                  Coming soon
-                </span>
-                <span className="mx-2 text-[var(--ink-faint)]">·</span>
-                <span>
-                  Public signed <code>.dmg</code> builds are not distributed yet.
-                  Once Graph ships, installation will take these three steps.
-                </span>
-              </>
+            {!meta.downloadUrl ? (
+              <a
+                href={LATEST_RELEASE_URL}
+                target="_blank"
+                rel="noreferrer"
+                className="text-[var(--ink)] underline underline-offset-3 hover:opacity-80"
+              >
+                Get the latest Graph download on GitHub
+              </a>
             ) : (
               <>
                 <span className="font-medium text-[var(--ink)]">
@@ -326,7 +315,7 @@ function DownloadModal({
                 </div>
               </div>
               <div className="mt-3 px-2.5 py-1 rounded-[6px] bg-[var(--ink)] text-[var(--paper)] font-mono text-[11px] tracking-[-0.01em] shadow-xs">
-                Graph-v{meta.version}.dmg
+                {meta.downloadUrl ? `Graph-${meta.version}.dmg` : 'Graph.dmg'}
               </div>
             </div>
 
@@ -448,22 +437,12 @@ function DownloadModal({
               up to date when a new version ships.
             </p>
             <div className="flex flex-wrap items-center gap-2">
-              {meta.comingSoon ? (
-                <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full font-mono text-[11.5px] bg-[color-mix(in_srgb,var(--ink)_6%,transparent)] text-[var(--ink)]">
-                  <span
-                    className="w-1.5 h-1.5 rounded-full bg-amber-500"
-                    aria-hidden="true"
-                  />
-                  Distribution coming soon
-                </span>
-              ) : (
-                <span>
-                  Bundled CLI:{' '}
-                  <code className="px-1.5 py-0.5 rounded bg-[color-mix(in_srgb,var(--ink)_6%,transparent)] text-[var(--ink)] text-[12px]">
-                    graph open
-                  </code>
-                </span>
-              )}
+              <span>
+                Bundled CLI:{' '}
+                <code className="px-1.5 py-0.5 rounded bg-[color-mix(in_srgb,var(--ink)_6%,transparent)] text-[var(--ink)] text-[12px]">
+                  graph open
+                </code>
+              </span>
               <span className="text-[var(--ink-faint)]">·</span>
               <Link
                 to="/changelog"

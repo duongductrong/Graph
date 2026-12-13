@@ -54,7 +54,7 @@ export function OpenSourceSection({ meta }: { meta: ReleaseMeta }) {
               className="btn-pill btn-pill-sm border-0 bg-[var(--ink)] text-[var(--paper)] hover:opacity-90"
             >
               <ArrowDownIcon className="w-3.5 h-3.5" />
-              <span>{meta.comingSoon ? 'Release coming soon' : 'Download Graph'}</span>
+              <span>Download Graph</span>
             </button>
             <a
               href={OPEN_SOURCE.repoUrl}
