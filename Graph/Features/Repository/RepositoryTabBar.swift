@@ -57,6 +57,7 @@ struct RepositoryTabBar: View {
     @Bindable var workspace: WorkspaceStore
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.appearance) private var appearance
     @Namespace private var tabGlassNamespace
     @State private var drag: TabDrag?
     /// Falls back to false even when the gesture is cancelled, which skips `onEnded`.
@@ -69,6 +70,14 @@ struct RepositoryTabBar: View {
     private static let stripAnimation = Animation.snappy(duration: 0.2)
     private static let liftScale: CGFloat = 1.04
     private static let stripSpace = "repositoryTabStrip"
+
+    private var scaledTabHeight: CGFloat {
+        max(Sizing.tabHeight, round(Sizing.tabHeight * CGFloat(appearance.uiScale)))
+    }
+
+    private var scaledTabBarHeight: CGFloat {
+        max(Sizing.tabBarHeight, scaledTabHeight + (Sizing.tabBarHeight - Sizing.tabHeight))
+    }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -116,8 +125,7 @@ struct RepositoryTabBar: View {
                 newTabButton
             }
             .padding(.horizontal, Spacing.l)
-            .padding(.vertical, Spacing.xs)
-            .frame(minHeight: Sizing.tabBarHeight)
+            .frame(height: scaledTabBarHeight)
 
             Rectangle()
                 .fill(Color.primary.opacity(0.08))
@@ -246,8 +254,7 @@ struct RepositoryTabBar: View {
             TabCloseButton(visible: showsClose) { workspace.closeTab(tab.id) }
         }
         .padding(.horizontal, Spacing.xl)
-        .padding(.vertical, Spacing.xxs)
-        .frame(minHeight: Sizing.tabHeight)
+        .frame(height: scaledTabHeight)
         .containerRelativeFrame(.horizontal) { length, _ in tabWidth(in: length) }
         .background {
             if isDragged && !isActive {
