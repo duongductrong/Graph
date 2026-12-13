@@ -793,6 +793,7 @@ final class InlineCommitMetadataView: NSView {
     )
 
     private var hasBody = false
+    private var currentScale: CGFloat = 1.0
 
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
@@ -814,6 +815,7 @@ final class InlineCommitMetadataView: NSView {
         onSelectParent: @escaping (String) -> Void,
         onCopySHA: @escaping () -> Void
     ) {
+        currentScale = uiScale
         func sz(_ base: CGFloat) -> CGFloat { uiScale == 1 ? base : (base * uiScale).rounded() }
         authorNameLabel.font = .systemFont(ofSize: sz(AppFont.subtitle.size), weight: .semibold)
         dateLabel.font = .systemFont(ofSize: sz(AppFont.detail.size), weight: .regular)
@@ -857,28 +859,36 @@ final class InlineCommitMetadataView: NSView {
         let innerW = max(100, width - 6)
         var y = Self.paddingTop
 
+        let s = max(1.0, currentScale)
+        let avatarSide = round(Self.avatarSize * s)
+        let nameH = round(19 * s)
+        let dateH = round(15 * s)
+
         // 1. Author block, as in CommitDetailView: name, then email and date in secondary.
-        avatarView.frame = CGRect(x: 0, y: y, width: Self.avatarSize, height: Self.avatarSize)
-        let textX = Self.avatarSize + 10
+        avatarView.frame = CGRect(x: 0, y: y, width: avatarSide, height: avatarSide)
+        let textX = avatarSide + 10
         let textW = max(60, innerW - textX)
-        authorNameLabel.frame = CGRect(x: textX, y: y - 1, width: textW, height: 19)
-        dateLabel.frame = CGRect(x: textX, y: y + 19, width: textW, height: 15)
-        y += Self.avatarSize + 10
+        authorNameLabel.frame = CGRect(x: textX, y: y - 1, width: textW, height: nameH)
+        dateLabel.frame = CGRect(x: textX, y: y + nameH, width: textW, height: dateH)
+        y += max(avatarSide, nameH + dateH) + 10
 
         divider.frame = CGRect(x: 0, y: y, width: innerW, height: 1)
         y += 1 + 9
 
         // 2. Labeled rows, as in CommitDetailView: "Commit" + SHA with copy, "Parent(s)" + accent capsules.
-        let rowH: CGFloat = 18
-        let valueX = Self.labelColumnWidth + 8
+        let captionH = round(14 * s)
+        let rowH = max(round(18 * s), captionH + 4)
+        let measuredLabelW = ceil(max(commitCaptionLabel.intrinsicContentSize.width, parentCaptionLabel.intrinsicContentSize.width)) + 4
+        let labelColW = max(round(Self.labelColumnWidth * s), measuredLabelW)
+        let valueX = labelColW + 8
         let valueW = max(40, innerW - valueX)
-        commitCaptionLabel.frame = CGRect(x: 0, y: y + 2, width: Self.labelColumnWidth, height: 14)
+        commitCaptionLabel.frame = CGRect(x: 0, y: y + floor((rowH - captionH) * 0.5), width: labelColW, height: captionH)
         shaChip.frame = CGRect(x: valueX, y: y, width: shaChip.idealWidth(maxWidth: valueW), height: rowH)
         y += rowH
 
         if !parentButtons.isEmpty {
             y += 8
-            parentCaptionLabel.frame = CGRect(x: 0, y: y + 2, width: Self.labelColumnWidth, height: 14)
+            parentCaptionLabel.frame = CGRect(x: 0, y: y + floor((rowH - captionH) * 0.5), width: labelColW, height: captionH)
             var chipX = valueX
             for btn in parentButtons {
                 let sz = btn.intrinsicContentSize
