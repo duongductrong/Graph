@@ -196,6 +196,9 @@ export function TopNav({ meta }: { meta: ReleaseMeta; alwaysVisible?: boolean })
                 {item.label}
               </Link>
             ))}
+            <Link to="/docs" className="nav-link" activeProps={{ className: 'nav-link is-active' }}>
+              Docs
+            </Link>
             <Link to="/changelog" className="nav-link" activeProps={{ className: 'nav-link is-active' }}>
               Changelog
             </Link>
@@ -256,6 +259,9 @@ export function TopNav({ meta }: { meta: ReleaseMeta; alwaysVisible?: boolean })
                 {item.label}
               </Link>
             ))}
+            <Link to="/docs" className="nav-link" onClick={() => setMenuOpen(false)}>
+              Docs
+            </Link>
             <Link to="/changelog" className="nav-link" onClick={() => setMenuOpen(false)}>
               Changelog
             </Link>
@@ -313,6 +319,11 @@ export function Footer({ meta }: { meta: ReleaseMeta }) {
             <li>
               <Link to="/" hash="workflow" className={footerLink}>
                 Workflow
+              </Link>
+            </li>
+            <li>
+              <Link to="/docs" className={footerLink}>
+                Docs
               </Link>
             </li>
             <li>
