@@ -1,61 +1,73 @@
 @import 'tailwindcss';
 
 /* ============================================================
-   Default Theme: Light (Graph native macOS neutral canvas)
+   Tokens — bright, airy light canvas (default)
+   Inspired by Snapzy: white page, one centered column, semibold
+   lead sentences with muted run-on copy, near-square controls.
    ============================================================ */
 :root {
   --paper: #ffffff;
-  --ink: #12151f;
-  --ink-2: color-mix(in srgb, var(--ink) 56%, transparent);
-  --ink-body: color-mix(in oklab, var(--ink) 58%, var(--paper));
-  --ink-muted: color-mix(in oklab, var(--ink) 48%, var(--paper));
-  --ink-faint: color-mix(in oklab, var(--ink) 38%, var(--paper));
-  --rule: rgba(18, 21, 31, 0.11);
+  --ink: #0f1115;
+  --ink-2: color-mix(in oklab, var(--ink) 52%, var(--paper));
+  --ink-body: color-mix(in oklab, var(--ink) 66%, var(--paper));
+  --ink-muted: color-mix(in oklab, var(--ink) 52%, var(--paper));
+  --ink-faint: color-mix(in oklab, var(--ink) 40%, var(--paper));
+  --rule: #e7e8ec;
+  --rule-strong: #d9dbe1;
 
-  --pane: color-mix(in srgb, var(--ink) 3%, var(--paper));
-  --pane-pitch: #12151e;
-  --pane-dark: #171b26;
-  --pane-deep: #1e2330;
+  /* Surfaces */
+  --pane: #f6f7f9;
+  --pane-hover: #f0f1f4;
+  --surface: #ffffff;
+  --chip: #f1f2f5;
+  --chip-hover: #e8e9ee;
 
-  --pane-gap: 6px;
-  --pane-radius: 14px;
-  --pane-inset: clamp(24px, 4.4vw, 65px);
-  --row-h: clamp(640px, calc(100svh - 60px), 888px);
+  /* Brand */
+  --brand: #0022ff;
+  --brand-soft: #eef1ff;
+  --brand-ink: #1733f0;
 
-  --font-sans: 'Inter', -apple-system, BlinkMacSystemFont, 'Helvetica Neue',
-    Helvetica, Arial, sans-serif;
-  --font-ui: -apple-system, BlinkMacSystemFont, 'SF Pro Text', 'SF Pro',
-    system-ui, sans-serif;
-  --font-mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, 'SF Mono', Menlo,
+  /* Shape */
+  --radius-control: 4px;
+  --radius-card: 6px;
+  --radius-stage: 8px;
+
+  --font-sans: 'Geist', -apple-system, BlinkMacSystemFont, 'SF Pro Text',
+    system-ui, 'Helvetica Neue', Arial, sans-serif;
+  --font-mono: 'Geist Mono', ui-monospace, SFMono-Regular, 'SF Mono', Menlo,
     Consolas, monospace;
 
-  --text-prose: clamp(1.125rem, 0.42vw + 1.06rem, 1.5rem);
-  --brand-blue: #0022ff;
+  --shadow-float: 0 4px 24px rgb(15 17 21 / 0.06);
+  --shadow-card: 0 1px 2px rgb(15 17 21 / 0.04);
+  --shadow-card-hover: 0 8px 28px -10px rgb(15 17 21 / 0.12);
+
+  /* Legacy alias kept for the download modal & icons */
+  --brand-blue: var(--brand);
 }
 
-/* Optional Dark Theme toggle (Graph macOS cool midnight-slate canvas) */
 html[data-theme='dark'] {
-  --paper: #141822;
-  --ink: #eef2f9;
-  --ink-2: color-mix(in srgb, var(--ink) 62%, transparent);
-  --ink-body: color-mix(in oklab, var(--ink) 62%, var(--paper));
-  --ink-muted: color-mix(in oklab, var(--ink) 50%, var(--paper));
-  --ink-faint: color-mix(in oklab, var(--ink) 38%, var(--paper));
-  --rule: rgba(238, 242, 249, 0.12);
-  --pane: #1c212e;
-  color-scheme: dark;
-}
+  --paper: #0f1117;
+  --ink: #eef1f7;
+  --ink-2: color-mix(in oklab, var(--ink) 56%, var(--paper));
+  --ink-body: color-mix(in oklab, var(--ink) 72%, var(--paper));
+  --ink-muted: color-mix(in oklab, var(--ink) 56%, var(--paper));
+  --ink-faint: color-mix(in oklab, var(--ink) 40%, var(--paper));
+  --rule: rgb(255 255 255 / 0.08);
+  --rule-strong: rgb(255 255 255 / 0.14);
 
-/* Always-dark showcase cards matched to Graph.app's dark Liquid Glass slate */
-.dark-surface {
-  --paper: #141822;
-  --ink: #eef2f9;
-  --ink-2: color-mix(in srgb, #eef2f9 62%, transparent);
-  --ink-body: color-mix(in oklab, #eef2f9 62%, #141822);
-  --ink-muted: color-mix(in oklab, #eef2f9 50%, #141822);
-  --ink-faint: color-mix(in oklab, #eef2f9 38%, #141822);
-  --rule: rgba(238, 242, 249, 0.12);
-  color: var(--ink);
+  --pane: #161922;
+  --pane-hover: #1b1f2a;
+  --surface: #13161e;
+  --chip: rgb(255 255 255 / 0.06);
+  --chip-hover: rgb(255 255 255 / 0.1);
+
+  --brand: #4d6bff;
+  --brand-soft: rgb(77 107 255 / 0.14);
+  --brand-ink: #8ea0ff;
+
+  --shadow-float: 0 8px 32px rgb(0 0 0 / 0.45);
+  --shadow-card: 0 1px 2px rgb(0 0 0 / 0.3);
+  --shadow-card-hover: 0 12px 32px -12px rgb(0 0 0 / 0.6);
   color-scheme: dark;
 }
 
@@ -73,6 +85,7 @@ html {
   -moz-osx-font-smoothing: grayscale;
   text-rendering: optimizeLegibility;
   scroll-behavior: smooth;
+  scroll-padding-top: 96px;
   color-scheme: light;
 }
 
@@ -84,21 +97,27 @@ body {
   transition: background-color 0.25s ease, color 0.25s ease;
 }
 
+::selection {
+  background: color-mix(in srgb, var(--brand) 22%, transparent);
+}
+
 code,
 pre,
 .font-mono {
   font-family: var(--font-mono);
 }
 
-.font-ui {
-  font-family: var(--font-ui);
+:focus-visible {
+  outline: 2px solid var(--brand);
+  outline-offset: 2px;
 }
 
+@layer components {
 /* ============================================================
-   App Icon Theme Switching (Default Light vs Dark)
+   App icon theme switching
    ============================================================ */
 .brand-mark {
-  color: var(--brand-blue);
+  color: var(--brand);
 }
 
 html[data-theme='dark'] .brand-mark {
@@ -118,69 +137,105 @@ html[data-theme='dark'] .app-icon-dark {
 }
 
 /* ============================================================
-   Floating Centered Pill Header (slides down after hero)
+   Page column
    ============================================================ */
-.graph-nav {
-  position: fixed;
-  top: 14px;
-  left: 0;
-  right: 0;
-  z-index: 60;
-  display: flex;
-  justify-content: center;
-  padding: 0 14px;
-  pointer-events: none;
+.page-container {
+  width: 100%;
+  max-width: 80rem;
+  margin-inline: auto;
+  padding-inline: 1.5rem;
 }
 
-.graph-nav-pill {
-  height: 50px;
-  max-width: 100%;
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
-  padding: 0 7px 0 16px;
-  border-radius: 9999px;
-  background: color-mix(in srgb, var(--paper) 82%, transparent);
-  backdrop-filter: blur(22px) saturate(1.6);
-  -webkit-backdrop-filter: blur(22px) saturate(1.6);
-  box-shadow:
-    inset 0 1px 0 rgba(255, 255, 255, 0.72),
-    0 0 0 1px color-mix(in srgb, var(--ink) 10%, transparent),
-    0 14px 36px -12px rgba(10, 14, 28, 0.2),
-    0 4px 12px -4px rgba(10, 14, 28, 0.08);
-  transform: translateY(-20px) scale(0.97);
+@media (min-width: 768px) {
+  .page-container {
+    padding-inline: 2rem;
+  }
+}
+
+/* ============================================================
+   Brand hand-off — one lockup that docks from hero into header
+   ============================================================ */
+.brand-part {
+  display: inline-block;
+  transform-origin: 0 0;
+  will-change: transform;
+}
+
+.brand-slot-header,
+.brand-slot-hero {
+  transition: opacity 0.16s ease;
+}
+
+/* With a hero on the page, the header slot waits until the brand docks. */
+html:has(.brand-slot-hero):not([data-brand='docked']) .brand-slot-header,
+html[data-brand='docked'] .brand-slot-hero {
   opacity: 0;
   pointer-events: none;
-  transition:
-    transform 0.36s cubic-bezier(0.22, 1, 0.36, 1),
-    opacity 0.24s ease;
+  transition: none;
 }
 
-html[data-theme='dark'] .graph-nav-pill {
-  background: color-mix(in srgb, #1a2030 80%, transparent);
-  box-shadow:
-    inset 0 1px 0 rgba(255, 255, 255, 0.14),
-    0 0 0 1px rgba(238, 242, 249, 0.14),
-    0 18px 42px -12px rgba(0, 0, 0, 0.62),
-    0 4px 12px -4px rgba(0, 0, 0, 0.36);
+/* While flying back down, ride above the floating header bar. */
+.brand-slot-hero.is-morphing {
+  position: relative;
+  z-index: 90;
 }
 
-.graph-nav.is-visible .graph-nav-pill,
-.graph-nav-static .graph-nav-pill {
-  transform: translateY(0) scale(1);
-  opacity: 1;
+/* ============================================================
+   Floating header (always visible, white card)
+   ============================================================ */
+.site-header {
+  position: fixed;
+  inset-inline: 0;
+  top: 0;
+  z-index: 80;
+  display: flex;
+  justify-content: center;
+  pointer-events: none;
+}
+
+.site-header-bar {
   pointer-events: auto;
+  margin-top: 12px;
+  width: calc(100% - 24px);
+  max-width: 960px;
+  height: 56px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 0 10px 0 12px;
+  border-radius: var(--radius-control);
+  background: color-mix(in srgb, var(--paper) 88%, transparent);
+  backdrop-filter: blur(20px) saturate(1.6);
+  -webkit-backdrop-filter: blur(20px) saturate(1.6);
+  border: 1px solid transparent;
+  transition:
+    border-color 0.2s ease,
+    box-shadow 0.2s ease,
+    background-color 0.2s ease;
 }
 
-.graph-nav-link {
+@media (min-width: 640px) {
+  .site-header-bar {
+    margin-top: 20px;
+    width: calc(100% - 40px);
+  }
+}
+
+.site-header.is-floating .site-header-bar {
+  border-color: var(--rule);
+  box-shadow: var(--shadow-float);
+}
+
+.nav-link {
+  display: inline-flex;
   align-items: center;
-  gap: 4px;
-  height: 32px;
-  padding: 0 11px;
-  border-radius: 9999px;
-  font-size: 13.5px;
-  letter-spacing: -0.01em;
-  color: var(--ink-body);
+  height: 36px;
+  padding: 0 10px;
+  border-radius: var(--radius-control);
+  font-size: 14px;
+  font-weight: 500;
+  color: var(--ink-muted);
   text-decoration: none;
   white-space: nowrap;
   transition:
@@ -188,60 +243,189 @@ html[data-theme='dark'] .graph-nav-pill {
     background-color 0.18s ease;
 }
 
-.graph-nav-link:hover {
+.nav-link:hover {
   color: var(--ink);
-  background: color-mix(in srgb, var(--ink) 7%, transparent);
+  background: var(--chip);
 }
 
-.graph-nav-link.is-active {
+.nav-link.is-active {
   color: var(--ink);
+}
+
+.icon-btn {
+  width: 36px;
+  height: 36px;
+  display: grid;
+  place-items: center;
+  border: 0;
+  border-radius: var(--radius-control);
+  background: transparent;
+  color: var(--ink-muted);
+  cursor: pointer;
+  transition:
+    color 0.18s ease,
+    background-color 0.18s ease;
+}
+
+.icon-btn:hover {
+  color: var(--ink);
+  background: var(--chip);
+}
+
+/* ============================================================
+   Buttons — near-square, calm, high contrast
+   ============================================================ */
+.btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  height: 44px;
+  padding: 0 18px;
+  border: 1px solid transparent;
+  border-radius: var(--radius-control);
+  font-family: inherit;
+  font-size: 14px;
   font-weight: 500;
-  background: color-mix(in srgb, var(--ink) 8%, transparent);
+  letter-spacing: -0.005em;
+  line-height: 1;
+  text-decoration: none;
+  white-space: nowrap;
+  cursor: pointer;
+  user-select: none;
+  transition:
+    background-color 0.18s ease,
+    border-color 0.18s ease,
+    color 0.18s ease,
+    box-shadow 0.18s ease,
+    transform 0.12s ease;
 }
 
-/* ============================================================
-   Full-Bleed Bento Page Shell
-   ============================================================ */
-.bento-page {
-  display: flex;
-  flex-direction: column;
-  gap: var(--pane-gap);
-  padding: var(--pane-gap);
-  width: 100%;
+.btn:active {
+  transform: translateY(1px);
 }
 
-.bento-card {
-  position: relative;
-  border-radius: var(--pane-radius);
+.btn svg {
+  flex-shrink: 0;
+}
+
+.btn-primary {
+  background: var(--ink);
+  color: var(--paper);
+}
+
+.btn-primary:hover {
+  background: color-mix(in oklab, var(--ink) 84%, var(--paper));
+  box-shadow: 0 6px 18px -8px color-mix(in srgb, var(--ink) 45%, transparent);
+}
+
+.btn-secondary {
+  background: var(--chip);
+  color: var(--ink);
+}
+
+.btn-secondary:hover {
+  background: var(--chip-hover);
+}
+
+.btn-outline {
+  background: var(--surface);
+  border-color: var(--rule-strong);
+  color: var(--ink);
+}
+
+.btn-outline:hover {
   background: var(--pane);
-  overflow: hidden;
 }
 
-.bento-card-pitch {
-  background: var(--pane-pitch);
+.btn-sm {
+  height: 36px;
+  padding: 0 12px;
+  font-size: 13.5px;
 }
 
-.bento-card-dark {
-  background: var(--pane-dark);
+.btn-lg {
+  height: 48px;
+  padding: 0 20px;
+  font-size: 15px;
 }
 
-.bento-card-deep {
-  background: var(--pane-deep);
+/* Small inline tag/chip */
+.chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 28px;
+  padding: 0 10px;
+  border-radius: var(--radius-control);
+  background: var(--chip);
+  color: var(--ink-body);
+  font-size: 12.5px;
+  font-weight: 500;
+  white-space: nowrap;
 }
 
-.bento-inset {
-  padding: var(--pane-inset);
+.chip-outline {
+  background: transparent;
+  box-shadow: inset 0 0 0 1px var(--rule-strong);
+}
+
+.chip-brand {
+  background: var(--brand-soft);
+  color: var(--brand-ink);
+}
+
+.dot-brand {
+  width: 6px;
+  height: 6px;
+  border-radius: 999px;
+  background: var(--brand);
+  flex-shrink: 0;
 }
 
 /* ============================================================
-   Signature Run-In Editorial Typography
+   Typography — semibold lead sentence, muted run-on copy
    ============================================================ */
-.run-in {
-  font-size: var(--text-prose);
-  line-height: 1.32;
-  letter-spacing: -0.015em;
+.lead-heading {
+  margin: 0;
+  max-width: 48rem;
+  font-size: clamp(1.5rem, 1.1rem + 1.2vw, 2rem);
+  line-height: 1.3;
+  letter-spacing: -0.025em;
+  font-weight: 600;
+  color: var(--ink);
+  text-wrap: pretty;
+}
+
+.lead-heading .muted,
+.run-in p,
+.run-in .muted {
   font-weight: 400;
-  color: var(--ink-body);
+  color: var(--ink-muted);
+}
+
+.hero-title {
+  margin: 0;
+  font-size: clamp(1.625rem, 1.15rem + 1.5vw, 2.25rem);
+  line-height: 1.28;
+  letter-spacing: -0.028em;
+  font-weight: 600;
+  color: var(--ink);
+  text-wrap: pretty;
+}
+
+.hero-title .muted {
+  font-weight: 400;
+  color: var(--ink-muted);
+}
+
+/* Run-in paragraph used inside cards */
+.run-in {
+  font-size: clamp(1.0625rem, 0.98rem + 0.3vw, 1.25rem);
+  line-height: 1.45;
+  letter-spacing: -0.015em;
+  color: var(--ink);
+  text-wrap: pretty;
 }
 
 .run-in h2,
@@ -249,7 +433,7 @@ html[data-theme='dark'] .graph-nav-pill {
 .run-in strong {
   display: inline;
   font-size: inherit;
-  font-weight: 400;
+  font-weight: 600;
   color: var(--ink);
 }
 
@@ -258,654 +442,355 @@ html[data-theme='dark'] .graph-nav-pill {
   margin: 0;
 }
 
-.run-in code {
+.run-in code,
+.feature-item code,
+.prose-code code {
   font-family: var(--font-mono);
-  font-size: 0.88em;
+  font-size: 0.86em;
   font-weight: 500;
-  letter-spacing: -0.025em;
+  padding: 0.08em 0.35em;
+  border-radius: 3px;
+  background: var(--chip);
   color: var(--ink);
 }
 
-/* ============================================================
-   Expanding Download Pill & Secondary Pills
-   ============================================================ */
-.btn-download {
-  position: relative;
+.eyebrow {
+  margin: 0;
   display: inline-flex;
   align-items: center;
-  gap: 9px;
-  height: 46px;
-  padding: 0 22px 0 18px;
-  border-radius: 999px;
-  background: var(--ink);
-  color: var(--paper);
-  font-size: 19px;
+  gap: 8px;
+  font-size: 13px;
   font-weight: 500;
-  letter-spacing: -0.027em;
-  text-decoration: none;
-  white-space: nowrap;
-  cursor: pointer;
-  transition: transform 0.32s cubic-bezier(0.32, 0.72, 0, 1),
-    padding 0.32s cubic-bezier(0.32, 0.72, 0, 1),
-    box-shadow 0.32s cubic-bezier(0.32, 0.72, 0, 1);
+  color: var(--ink-muted);
 }
 
-.btn-download .dl-icon-wrap {
-  position: relative;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 24px;
-  height: 24px;
-  transition: transform 0.32s cubic-bezier(0.32, 0.72, 0, 1);
-}
-
-.btn-download .dl-icon-wrap::before {
-  content: '';
-  position: absolute;
-  inset: -2px;
-  border-radius: 999px;
-  background: color-mix(in srgb, var(--paper) 16%, transparent);
-  transform: scale(0.4);
-  opacity: 0;
-  transition: transform 0.32s cubic-bezier(0.32, 0.72, 0, 1),
-    opacity 0.25s ease;
-}
-
-.btn-download:hover {
-  padding-left: 24px;
-  padding-right: 26px;
-  box-shadow: 0 12px 28px -10px color-mix(in srgb, var(--ink) 32%, transparent);
-}
-
-.btn-download:hover .dl-icon-wrap::before {
-  transform: scale(1);
-  opacity: 1;
-}
-
-.btn-download:hover .dl-icon-wrap svg {
-  transform: translateY(1.5px);
-}
-
-.btn-download .dl-icon-wrap svg {
-  transition: transform 0.32s cubic-bezier(0.32, 0.72, 0, 1);
-}
-
-.btn-pill {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  gap: 7px;
-  height: 46px;
-  padding: 0 22px;
-  border-radius: 999px;
-  font-size: 19px;
-  font-weight: 400;
-  letter-spacing: -0.02em;
-  text-decoration: none;
-  white-space: nowrap;
-  cursor: pointer;
-  transition: background-color 0.2s ease, color 0.2s ease,
-    border-color 0.2s ease, transform 0.2s ease;
-}
-
-.btn-pill-secondary {
-  background: color-mix(in srgb, var(--ink) 6%, transparent);
-  color: color-mix(in srgb, var(--ink) 74%, transparent);
-}
-
-.btn-pill-secondary:hover {
-  background: color-mix(in srgb, var(--ink) 11%, transparent);
+.text-link {
   color: var(--ink);
+  text-decoration: underline;
+  text-decoration-color: color-mix(in srgb, var(--ink) 30%, transparent);
+  text-underline-offset: 4px;
+  transition: text-decoration-color 0.18s ease;
 }
 
-.btn-pill-sm {
-  height: 36px;
-  padding: 0 15px;
-  font-size: 14px;
-  letter-spacing: -0.01em;
-}
-
-.btn-pill-nav {
-  height: 36px;
-  padding: 0 15px 0 13px;
-  font-size: 13.5px;
-  font-weight: 500;
-  letter-spacing: -0.015em;
-  background: var(--ink);
-  color: var(--paper);
-  border-radius: 999px;
-  text-decoration: none;
-  white-space: nowrap;
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  transition: opacity 0.18s ease, transform 0.18s ease;
-}
-
-.btn-pill-nav:hover {
-  opacity: 0.88;
-}
-
-.btn-pill-outline {
-  height: 32px;
-  padding: 0 13px;
-  border-radius: 999px;
-  font-size: 13.5px;
-  color: var(--ink-body);
-  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--ink) 14%, transparent);
-  background: transparent;
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
+.text-link:hover {
+  text-decoration-color: var(--ink);
 }
 
 /* ============================================================
-   Hero 2-Panel Bento (macOS Desktop-First Split)
+   Cards & stages
    ============================================================ */
-.hero-grid {
-  display: grid;
-  grid-template-columns: minmax(350px, 430px) minmax(0, 1fr);
-  gap: var(--pane-gap);
-  min-height: var(--row-h);
+.card {
+  position: relative;
+  border-radius: var(--radius-card);
+  background: var(--pane);
+  overflow: hidden;
 }
 
-@media (max-width: 960px) {
-  .hero-grid {
-    grid-template-columns: 1fr;
-    min-height: auto;
-  }
-  .hero-desktop-panel {
-    min-height: 540px;
-  }
+.card-outline {
+  background: var(--surface);
+  border: 1px solid var(--rule);
+  box-shadow: var(--shadow-card);
 }
 
-.wallpaper-stage {
+/* Bright Graph-cobalt sky wallpaper behind real app screenshots */
+.sky-stage {
   position: relative;
   overflow: hidden;
-  background: #1d57e8;
-}
-
-/* Signature Graph Brand macOS Wallpaper (Light Default):
-   Electric Cobalt (#0022ff) → Luminous Azure → Glacial Ice-Sky */
-.wallpaper-layer {
-  position: absolute;
-  inset: 0;
-  pointer-events: none;
+  border-radius: var(--radius-stage);
   background:
-    radial-gradient(74% 64% at 14% 88%, rgba(0, 34, 255, 0.92) 0%, rgba(16, 74, 240, 0.52) 48%, transparent 74%),
-    radial-gradient(66% 58% at 86% 14%, rgba(182, 226, 255, 0.92) 0%, rgba(114, 186, 255, 0.42) 52%, transparent 76%),
-    radial-gradient(62% 72% at 54% 48%, rgba(36, 114, 255, 0.72) 0%, transparent 70%),
-    radial-gradient(52% 48% at 12% 16%, rgba(110, 178, 255, 0.65) 0%, transparent 70%),
-    linear-gradient(132deg, #5298ff 0%, #1c58f0 44%, #0932cc 76%, #052299 100%);
+    radial-gradient(60% 55% at 82% 8%, rgb(255 255 255 / 0.85) 0%, rgb(214 236 255 / 0.5) 38%, transparent 70%),
+    radial-gradient(55% 45% at 10% 18%, rgb(232 244 255 / 0.9) 0%, transparent 70%),
+    radial-gradient(80% 70% at 22% 100%, rgb(0 52 255 / 0.85) 0%, rgb(36 102 255 / 0.4) 50%, transparent 78%),
+    radial-gradient(70% 60% at 92% 96%, rgb(24 84 255 / 0.75) 0%, transparent 72%),
+    linear-gradient(180deg, #bfe0ff 0%, #7fb6ff 38%, #3a78ff 72%, #1745f0 100%);
 }
 
-/* Seamless panoramic continuation across the 6px seam into the right Hero bento */
-.wallpaper-layer-right {
-  background:
-    radial-gradient(72% 62% at -14% 16%, rgba(176, 222, 255, 0.88) 0%, rgba(102, 176, 255, 0.42) 54%, transparent 76%),
-    radial-gradient(78% 72% at 92% 88%, rgba(0, 34, 255, 0.95) 0%, rgba(8, 44, 210, 0.55) 50%, transparent 76%),
-    radial-gradient(60% 60% at 32% 52%, rgba(42, 128, 255, 0.68) 0%, transparent 72%),
-    linear-gradient(138deg, #69b2ff 0%, #2464f2 46%, #0a34cf 80%, #051f8c 100%);
-}
-
-/* Dark Theme Brand Wallpaper: Deep Midnight Sapphire + Electric Cobalt + Glacial Cyan */
-html[data-theme='dark'] .wallpaper-stage {
-  background: #06102d;
-}
-
-html[data-theme='dark'] .wallpaper-layer {
-  background:
-    radial-gradient(72% 68% at 18% 86%, rgba(0, 34, 255, 0.78) 0%, rgba(10, 48, 190, 0.36) 52%, transparent 76%),
-    radial-gradient(60% 56% at 84% 16%, rgba(44, 152, 255, 0.56) 0%, rgba(18, 86, 224, 0.24) 54%, transparent 76%),
-    radial-gradient(58% 66% at 48% 42%, rgba(14, 66, 210, 0.48) 0%, transparent 70%),
-    linear-gradient(135deg, #0b1f5c 0%, #07143b 48%, #040b24 100%);
-}
-
-html[data-theme='dark'] .wallpaper-layer-right {
-  background:
-    radial-gradient(68% 58% at -16% 18%, rgba(44, 152, 255, 0.52) 0%, rgba(16, 76, 206, 0.24) 54%, transparent 76%),
-    radial-gradient(74% 72% at 88% 86%, rgba(0, 34, 255, 0.72) 0%, rgba(8, 42, 178, 0.35) 52%, transparent 76%),
-    linear-gradient(142deg, #0d266e 0%, #071642 50%, #040a22 100%);
-}
-
-/* Subtle architectural macOS Liquid Glass wave refraction sheen */
-.wallpaper-stage::after {
+.sky-stage::before {
+  /* soft cloud banks */
   content: '';
   position: absolute;
   inset: 0;
   pointer-events: none;
   background:
-    radial-gradient(110% 75% at 50% 0%, rgba(255, 255, 255, 0.18), transparent 56%),
-    linear-gradient(160deg, rgba(255, 255, 255, 0.08) 0%, transparent 38%, rgba(0, 12, 64, 0.14) 100%);
+    radial-gradient(26% 14% at 18% 46%, rgb(255 255 255 / 0.55), transparent 70%),
+    radial-gradient(30% 12% at 70% 40%, rgb(255 255 255 / 0.45), transparent 70%),
+    radial-gradient(22% 10% at 48% 58%, rgb(255 255 255 / 0.3), transparent 70%);
+  filter: blur(6px);
 }
 
-/* Authentic macOS 26 Liquid Glass Dock (mirrors macOS Sequoia/Tahoe proportions) */
-.mac-dock {
-  display: inline-flex;
-  align-items: center;
-  gap: 13px;
-  padding: 9px 15px 11px;
-  border-radius: 26px;
-  background: rgba(255, 255, 255, 0.22);
-  backdrop-filter: blur(28px) saturate(1.65);
-  -webkit-backdrop-filter: blur(28px) saturate(1.65);
-  box-shadow:
-    inset 0 1px 0 rgba(255, 255, 255, 0.48),
-    inset 0 0 0 1px rgba(255, 255, 255, 0.26),
-    0 22px 44px -12px rgba(3, 14, 62, 0.42);
+html[data-theme='dark'] .sky-stage {
+  background:
+    radial-gradient(60% 55% at 82% 8%, rgb(110 160 255 / 0.4) 0%, transparent 70%),
+    radial-gradient(80% 70% at 22% 100%, rgb(0 40 230 / 0.75) 0%, rgb(20 60 200 / 0.3) 50%, transparent 78%),
+    radial-gradient(70% 60% at 92% 96%, rgb(30 80 240 / 0.55) 0%, transparent 72%),
+    linear-gradient(180deg, #1a2f6e 0%, #12245a 45%, #0b1a4a 100%);
 }
 
-html[data-theme='dark'] .mac-dock {
-  background: rgba(18, 32, 82, 0.34);
-  box-shadow:
-    inset 0 1px 0 rgba(255, 255, 255, 0.28),
-    inset 0 0 0 1px rgba(255, 255, 255, 0.16),
-    0 22px 44px -12px rgba(0, 0, 0, 0.58);
+html[data-theme='dark'] .sky-stage::before {
+  opacity: 0.25;
 }
 
-.dock-item {
+/* Quiet neutral stage for single screenshots */
+.soft-stage {
   position: relative;
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  transition: transform 0.22s cubic-bezier(0.22, 1, 0.36, 1);
+  overflow: hidden;
+  border-radius: var(--radius-stage);
+  background:
+    radial-gradient(80% 70% at 30% 0%, color-mix(in srgb, var(--brand) 7%, transparent), transparent 70%),
+    var(--pane);
 }
 
-.dock-item:hover {
-  transform: translateY(-4px) scale(1.08);
-}
-
-.dock-dot {
-  position: absolute;
-  bottom: -6px;
-  width: 4px;
-  height: 4px;
-  border-radius: 999px;
-  background: rgba(255, 255, 255, 0.9);
-  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.35);
-}
-
-.dock-divider {
-  width: 1px;
-  height: 36px;
-  margin: 0 2px;
-  background: rgba(255, 255, 255, 0.32);
-}
-
-/* Real macOS Screenshot Framing */
+/* Real macOS screenshot framing */
 .real-shot {
   display: block;
   width: 100%;
   height: auto;
-  border-radius: 13px;
+  border-radius: 12px;
   box-shadow:
-    0 44px 88px -24px rgba(0, 0, 0, 0.55),
-    0 14px 32px -10px rgba(0, 0, 0, 0.35),
-    0 0 0 0.5px rgba(255, 255, 255, 0.18);
+    0 30px 60px -24px rgb(10 20 60 / 0.42),
+    0 10px 24px -12px rgb(10 20 60 / 0.25),
+    0 0 0 0.5px rgb(0 0 0 / 0.12);
 }
 
-.real-shot-light {
+.real-shot-soft {
   display: block;
   width: 100%;
   height: auto;
-  border-radius: 13px;
+  border-radius: 12px;
   box-shadow:
-    0 34px 72px -20px rgba(0, 0, 0, 0.18),
-    0 10px 24px -8px rgba(0, 0, 0, 0.1),
-    0 0 0 0.5px rgba(0, 0, 0, 0.08);
+    0 24px 48px -22px rgb(15 17 21 / 0.28),
+    0 0 0 0.5px rgb(0 0 0 / 0.1);
 }
 
-/* ============================================================
-   2-Column Split & Subgrid Pair Rows
-   ============================================================ */
-.split-row {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
-  gap: var(--pane-gap);
-  min-height: var(--row-h);
-}
-
-.pair-row {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
-  gap: var(--pane-gap);
-}
-
-.open-source-row {
-  display: grid;
-  grid-template-columns: minmax(340px, 0.82fr) minmax(0, 1.18fr);
-  gap: var(--pane-gap);
-}
-
-.open-source-intro,
-.open-source-features {
-  min-height: clamp(560px, 62vw, 720px);
-}
-
-@media (max-width: 960px) {
-  .open-source-row {
-    grid-template-columns: 1fr;
+@keyframes shotIn {
+  from {
+    opacity: 0;
+    transform: translateY(8px) scale(0.99);
   }
-
-  .open-source-intro,
-  .open-source-features {
-    min-height: 0;
+  to {
+    opacity: 1;
+    transform: none;
   }
 }
 
-.pair-card {
-  display: grid;
-  grid-row: span 2;
-  grid-template-rows: subgrid;
-  min-height: var(--row-h);
+.shot-in {
+  animation: shotIn 0.45s cubic-bezier(0.22, 1, 0.36, 1) both;
 }
 
-@media (max-width: 960px) {
-  .split-row,
-  .pair-row {
-    grid-template-columns: 1fr;
-    min-height: auto;
-  }
-  .pair-card {
-    grid-row: auto;
-    grid-template-rows: auto auto;
-    min-height: auto;
-  }
-}
-
-/* ============================================================
-   Dot-Grid Stage
-   ============================================================ */
-.dot-stage {
-  background-color: #151924;
-  background-image: radial-gradient(
-    circle,
-    rgba(216, 228, 250, 0.09) 1px,
-    transparent 1px
-  );
-  background-size: 20px 20px;
-}
-
-/* ============================================================
-   3D Layered Graph Icon Stack (using official AppIcon layers)
-   ============================================================ */
-.icon-stack {
+/* Showcase tab rail with progress */
+.showcase-tab {
   position: relative;
-  width: 220px;
-  height: 220px;
-  display: grid;
-  place-items: center;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 16px 0 0;
+  border: 0;
+  background: transparent;
+  text-align: left;
   cursor: pointer;
+  font-family: inherit;
+  color: var(--ink-muted);
+  transition: color 0.2s ease;
 }
 
-.icon-stack-layer {
-  position: absolute;
-  width: 152px;
-  height: 152px;
-  border-radius: 36px;
-  transition: transform 1.15s cubic-bezier(0.22, 1, 0.36, 1),
-    box-shadow 1.15s cubic-bezier(0.22, 1, 0.36, 1);
-}
-
-.icon-stack-layer.layer-3 {
-  transform: translateY(34px) scaleY(0.76) rotate(45deg);
-  background: linear-gradient(145deg, #1b2248, #0e132c);
-  box-shadow:
-    inset 0 1px 1px rgba(138, 176, 255, 0.28),
-    0 24px 44px -10px rgba(0, 18, 92, 0.42);
-}
-
-.icon-stack-layer.layer-2 {
-  transform: translateY(14px) scaleY(0.76) rotate(45deg);
-  background: linear-gradient(145deg, #2748d9, #1028a8);
-  box-shadow:
-    inset 0 1px 1.5px rgba(170, 200, 255, 0.42),
-    0 22px 42px -12px rgba(0, 34, 255, 0.36);
-}
-
-.icon-stack-layer.layer-1 {
-  transform: translateY(-8px) scaleY(0.76) rotate(45deg);
-  background: linear-gradient(155deg, #ffffff 0%, #f1f2f5 100%);
-  box-shadow:
-    inset 0 1.5px 2px rgba(255, 255, 255, 0.95),
-    0 26px 52px -10px rgba(0, 34, 255, 0.32),
-    0 0 0 1px rgba(0, 0, 0, 0.06);
-  display: grid;
-  place-items: center;
-}
-
-html[data-theme='dark'] .icon-stack-layer.layer-1 {
-  background: linear-gradient(155deg, #2a2c2e 0%, #17181a 100%);
-  box-shadow:
-    inset 0 1.5px 2px rgba(255, 255, 255, 0.22),
-    0 26px 52px -10px rgba(0, 0, 0, 0.72),
-    0 0 0 1px rgba(255, 255, 255, 0.12);
-}
-
-.icon-stack:hover .icon-stack-layer.layer-3 {
-  transform: translateY(52px) scaleY(0.76) rotate(45deg);
-}
-
-.icon-stack:hover .icon-stack-layer.layer-2 {
-  transform: translateY(18px) scaleY(0.76) rotate(45deg);
-}
-
-.icon-stack:hover .icon-stack-layer.layer-1 {
-  transform: translateY(-28px) scaleY(0.76) rotate(45deg);
-}
-
-/* ============================================================
-   CSS 3D Perspective macOS Tool Icon Wall (Section 7)
-   ============================================================ */
-.tool-wall-stage {
-  perspective: 1250px;
-  perspective-origin: 64% 42%;
-}
-
-.tool-wall-plane {
-  position: absolute;
-  top: 22px;
-  right: 44px;
-  display: grid;
-  grid-template-columns: repeat(4, 124px);
-  gap: 18px;
-  padding: 24px;
-  transform-style: preserve-3d;
-  transform-origin: 54% 42%;
-  transform: rotateX(40deg) rotateY(-13deg) rotateZ(27deg);
-}
-
-@media (max-width: 1023px) {
-  .tool-wall-stage {
-    perspective: 1000px;
-    perspective-origin: 50% 45%;
-  }
-
-  .tool-wall-plane {
-    top: -12px;
-    right: auto;
-    left: 50%;
-    grid-template-columns: repeat(4, 92px);
-    gap: 14px;
-    padding: 18px;
-    transform-origin: 50% 42%;
-    transform: translateX(-48%) rotateX(38deg) rotateY(-10deg) rotateZ(22deg);
-  }
-}
-
-.tool-socket {
-  position: relative;
-  width: 124px;
-  height: 124px;
-  border-radius: 30px;
-  display: grid;
-  place-items: center;
-  transform-style: preserve-3d;
-  background: rgba(12, 15, 24, 0.34);
-  box-shadow:
-    inset 0 1px 0 rgba(226, 236, 255, 0.075),
-    inset 0 0 0 1px rgba(226, 236, 255, 0.06),
-    inset 0 -8px 18px rgba(6, 8, 14, 0.42);
-  transition:
-    background-color 0.32s ease,
-    box-shadow 0.32s ease;
-}
-
-@media (max-width: 1023px) {
-  .tool-socket {
-    width: 92px;
-    height: 92px;
-    border-radius: 23px;
-  }
-}
-
-.tool-socket-empty {
-  background: rgba(12, 15, 24, 0.22);
-  box-shadow:
-    inset 0 1px 0 rgba(226, 236, 255, 0.045),
-    inset 0 0 0 1px rgba(226, 236, 255, 0.036);
-  opacity: 0.78;
-}
-
-.tool-socket-filled {
-  cursor: pointer;
-}
-
-.tool-socket-filled::before {
+.showcase-tab::before {
   content: '';
   position: absolute;
-  inset: -6px;
-  border-radius: 34px;
-  background: radial-gradient(
-    circle at 50% 50%,
-    var(--icon-glow, rgba(255, 255, 255, 0.22)),
-    transparent 68%
-  );
-  opacity: 0.28;
-  transform: translateZ(1px);
-  transition: opacity 0.34s ease, transform 0.34s ease;
-  pointer-events: none;
+  inset: 0 0 auto 0;
+  height: 2px;
+  background: var(--rule);
 }
 
-.tool-socket-shadow {
+.showcase-tab .progress {
   position: absolute;
-  width: 82%;
-  height: 82%;
-  border-radius: 24px;
-  background: rgba(0, 0, 0, 0.68);
-  filter: blur(14px);
-  transform: translate3d(5px, 12px, 2px) scale(0.92);
-  transition:
-    transform 0.4s cubic-bezier(0.22, 1, 0.36, 1),
-    opacity 0.4s ease,
-    filter 0.4s ease;
-  pointer-events: none;
+  inset: 0 auto auto 0;
+  height: 2px;
+  width: 0;
+  background: var(--ink);
 }
 
-.tool-keycap {
-  position: relative;
-  width: 104px;
-  height: 104px;
-  transform-style: preserve-3d;
-  transform: translateZ(var(--icon-lift, 20px));
-  transition: transform 0.42s cubic-bezier(0.22, 1, 0.36, 1),
-    filter 0.32s ease;
-  filter: drop-shadow(0 12px 16px rgba(0, 0, 0, 0.45));
+.showcase-tab.is-active {
+  color: var(--ink);
 }
 
-@media (max-width: 1023px) {
-  .tool-keycap {
-    width: 78px;
-    height: 78px;
+.showcase-tab.is-active .progress {
+  animation: tabProgress var(--slide-ms, 7000ms) linear forwards;
+}
+
+.showcase-tab.is-active.is-paused .progress {
+  animation: none;
+  width: 100%;
+}
+
+@keyframes tabProgress {
+  from {
+    width: 0;
+  }
+  to {
+    width: 100%;
   }
 }
 
-.tool-label {
-  position: absolute;
-  bottom: -14px;
-  left: 50%;
-  padding: 4px 10px;
-  border-radius: 999px;
-  background: rgba(19, 23, 34, 0.9);
-  backdrop-filter: blur(12px);
-  -webkit-backdrop-filter: blur(12px);
-  box-shadow:
-    inset 0 0 0 1px rgba(226, 236, 255, 0.16),
-    0 10px 22px rgba(5, 8, 16, 0.58);
-  font-size: 11.5px;
-  font-weight: 500;
-  letter-spacing: -0.01em;
-  color: #eef2f9;
-  white-space: nowrap;
-  opacity: 0;
-  pointer-events: none;
-  transform: translate(-50%, 6px) translateZ(48px);
-  transition:
-    opacity 0.24s ease,
-    transform 0.32s cubic-bezier(0.22, 1, 0.36, 1);
-}
-
-.tool-socket-filled:hover {
-  background: rgba(226, 236, 255, 0.048);
-  box-shadow:
-    inset 0 1px 0 rgba(226, 236, 255, 0.16),
-    inset 0 0 0 1px rgba(226, 236, 255, 0.13),
-    inset 0 -8px 18px rgba(6, 8, 14, 0.36);
-}
-
-.tool-socket-filled:hover::before {
-  opacity: 0.92;
-  transform: translateZ(2px) scale(1.06);
-}
-
-.tool-socket-filled:hover .tool-keycap {
-  transform: translateZ(calc(var(--icon-lift, 20px) + 22px)) scale(1.06);
-  filter: drop-shadow(0 24px 28px rgba(0, 0, 0, 0.56));
-}
-
-.tool-socket-filled:hover .tool-socket-shadow {
-  transform: translate3d(10px, 22px, 2px) scale(0.84);
-  filter: blur(20px);
-  opacity: 0.56;
-}
-
-.tool-socket-filled:hover .tool-label {
-  opacity: 1;
-  transform: translate(-50%, 0) translateZ(56px);
-}
-
 /* ============================================================
-   Vision Dot Pill
+   Feature grid (Snapzy-style)
    ============================================================ */
-.vision-pill {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  padding: 2px 10px 2px 8px;
-  border-radius: 999px;
-  background: color-mix(in srgb, var(--ink) 7%, transparent);
+.feature-item {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.feature-item p {
+  margin: 0;
+  font-size: 14.5px;
+  line-height: 1.55;
+  color: var(--ink-muted);
+  text-wrap: pretty;
+}
+
+.feature-item p strong {
+  font-weight: 600;
   color: var(--ink);
-  font-size: 13px;
-  text-decoration: none;
-  vertical-align: baseline;
-  transition: background-color 0.2s ease;
 }
 
-.vision-pill:hover {
-  background: color-mix(in srgb, var(--ink) 13%, transparent);
+.feature-icon {
+  width: 22px;
+  height: 22px;
+  color: var(--ink);
 }
 
-.vision-dot {
-  width: 7px;
-  height: 7px;
-  border-radius: 999px;
-  background: linear-gradient(135deg, #0022ff, #1f87f2 55%, #38d6ff);
+/* Workflow list */
+.workflow-item {
+  border-top: 1px solid var(--rule);
+}
+
+.workflow-item:last-child {
+  border-bottom: 1px solid var(--rule);
+}
+
+.workflow-trigger {
+  width: 100%;
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 18px 0;
+  border: 0;
+  background: transparent;
+  text-align: left;
+  font-family: inherit;
+  font-size: 15.5px;
+  font-weight: 500;
+  line-height: 1.45;
+  letter-spacing: -0.01em;
+  color: var(--ink-muted);
+  cursor: pointer;
+  transition: color 0.18s ease;
+}
+
+.workflow-trigger:hover,
+.workflow-item.is-open .workflow-trigger {
+  color: var(--ink);
+}
+
+.plus-mark {
   flex-shrink: 0;
+  width: 26px;
+  height: 26px;
+  display: grid;
+  place-items: center;
+  border-radius: var(--radius-control);
+  border: 1px solid var(--rule);
+  background: var(--surface);
+  font-size: 18px;
+  font-weight: 300;
+  line-height: 1;
+  color: var(--ink-muted);
+  transition: transform 0.2s ease;
+}
+
+.is-open > * > .plus-mark,
+.workflow-item.is-open .plus-mark,
+details[open] .plus-mark {
+  transform: rotate(45deg);
+}
+
+/* Tool icon tiles */
+.tool-tile {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
+  padding: 18px 8px 14px;
+  border-radius: var(--radius-card);
+  background: var(--surface);
+  border: 1px solid var(--rule);
+  transition:
+    transform 0.25s cubic-bezier(0.22, 1, 0.36, 1),
+    box-shadow 0.25s ease;
+}
+
+.tool-tile:hover {
+  transform: translateY(-3px);
+  box-shadow: var(--shadow-card-hover);
+}
+
+.tool-tile img {
+  width: 64px;
+  height: 64px;
+  object-fit: contain;
+  filter: drop-shadow(0 6px 10px rgb(0 0 0 / 0.16));
+}
+
+.tool-tile span {
+  font-size: 12.5px;
+  font-weight: 500;
+  color: var(--ink-body);
+  white-space: nowrap;
+}
+
+/* FAQ */
+.faq-item {
+  border-radius: var(--radius-control);
+  background: var(--pane);
+  transition: background-color 0.18s ease;
+}
+
+.faq-item:hover,
+.faq-item[open] {
+  background: var(--pane-hover);
+}
+
+.faq-item summary {
+  list-style: none;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  min-height: 68px;
+  padding: 14px 20px;
+  font-size: 16px;
+  font-weight: 500;
+  letter-spacing: -0.012em;
+  color: var(--ink);
+  cursor: pointer;
+}
+
+.faq-item summary::-webkit-details-marker {
+  display: none;
+}
+
+.faq-item .faq-answer {
+  margin: 0;
+  padding: 0 20px 22px;
+  max-width: 680px;
+  font-size: 15px;
+  line-height: 1.6;
+  color: var(--ink-muted);
 }
 
 /* ============================================================
-   Download / Install Modal
+   Download / Install modal
    ============================================================ */
 @keyframes modalFadeIn {
   from {
@@ -935,14 +820,14 @@ html[data-theme='dark'] .icon-stack-layer.layer-1 {
   align-items: center;
   justify-content: center;
   padding: 16px;
-  background: rgba(10, 13, 22, 0.56);
+  background: rgb(15 17 21 / 0.36);
   backdrop-filter: blur(8px);
   -webkit-backdrop-filter: blur(8px);
   animation: modalFadeIn 0.2s ease both;
 }
 
 html[data-theme='dark'] .download-modal-backdrop {
-  background: rgba(4, 7, 15, 0.72);
+  background: rgb(4 7 15 / 0.7);
 }
 
 .download-modal-surface {
@@ -952,19 +837,18 @@ html[data-theme='dark'] .download-modal-backdrop {
   overflow-y: auto;
   background: var(--paper);
   color: var(--ink);
-  border-radius: 20px;
+  border-radius: var(--radius-stage);
   border: 1px solid var(--rule);
   box-shadow:
-    0 32px 80px -18px rgba(8, 12, 24, 0.34),
-    0 12px 28px -8px rgba(8, 12, 24, 0.14);
+    0 32px 80px -18px rgb(8 12 24 / 0.28),
+    0 12px 28px -8px rgb(8 12 24 / 0.1);
   animation: modalPopIn 0.24s cubic-bezier(0.22, 1, 0.36, 1) both;
 }
 
 html[data-theme='dark'] .download-modal-surface {
   box-shadow:
-    inset 0 1px 0 rgba(255, 255, 255, 0.08),
-    0 36px 90px -16px rgba(0, 0, 0, 0.72),
-    0 12px 30px -8px rgba(0, 0, 0, 0.48);
+    inset 0 1px 0 rgb(255 255 255 / 0.06),
+    0 36px 90px -16px rgb(0 0 0 / 0.72);
 }
 
 .download-step-stage {
@@ -978,20 +862,21 @@ html[data-theme='dark'] .download-modal-surface {
 }
 
 .mac-mini-window {
-  background: var(--paper);
+  background: var(--surface);
   border: 1px solid var(--rule);
-  border-radius: 12px;
+  border-radius: 10px;
   box-shadow:
-    0 14px 32px -10px rgba(10, 14, 28, 0.14),
-    0 4px 10px -4px rgba(10, 14, 28, 0.06);
+    0 14px 32px -10px rgb(10 14 28 / 0.14),
+    0 4px 10px -4px rgb(10 14 28 / 0.06);
 }
 
 html[data-theme='dark'] .mac-mini-window {
-  background: #222838;
+  background: #1d212c;
   box-shadow:
-    inset 0 1px 0 rgba(255, 255, 255, 0.06),
-    0 16px 36px -10px rgba(0, 0, 0, 0.56),
-    0 4px 10px -4px rgba(0, 0, 0, 0.34);
+    inset 0 1px 0 rgb(255 255 255 / 0.06),
+    0 16px 36px -10px rgb(0 0 0 / 0.56);
+}
+
 }
 
 @media (prefers-reduced-motion: reduce) {

@@ -22,7 +22,7 @@ export const Route = createRootRoute({
           'Graph is a free, open-source native Git client for macOS 14+ and Liquid Glass on macOS 26. 120 Hz commit graphs, full-history search, blame, reflog recovery, submodules, 3-way merge, Quick Commit, and local AI.',
       },
       { name: 'theme-color', content: '#ffffff', media: '(prefers-color-scheme: light)' },
-      { name: 'theme-color', content: '#141822', media: '(prefers-color-scheme: dark)' },
+      { name: 'theme-color', content: '#0f1117', media: '(prefers-color-scheme: dark)' },
       { property: 'og:title', content: 'Graph — The native macOS Git client' },
       {
         property: 'og:description',
@@ -58,7 +58,7 @@ export const Route = createRootRoute({
       },
       {
         rel: 'stylesheet',
-        href: 'https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&family=JetBrains+Mono:wght@400;500;600&display=swap',
+        href: 'https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600;700&family=Geist+Mono:wght@400;500&display=swap',
       },
       { rel: 'stylesheet', href: appCss },
     ],
@@ -82,7 +82,7 @@ function RootComponent() {
   )
 }
 
-const THEME_INIT_SCRIPT = `(function(){try{var k='graph-www-theme',p=localStorage.getItem(k);if(p!=='light'&&p!=='dark'&&p!=='system')p='system';var d=p==='dark'||(p==='system'&&window.matchMedia('(prefers-color-scheme: dark)').matches);var r=d?'dark':'light';document.documentElement.dataset.theme=r;document.documentElement.dataset.themePref=p;var c=d?'#141822':'#ffffff';document.querySelectorAll('meta[name="theme-color"]').forEach(function(m){m.setAttribute('content',c);m.removeAttribute('media');});}catch(e){}})();`
+const THEME_INIT_SCRIPT = `(function(){try{var k='graph-www-theme',p=localStorage.getItem(k);if(p!=='light'&&p!=='dark'&&p!=='system')p='system';var d=p==='dark'||(p==='system'&&window.matchMedia('(prefers-color-scheme: dark)').matches);var r=d?'dark':'light';document.documentElement.dataset.theme=r;document.documentElement.dataset.themePref=p;var c=d?'#0f1117':'#ffffff';document.querySelectorAll('meta[name="theme-color"]').forEach(function(m){m.setAttribute('content',c);m.removeAttribute('media');});}catch(e){}})();`
 
 function RootDocument({ children }: Readonly<{ children: ReactNode }>) {
   return (

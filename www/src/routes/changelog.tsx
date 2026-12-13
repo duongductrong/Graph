@@ -22,54 +22,57 @@ function ChangelogPage() {
 
   return (
     <>
-      <TopNav meta={meta} alwaysVisible />
-      <main className="bento-page pt-[76px]">
-        <section className="bento-card bento-inset space-y-6">
-          <div className="flex items-center gap-3 font-mono text-[12px] text-[var(--ink-faint)]">
-            <Link to="/" className="hover:text-[var(--ink)] no-underline">
+      <TopNav meta={meta} />
+      <main className="page-container pb-20 sm:pb-24 md:pb-32">
+        <section className="max-w-4xl pt-28 pb-12 sm:pt-32 md:pt-40 md:pb-16 flex flex-col gap-5">
+          <div className="flex items-center gap-2 text-[13px] text-[var(--ink-faint)]">
+            <Link to="/" className="hover:text-[var(--ink)] no-underline text-inherit">
               Graph
             </Link>
             <span>/</span>
             <span className="text-[var(--ink-body)]">Changelog</span>
           </div>
-
-          <h1 className="m-0 text-[clamp(32px,3.2vw,48px)] font-normal leading-[1.08] tracking-[-0.036em]">
-            <span className="text-[var(--ink)]">Changelog.</span>{' '}
-            <span className="text-[var(--ink-2)]">
-              Every release, shipped via signed Sparkle updates.
-            </span>
+          <h1 className="hero-title">
+            <span>Changelog. </span>
+            <span className="muted">Every release, shipped via signed Sparkle updates.</span>
           </h1>
         </section>
 
-        {meta.changelogEntries.map((entry) => (
-          <article
-            key={entry.version}
-            className="bento-card bento-inset grid grid-cols-1 lg:grid-cols-[240px_minmax(0,1fr)] gap-8"
-          >
-            <div className="space-y-2">
-              <div className="inline-flex items-center gap-2 font-mono text-[14px] text-[var(--ink)]">
-                <span className="w-2 h-2 rounded-full bg-[#1f87f2]" />
-                <span>v{entry.version}</span>
+        <div className="flex flex-col">
+          {meta.changelogEntries.map((entry) => (
+            <article
+              key={entry.version}
+              className="grid grid-cols-1 lg:grid-cols-[220px_minmax(0,1fr)] gap-6 lg:gap-12 py-10 border-t border-[var(--rule)]"
+            >
+              <div className="flex flex-col gap-2 lg:sticky lg:top-28 self-start">
+                <span className="chip chip-brand self-start font-mono">
+                  <span className="dot-brand" />v{entry.version}
+                </span>
+                <span className="text-[13px] text-[var(--ink-faint)]">
+                  {entry.date} · {meta.minMacOS}
+                </span>
               </div>
-              <div className="font-mono text-[12.5px] text-[var(--ink-faint)]">
-                {entry.date} · {meta.minMacOS}
+
+              <div className="max-w-[720px]">
+                <h2 className="m-0 text-[24px] font-semibold tracking-[-0.025em] text-[var(--ink)]">
+                  {entry.title}
+                </h2>
+                <ul className="mt-6 mb-0 p-0 list-none flex flex-col gap-4">
+                  {entry.items.map((item) => (
+                    <li key={item} className="flex gap-3 text-[15px] leading-[1.6] text-[var(--ink-muted)]">
+                      <span className="mt-[9px] w-1.5 h-1.5 rounded-full bg-[var(--ink-faint)] shrink-0" aria-hidden="true" />
+                      <span>{item}</span>
+                    </li>
+                  ))}
+                </ul>
               </div>
-            </div>
+            </article>
+          ))}
+        </div>
 
-            <div className="space-y-5 max-w-[680px]">
-              <h2 className="m-0 text-[24px] font-normal tracking-[-0.02em] text-[var(--ink)]">
-                {entry.title}
-              </h2>
-              <ul className="m-0 pl-5 space-y-3 text-[15px] leading-[1.55] text-[var(--ink-body)]">
-                {entry.items.map((item) => (
-                  <li key={item}>{item}</li>
-                ))}
-              </ul>
-            </div>
-          </article>
-        ))}
-
-        <BottomCta meta={meta} />
+        <div className="mt-16">
+          <BottomCta meta={meta} />
+        </div>
       </main>
       <Footer meta={meta} />
     </>

@@ -1,19 +1,14 @@
 import { createFileRoute } from '@tanstack/react-router'
 import { Footer, TopNav } from '~/components/Chrome'
-import { HeroSection } from '~/components/HeroSection'
-import { OpenSourceSection } from '~/components/OpenSourceSection'
+import { HeroSection, ShowcaseCarousel } from '~/components/HeroSection'
+import { FaqSection, OpenSourceSection } from '~/components/OpenSourceSection'
 import {
   BottomCta,
-  CapabilitiesGrid,
-  IntegrationsCard,
-  PlatformCraftPair,
-  StagingHistoryPair,
+  CraftPair,
+  IntegrationsSection,
+  StagingComparePair,
 } from '~/components/ShowcaseBottom'
-import {
-  IntroCard,
-  SwitcherStoryRow,
-  WorkflowCard,
-} from '~/components/ShowcaseTop'
+import { FeaturesGrid, SwitcherStory, WorkflowSection } from '~/components/ShowcaseTop'
 import { getReleaseMeta } from '~/lib/release'
 
 export const Route = createFileRoute('/')({
@@ -27,17 +22,23 @@ function HomePage() {
   return (
     <>
       <TopNav meta={meta} />
-      <main className="bento-page">
+      <main className="page-container pb-20 sm:pb-24 md:pb-32">
         <HeroSection meta={meta} />
-        <IntroCard />
-        <SwitcherStoryRow />
-        <WorkflowCard />
-        <PlatformCraftPair />
-        <StagingHistoryPair />
-        <IntegrationsCard />
-        <CapabilitiesGrid />
-        <OpenSourceSection meta={meta} />
-        <BottomCta meta={meta} />
+        <ShowcaseCarousel />
+
+        <div className="mt-24 sm:mt-28 md:mt-36 flex flex-col gap-24 sm:gap-28 md:gap-36">
+          <FeaturesGrid />
+          <WorkflowSection />
+          <div className="flex flex-col gap-4">
+            <SwitcherStory />
+            <StagingComparePair />
+            <CraftPair />
+          </div>
+          <IntegrationsSection />
+          <OpenSourceSection meta={meta} />
+          <FaqSection meta={meta} />
+          <BottomCta meta={meta} />
+        </div>
       </main>
       <Footer meta={meta} />
     </>

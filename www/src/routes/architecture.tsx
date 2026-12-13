@@ -79,37 +79,30 @@ function ArchitecturePage() {
 
   return (
     <>
-      <TopNav meta={meta} alwaysVisible />
-      <main className="bento-page pt-[76px]">
-        {/* Header Bento */}
-        <section className="bento-card bento-inset space-y-6">
-          <div className="flex items-center gap-3 font-mono text-[12px] text-[var(--ink-faint)]">
-            <Link to="/" className="hover:text-[var(--ink)] no-underline">
+      <TopNav meta={meta} />
+      <main className="page-container pb-20 sm:pb-24 md:pb-32 flex flex-col gap-4">
+        <section className="max-w-4xl pt-28 pb-12 sm:pt-32 md:pt-40 flex flex-col gap-5">
+          <div className="flex items-center gap-2 text-[13px] text-[var(--ink-faint)]">
+            <Link to="/" className="hover:text-[var(--ink)] no-underline text-inherit">
               Graph
             </Link>
             <span>/</span>
             <span className="text-[var(--ink-body)]">Architecture</span>
           </div>
-
-          <h1 className="m-0 text-[clamp(32px,3.2vw,48px)] font-normal leading-[1.08] tracking-[-0.036em] max-w-[760px]">
-            <span className="text-[var(--ink)]">Engineered for native speed.</span>{' '}
-            <span className="text-[var(--ink-2)]">
-              Clean layers, Foundation-only core, and 120 Hz scrolling.
-            </span>
+          <h1 className="hero-title">
+            <span>Engineered for native speed. </span>
+            <span className="muted">Clean layers, Foundation-only core, and 120 Hz scrolling.</span>
           </h1>
-
-          <p className="m-0 max-w-[680px] text-[16px] leading-[1.55] text-[var(--ink-body)]">
-            Graph is built in SwiftUI and AppKit for {meta.minMacOS}, driving
-            your system <code>git</code> CLI through <code>Process</code> with
-            no sandbox—so SSH keys, credential helpers, and hooks behave
-            identically to your terminal.
+          <p className="m-0 max-w-[680px] text-[16px] leading-[1.6] text-[var(--ink-muted)] prose-code">
+            Graph is built in SwiftUI and AppKit for {meta.minMacOS}, driving your system{' '}
+            <code>git</code> CLI through <code>Process</code> with no sandbox—so SSH keys,
+            credential helpers, and hooks behave identically to your terminal.
           </p>
         </section>
 
-        {/* Principles 2x2 Bento */}
-        <section className="grid grid-cols-1 md:grid-cols-2 gap-[var(--pane-gap)]">
+        <section className="grid grid-cols-1 md:grid-cols-2 gap-4">
           {PRINCIPLES.map((p) => (
-            <article key={p.title} className="bento-card bento-inset">
+            <article key={p.title} className="card p-6 sm:p-9">
               <div className="run-in">
                 <h2>{p.title}.</h2> <p>{p.body}</p>
               </div>
@@ -117,60 +110,49 @@ function ArchitecturePage() {
           ))}
         </section>
 
-        {/* Living Design System Screenshot Bento */}
-        <section className="bento-card bento-card-dark dark-surface grid grid-cols-1 lg:grid-cols-[minmax(0,0.85fr)_minmax(0,1.15fr)] items-center">
-          <div className="bento-inset space-y-5">
+        <section className="card grid grid-cols-1 lg:grid-cols-[minmax(0,0.85fr)_minmax(0,1.15fr)] items-center">
+          <div className="p-6 sm:p-9">
             <div className="run-in">
               <h2>A living Design System catalogue.</h2>{' '}
               <p>
-                Every font size, spacing token, adaptive Git tint, and Liquid
-                Glass surface is audited inside a real Debug window (
-                <code>⌥⌘D</code>) so offscreen approximations never hide real
-                glass behaviour.
+                Every font size, spacing token, adaptive Git tint, and Liquid Glass surface is
+                audited inside a real Debug window (<code>⌥⌘D</code>).
               </p>
             </div>
           </div>
-          <div className="p-6 sm:p-10 flex items-center justify-center">
+          <div className="sky-stage !rounded-none p-6 sm:p-10 flex items-center justify-center">
             <img
               src={screenshot('design-system')}
-              alt="Graph living Design System window showing typography scale and adaptive Git change colors"
-              className="real-shot max-w-[580px]"
+              alt="Graph Design System window showing typography scale and adaptive Git change colors"
+              className="real-shot relative z-10 max-w-[580px]"
             />
           </div>
         </section>
 
-        {/* Layer Rules Table Card */}
-        <section className="bento-card bento-inset space-y-8">
+        <section className="card card-outline p-6 sm:p-9 space-y-8">
           <div className="run-in max-w-[680px]">
             <h2>Strict dependency layers.</h2>{' '}
             <p>
-              <code>Core/</code> imports only Foundation so Git parsing, LCS
-              word diffs, graph lane assignment, and conflict resolution run in
-              milliseconds under unit tests without a host app.
+              <code>Core/</code> imports only Foundation so Git parsing, LCS word diffs, graph lane
+              assignment, and conflict resolution run in milliseconds under unit tests.
             </p>
           </div>
 
           <div className="overflow-x-auto">
             <table className="w-full text-left border-collapse text-[14px]">
               <thead>
-                <tr className="border-b border-[var(--rule)] font-mono text-[12px] text-[var(--ink-faint)]">
-                  <th className="py-3 pr-6 font-normal">Layer</th>
-                  <th className="py-3 pr-6 font-normal">May use</th>
-                  <th className="py-3 font-normal">Boundary</th>
+                <tr className="border-b border-[var(--rule)] text-[12.5px] text-[var(--ink-faint)]">
+                  <th className="py-3 pr-6 font-medium">Layer</th>
+                  <th className="py-3 pr-6 font-medium">May use</th>
+                  <th className="py-3 font-medium">Boundary</th>
                 </tr>
               </thead>
-              <tbody className="divide-y divide-white/[0.06]">
+              <tbody>
                 {LAYERS.map((layer) => (
-                  <tr key={layer.name}>
-                    <td className="py-4 pr-6 font-mono text-[var(--ink)] whitespace-nowrap">
-                      {layer.name}
-                    </td>
-                    <td className="py-4 pr-6 text-[var(--ink-body)] whitespace-nowrap">
-                      {layer.mayUse}
-                    </td>
-                    <td className="py-4 text-[var(--ink-muted)] leading-relaxed">
-                      {layer.rule}
-                    </td>
+                  <tr key={layer.name} className="border-b border-[var(--rule)] last:border-0">
+                    <td className="py-4 pr-6 font-mono text-[var(--ink)] whitespace-nowrap">{layer.name}</td>
+                    <td className="py-4 pr-6 text-[var(--ink-body)] whitespace-nowrap">{layer.mayUse}</td>
+                    <td className="py-4 text-[var(--ink-muted)] leading-relaxed">{layer.rule}</td>
                   </tr>
                 ))}
               </tbody>
@@ -178,7 +160,9 @@ function ArchitecturePage() {
           </div>
         </section>
 
-        <BottomCta meta={meta} />
+        <div className="mt-12">
+          <BottomCta meta={meta} />
+        </div>
       </main>
       <Footer meta={meta} />
     </>

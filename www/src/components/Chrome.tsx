@@ -1,8 +1,8 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useState, type ReactNode } from 'react'
 import { Link } from '@tanstack/react-router'
+import { HeaderBrand } from '~/components/BrandMorph'
 import { useDownloadModal } from '~/components/DownloadModal'
-import { ArrowDownIcon, GitHubIcon, GraphMark } from '~/components/Icons'
-import { withBase } from '~/lib/base'
+import { AppleIcon, GitHubIcon, GraphAppIcon } from '~/components/Icons'
 import type { ReleaseMeta } from '~/lib/release'
 import { OPEN_SOURCE, SPONSOR_LINKS } from '~/lib/sponsors'
 
@@ -12,7 +12,7 @@ export type ResolvedTheme = 'light' | 'dark'
 const THEME_STORAGE_KEY = 'graph-www-theme'
 const THEME_COLORS: Record<ResolvedTheme, string> = {
   light: '#ffffff',
-  dark: '#141822',
+  dark: '#0f1117',
 }
 
 function readStoredPreference(): ThemePreference {
@@ -96,261 +96,258 @@ export function useThemeToggle() {
 }
 
 export function DownloadButton({
-  href,
   meta,
-  label = 'Download',
+  label = 'Download for macOS',
+  size = 'default',
   className = '',
 }: {
-  href?: string
-  meta?: ReleaseMeta
+  meta: ReleaseMeta
   label?: string
+  size?: 'default' | 'sm' | 'lg'
   className?: string
 }) {
   const { openDownloadModal } = useDownloadModal()
+  const sizeClass = size === 'sm' ? 'btn-sm' : size === 'lg' ? 'btn-lg' : ''
 
-  if (meta) {
-    return (
-      <button
-        type="button"
-        onClick={() => openDownloadModal(meta)}
-        className={`btn-download border-0 ${className}`}
-      >
-        <span className="dl-icon-wrap">
-          <ArrowDownIcon className="w-[17px] h-[17px]" />
-        </span>
-        <span>{label}</span>
-      </button>
-    )
-  }
-
-  const targetHref = href ?? withBase('/changelog')
-  const external = targetHref.startsWith('http')
   return (
-    <a
-      href={targetHref}
-      target={external ? '_blank' : undefined}
-      rel={external ? 'noreferrer' : undefined}
-      className={`btn-download ${className}`}
+    <button
+      type="button"
+      onClick={() => openDownloadModal(meta)}
+      className={`btn btn-primary ${sizeClass} ${className}`}
     >
-      <span className="dl-icon-wrap">
-        <ArrowDownIcon className="w-[17px] h-[17px]" />
-      </span>
+      <AppleIcon className={size === 'sm' ? 'w-3 h-3.5' : 'w-3.5 h-4'} />
       <span>{label}</span>
-    </a>
+    </button>
   )
 }
 
-export function TopNav({
-  meta,
-  alwaysVisible = false,
-}: {
-  meta: ReleaseMeta
-  alwaysVisible?: boolean
-}) {
-  const [scrolledPastHero, setScrolledPastHero] = useState(alwaysVisible)
+function ThemeGlyph({ preference }: { preference: ThemePreference }) {
+  if (preference === 'system') {
+    return (
+      <svg viewBox="0 0 16 16" fill="none" className="w-4 h-4" aria-hidden="true">
+        <rect x="2" y="2.75" width="12" height="8.5" rx="1.75" stroke="currentColor" strokeWidth="1.35" />
+        <path d="M5.75 13.25h4.5M8 11.25v2" stroke="currentColor" strokeWidth="1.35" strokeLinecap="round" />
+      </svg>
+    )
+  }
+  if (preference === 'light') {
+    return (
+      <svg viewBox="0 0 16 16" fill="none" className="w-4 h-4" aria-hidden="true">
+        <circle cx="8" cy="8" r="3" stroke="currentColor" strokeWidth="1.35" />
+        <path
+          d="M8 1.8v1.4m0 9.6v1.4M1.8 8h1.4m9.6 0h1.4M3.6 3.6l1 1m6.8 6.8 1 1m0-8.8-1 1m-6.8 6.8-1 1"
+          stroke="currentColor"
+          strokeWidth="1.35"
+          strokeLinecap="round"
+        />
+      </svg>
+    )
+  }
+  return (
+    <svg viewBox="0 0 16 16" fill="none" className="w-4 h-4" aria-hidden="true">
+      <path
+        d="M13.2 10.2A5.6 5.6 0 0 1 5.8 2.8a5.6 5.6 0 1 0 7.4 7.4Z"
+        stroke="currentColor"
+        strokeWidth="1.35"
+        strokeLinejoin="round"
+      />
+    </svg>
+  )
+}
+
+const NAV_LINKS = [
+  { label: 'Features', hash: 'features' },
+  { label: 'Workflow', hash: 'workflow' },
+  { label: 'Open Source', hash: 'open-source' },
+  { label: 'FAQ', hash: 'faq' },
+] as const
+
+export function TopNav({ meta }: { meta: ReleaseMeta; alwaysVisible?: boolean }) {
+  const [floating, setFloating] = useState(false)
+  const [menuOpen, setMenuOpen] = useState(false)
   const { preference, theme, toggle } = useThemeToggle()
-  const { openDownloadModal } = useDownloadModal()
 
   useEffect(() => {
-    if (alwaysVisible) {
-      setScrolledPastHero(true)
-      return
-    }
-    const onScroll = () => {
-      setScrolledPastHero(window.scrollY > Math.min(window.innerHeight * 0.72, 640))
-    }
+    const onScroll = () => setFloating(window.scrollY > 8)
     onScroll()
     window.addEventListener('scroll', onScroll, { passive: true })
     return () => window.removeEventListener('scroll', onScroll)
-  }, [alwaysVisible])
+  }, [])
+
+  const themeLabel =
+    preference === 'system' ? `System (${theme})` : preference === 'dark' ? 'Dark' : 'Light'
 
   return (
-    <header
-      className={`graph-nav ${
-        alwaysVisible
-          ? 'graph-nav-static'
-          : scrolledPastHero
-            ? 'is-visible'
-            : ''
-      }`}
-    >
-      <div className="graph-nav-pill">
-        <Link
-          to="/"
-          className="inline-flex items-center gap-2 pr-1 text-[var(--ink)] no-underline hover:opacity-85 transition-opacity shrink-0"
-        >
-          <GraphMark className="w-[18px] h-[18px] brand-mark" />
-          <span className="text-[15px] font-medium tracking-[-0.025em]">
-            Graph
-          </span>
-        </Link>
-
-        <span
-          className="hidden sm:block w-px h-4 shrink-0"
-          style={{ background: 'var(--rule)' }}
-          aria-hidden="true"
-        />
-
-        <nav className="flex items-center gap-0.5 sm:gap-1" aria-label="Primary">
+    <header className={`site-header ${floating || menuOpen ? 'is-floating' : ''}`}>
+      <div className="site-header-bar flex-col !h-auto !items-stretch">
+        <div className="flex h-[54px] items-center justify-between gap-2">
           <Link
             to="/"
-            hash="features"
-            className="hidden sm:inline-flex graph-nav-link"
+            aria-label="Graph home"
+            className="inline-flex items-center px-1 text-[var(--ink)] no-underline shrink-0 md:min-w-[150px]"
+            onClick={() => setMenuOpen(false)}
           >
-            Features
+            <HeaderBrand />
           </Link>
-          <Link
-            to="/"
-            hash="open-source"
-            className="hidden sm:inline-flex graph-nav-link"
-          >
-            Open Source
-          </Link>
-          <Link
-            to="/changelog"
-            className="inline-flex graph-nav-link"
-            activeProps={{ className: 'inline-flex graph-nav-link is-active' }}
-          >
-            Changelog
-          </Link>
-        </nav>
 
-        <span
-          className="hidden sm:block w-px h-4 shrink-0"
-          style={{ background: 'var(--rule)' }}
-          aria-hidden="true"
-        />
+          <nav className="hidden md:flex flex-1 items-center justify-center gap-0.5" aria-label="Primary">
+            {NAV_LINKS.map((item) => (
+              <Link key={item.hash} to="/" hash={item.hash} className="nav-link">
+                {item.label}
+              </Link>
+            ))}
+            <Link to="/changelog" className="nav-link" activeProps={{ className: 'nav-link is-active' }}>
+              Changelog
+            </Link>
+          </nav>
 
-        <div className="flex items-center gap-1.5 shrink-0">
-          <a
-            href={OPEN_SOURCE.repoUrl}
-            target="_blank"
-            rel="noreferrer"
-            aria-label="Graph on GitHub"
-            title="GitHub"
-            className="w-8 h-8 rounded-full grid place-items-center text-[var(--ink-body)] hover:text-[var(--ink)] hover:bg-[color-mix(in_srgb,var(--ink)_7%,transparent)] transition-colors"
-          >
-            <GitHubIcon className="w-4 h-4" />
-          </a>
-          <button
-            type="button"
-            onClick={toggle}
-            aria-label={`Theme: ${preference} (${theme}). Click to cycle theme`}
-            title={`Theme: ${preference === 'system' ? `System (${theme})` : preference === 'dark' ? 'Dark' : 'Light'}`}
-            className="w-8 h-8 rounded-full grid place-items-center text-[var(--ink-body)] hover:text-[var(--ink)] hover:bg-[color-mix(in_srgb,var(--ink)_7%,transparent)] transition-colors cursor-pointer"
-          >
-            {preference === 'system' ? (
+          <div className="flex items-center justify-end gap-1 shrink-0 md:min-w-[150px]">
+            <a
+              href={OPEN_SOURCE.repoUrl}
+              target="_blank"
+              rel="noreferrer"
+              aria-label="Graph on GitHub"
+              title="GitHub"
+              className="icon-btn hidden sm:grid"
+            >
+              <GitHubIcon className="w-[17px] h-[17px]" />
+            </a>
+            <button
+              type="button"
+              onClick={toggle}
+              aria-label={`Theme: ${themeLabel}. Click to cycle theme`}
+              title={`Theme: ${themeLabel}`}
+              className="icon-btn"
+            >
+              <ThemeGlyph preference={preference} />
+            </button>
+            <DownloadButton meta={meta} label="Download" size="sm" className="ml-1" />
+            <button
+              type="button"
+              className="icon-btn md:hidden"
+              aria-label={menuOpen ? 'Close menu' : 'Open menu'}
+              aria-expanded={menuOpen}
+              onClick={() => setMenuOpen((open) => !open)}
+            >
               <svg viewBox="0 0 16 16" fill="none" className="w-4 h-4" aria-hidden="true">
-                <rect
-                  x="2"
-                  y="2.75"
-                  width="12"
-                  height="8.5"
-                  rx="1.75"
-                  stroke="currentColor"
-                  strokeWidth="1.35"
-                />
-                <path
-                  d="M5.75 13.25h4.5M8 11.25v2"
-                  stroke="currentColor"
-                  strokeWidth="1.35"
-                  strokeLinecap="round"
-                />
+                {menuOpen ? (
+                  <path d="m4 4 8 8M12 4l-8 8" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" />
+                ) : (
+                  <path d="M2.5 5h11M2.5 11h11" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" />
+                )}
               </svg>
-            ) : preference === 'light' ? (
-              <svg viewBox="0 0 16 16" fill="none" className="w-4 h-4" aria-hidden="true">
-                <circle cx="8" cy="8" r="3" stroke="currentColor" strokeWidth="1.35" />
-                <path
-                  d="M8 1.8v1.4m0 9.6v1.4M1.8 8h1.4m9.6 0h1.4M3.6 3.6l1 1m6.8 6.8 1 1m0-8.8-1 1m-6.8 6.8-1 1"
-                  stroke="currentColor"
-                  strokeWidth="1.35"
-                  strokeLinecap="round"
-                />
-              </svg>
-            ) : (
-              <svg viewBox="0 0 16 16" fill="none" className="w-4 h-4" aria-hidden="true">
-                <path
-                  d="M13.2 10.2A5.6 5.6 0 0 1 5.8 2.8a5.6 5.6 0 1 0 7.4 7.4Z"
-                  stroke="currentColor"
-                  strokeWidth="1.35"
-                  strokeLinejoin="round"
-                />
-              </svg>
-            )}
-          </button>
-          <button
-            type="button"
-            onClick={() => openDownloadModal(meta)}
-            className="btn-pill-nav border-0 cursor-pointer"
-          >
-            <ArrowDownIcon className="w-3.5 h-3.5" />
-            <span>Download</span>
-          </button>
+            </button>
+          </div>
         </div>
+
+        {menuOpen && (
+          <nav
+            className="md:hidden flex flex-col gap-0.5 border-t border-[var(--rule)] py-2"
+            aria-label="Mobile"
+          >
+            {NAV_LINKS.map((item) => (
+              <Link
+                key={item.hash}
+                to="/"
+                hash={item.hash}
+                className="nav-link"
+                onClick={() => setMenuOpen(false)}
+              >
+                {item.label}
+              </Link>
+            ))}
+            <Link to="/changelog" className="nav-link" onClick={() => setMenuOpen(false)}>
+              Changelog
+            </Link>
+            <a href={OPEN_SOURCE.repoUrl} target="_blank" rel="noreferrer" className="nav-link">
+              GitHub
+            </a>
+          </nav>
+        )}
       </div>
     </header>
   )
 }
 
+function FooterColumn({ label, children }: { label: string; children: ReactNode }) {
+  return (
+    <div className="flex min-w-0 flex-col gap-3">
+      <p className="m-0 text-[12px] font-medium text-[var(--ink-faint)]">{label}</p>
+      <ul className="m-0 p-0 list-none flex flex-col gap-2 text-[14px]">{children}</ul>
+    </div>
+  )
+}
+
+const footerLink =
+  'text-[var(--ink-muted)] hover:text-[var(--ink)] transition-colors no-underline'
+
+function ExternalItem({ href, children }: { href: string; children: ReactNode }) {
+  return (
+    <li>
+      <a href={href} target="_blank" rel="noreferrer" className={footerLink}>
+        {children}
+      </a>
+    </li>
+  )
+}
+
 export function Footer({ meta }: { meta: ReleaseMeta }) {
   return (
-    <footer className="px-[clamp(18px,4.4vw,65px)] pt-4 pb-10 flex flex-col sm:flex-row items-start sm:items-center gap-5 sm:gap-6">
-      <Link
-        to="/"
-        className="inline-flex items-center gap-2 text-[var(--ink)] no-underline shrink-0"
-      >
-        <GraphMark className="w-[15px] h-[15px] brand-mark" />
-        <span className="text-[16px] font-medium tracking-[-0.03em] italic">
-          Graph
-        </span>
-      </Link>
-
-      <div
-        className="hidden sm:block flex-1 h-px"
-        style={{ background: 'var(--rule)' }}
-        aria-hidden="true"
-      />
-
-      <div className="flex flex-wrap items-center gap-x-5 gap-y-2 font-mono text-[13px] text-[var(--ink-muted)]">
-        <Link
-          to="/changelog"
-          className="hover:text-[var(--ink)] transition-colors no-underline"
-        >
-          Changelog
+    <footer className="w-full border-t border-[var(--rule)]">
+      <div className="page-container py-12 md:py-16">
+        <Link to="/" className="inline-flex items-center gap-2 text-[var(--ink)] no-underline">
+          <GraphAppIcon size={22} />
+          <span className="text-[16px] font-semibold tracking-[-0.02em]">Graph</span>
         </Link>
-        <a
-          href={OPEN_SOURCE.repoUrl}
-          target="_blank"
-          rel="noreferrer"
-          className="hover:text-[var(--ink)] transition-colors no-underline"
-        >
-          GitHub
-        </a>
-        <a
-          href={OPEN_SOURCE.licenseUrl}
-          target="_blank"
-          rel="noreferrer"
-          className="hover:text-[var(--ink)] transition-colors no-underline"
-        >
-          License
-        </a>
-        <a
-          href={SPONSOR_LINKS.github}
-          target="_blank"
-          rel="noreferrer"
-          className="hover:text-[var(--ink)] transition-colors no-underline"
-        >
-          Sponsor
-        </a>
-        <a
-          href={SPONSOR_LINKS.kofi}
-          target="_blank"
-          rel="noreferrer"
-          className="hover:text-[var(--ink)] transition-colors no-underline"
-        >
-          Ko-fi
-        </a>
-        <span className="text-[var(--ink-faint)]">{meta.copyright}</span>
+        <p className="mt-2 mb-0 text-[14px] text-[var(--ink-muted)]">
+          The native, fast Git client for macOS.
+        </p>
+
+        <div className="mt-10 grid grid-cols-2 gap-x-12 gap-y-8 md:grid-cols-4">
+          <FooterColumn label="Product">
+            <li>
+              <Link to="/" hash="features" className={footerLink}>
+                Features
+              </Link>
+            </li>
+            <li>
+              <Link to="/" hash="workflow" className={footerLink}>
+                Workflow
+              </Link>
+            </li>
+            <li>
+              <Link to="/changelog" className={footerLink}>
+                Changelog
+              </Link>
+            </li>
+            <li>
+              <Link to="/" hash="faq" className={footerLink}>
+                FAQ
+              </Link>
+            </li>
+          </FooterColumn>
+          <FooterColumn label="Open source">
+            <ExternalItem href={OPEN_SOURCE.repoUrl}>GitHub</ExternalItem>
+            <ExternalItem href={OPEN_SOURCE.issuesUrl}>Report an issue</ExternalItem>
+            <ExternalItem href={OPEN_SOURCE.licenseUrl}>{OPEN_SOURCE.license} License</ExternalItem>
+          </FooterColumn>
+          <FooterColumn label="Support">
+            <ExternalItem href={SPONSOR_LINKS.github}>GitHub Sponsors</ExternalItem>
+            <ExternalItem href={SPONSOR_LINKS.kofi}>Ko-fi</ExternalItem>
+            <ExternalItem href={SPONSOR_LINKS.paypal}>PayPal</ExternalItem>
+          </FooterColumn>
+          <FooterColumn label="Release">
+            <li className="text-[var(--ink-muted)]">v{meta.version}</li>
+            <li className="text-[var(--ink-muted)]">{meta.minMacOS}</li>
+          </FooterColumn>
+        </div>
+
+        <div className="mt-12 pt-6 border-t border-[var(--rule)] flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3">
+          <p className="m-0 text-[12.5px] text-[var(--ink-faint)]">{meta.copyright}</p>
+          <p className="m-0 text-[12.5px] text-[var(--ink-faint)]">
+            Free and open source · Signed &amp; notarized for macOS
+          </p>
+        </div>
       </div>
     </footer>
   )
