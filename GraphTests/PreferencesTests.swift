@@ -206,4 +206,58 @@ final class PreferencesTests: XCTestCase {
         XCTAssertFalse(menloStyles.isEmpty)
         XCTAssertNotNil(CodeFontCatalog.resolveFont(family: "Menlo", styleName: "Regular", cssWeight: 400, size: 12.5))
     }
+
+    func testRowControlButtonAccessibilityUsesExplicitLabelOrTooltipNeverSymbolName() {
+        let font = NSFont.systemFont(ofSize: 11, weight: .medium)
+        let iconOnly = RowControlButton(title: "", symbol: "xmark.circle.fill", font: font, color: .labelColor)
+        XCTAssertNotEqual(iconOnly.accessibilityLabel(), "xmark.circle.fill")
+
+        iconOnly.toolTip = "Clear Line Selection"
+        XCTAssertEqual(iconOnly.accessibilityLabel(), "Clear Line Selection")
+
+        iconOnly.setAccessibilityLabel("Stage file")
+        XCTAssertEqual(iconOnly.accessibilityLabel(), "Stage file")
+
+        let titled = RowControlButton(title: "Discard", symbol: "arrow.uturn.backward", font: font, color: .labelColor)
+        titled.toolTip = "Discard Hunk"
+        XCTAssertEqual(titled.accessibilityLabel(), "Discard")
+    }
+
+    func testAdaptiveGlassRimAndPaletteTokensAdaptToLightAndDarkAppearance() throws {
+        let aqua = try XCTUnwrap(NSAppearance(named: .aqua))
+        let darkAqua = try XCTUnwrap(NSAppearance(named: .darkAqua))
+
+        var lightBrightness: CGFloat = 1
+        aqua.performAsCurrentDrawingAppearance {
+            let rgb = Palette.glassRimNS.usingColorSpace(.sRGB)
+            lightBrightness = rgb?.brightnessComponent ?? 1
+        }
+
+        var darkBrightness: CGFloat = 0
+        darkAqua.performAsCurrentDrawingAppearance {
+            let rgb = Palette.glassRimNS.usingColorSpace(.sRGB)
+            darkBrightness = rgb?.brightnessComponent ?? 0
+        }
+
+        XCTAssertLessThan(lightBrightness, 0.2, "Light Mode fallback rim should be dark, not invisible white")
+        XCTAssertGreaterThan(darkBrightness, 0.8, "Dark Mode fallback rim should be specular white")
+        XCTAssertNotNil(Palette.findMatchNS.usingColorSpace(.sRGB))
+        XCTAssertNotNil(Palette.findCurrentMatchNS.usingColorSpace(.sRGB))
+    }
+
+    func testSettingsWindowControllerConfiguresFrameAutosaveName() {
+        let frameKey = "NSWindow Frame \(SettingsWindowController.frameAutosaveName)"
+        let previousSavedFrame = UserDefaults.standard.string(forKey: frameKey)
+        defer {
+            SettingsWindowController.shared.close()
+            if let previousSavedFrame {
+                UserDefaults.standard.set(previousSavedFrame, forKey: frameKey)
+            } else {
+                UserDefaults.standard.removeObject(forKey: frameKey)
+            }
+        }
+
+        SettingsWindowController.shared.show(pane: .general)
+        XCTAssertEqual(SettingsWindowController.shared.window?.frameAutosaveName, SettingsWindowController.frameAutosaveName)
+    }
 }

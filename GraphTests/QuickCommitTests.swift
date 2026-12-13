@@ -236,6 +236,8 @@ final class QuickCommitModelTests: XCTestCase {
         try temp.write("a.txt", "two\n")
 
         let controller = QuickCommitController.shared
+        let previousAutoGenerate = controller.model.autoGenerateEnabled
+        defer { controller.model.autoGenerateEnabled = previousAutoGenerate }
         controller.model.autoGenerateEnabled = { false }
         controller.present(repoURL: temp.dir)
         try await waitUntil { controller.model.activeRepo != nil && !controller.model.isLoadingStatus }
@@ -319,6 +321,53 @@ final class QuickCommitModelTests: XCTestCase {
 
         let headSubject = try await temp.g("log", "-1", "--format=%s").trimmingCharacters(in: .whitespacesAndNewlines)
         XCTAssertEqual(headSubject, "initial")
+    }
+
+    func testUndoPublishedCommitAndAmendForcePushRequireExplicitConfirmation() async throws {
+        let temp = try await TempRepo(initialFiles: ["a.txt": "one\n"])
+        _ = try await temp.addRemote(push: true)
+        try temp.write("a.txt", "two\n")
+        try await temp.commitAll("feat: published commit")
+        _ = try await temp.repo.push()
+
+        let model = QuickCommitModel()
+        model.autoGenerateEnabled = { false }
+        model.closeAfterCommit = { false }
+        model.onDidMutateRepo = nil
+
+        model.load(explicitRepoURL: temp.dir, candidateURLs: [temp.dir])
+        try await waitUntil { model.activeRepo != nil && model.headSHA != nil && !model.isLoadingStatus }
+
+        // Undoing an already-published commit requires explicit confirmation first.
+        let blockedUndo = await model.undoLastCommit()
+        XCTAssertFalse(blockedUndo)
+        XCTAssertTrue(model.confirmUndoPublishedCommit)
+        let subjectStillPublished = try await temp.g("log", "-1", "--format=%s").trimmingCharacters(in: .whitespacesAndNewlines)
+        XCTAssertEqual(subjectStillPublished, "feat: published commit")
+
+        let confirmedUndo = await model.undoLastCommit(confirmedPublished: true)
+        XCTAssertTrue(confirmedUndo)
+        XCTAssertFalse(model.confirmUndoPublishedCommit)
+        XCTAssertEqual(model.summary, "feat: published commit")
+
+        // Re-commit & push so HEAD is published again, then verify Amend & Push requires confirmation.
+        let recommitted = await model.commit(push: true)
+        XCTAssertTrue(recommitted)
+
+        model.setAmend(true)
+        try await waitUntil { model.summary == "feat: published commit" }
+        model.summary = "feat: amended and force pushed"
+
+        let blockedForcePush = await model.commit(push: true)
+        XCTAssertFalse(blockedForcePush)
+        XCTAssertTrue(model.confirmForcePushAmend)
+
+        let confirmedForcePush = await model.commit(push: true, confirmedForcePush: true)
+        XCTAssertTrue(confirmedForcePush)
+        XCTAssertFalse(model.confirmForcePushAmend)
+
+        let remoteSubject = try await temp.g("log", "-1", "--format=%s", "origin/main").trimmingCharacters(in: .whitespacesAndNewlines)
+        XCTAssertEqual(remoteSubject, "feat: amended and force pushed")
     }
 
     func testHunkStagingTransitionsBatchModeToIndexMode() async throws {
