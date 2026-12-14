@@ -6,6 +6,21 @@
     <description>Updates for Graph</description>
     <language>en</language>
     <item>
+      <title>Version 1.0.1</title>
+      <pubDate>Mon, 14 Dec 2026 20:25:02 +0000</pubDate>
+      <sparkle:version>3</sparkle:version>
+      <sparkle:shortVersionString>1.0.1</sparkle:shortVersionString>
+      <sparkle:minimumSystemVersion>14.0</sparkle:minimumSystemVersion>
+      <description><![CDATA[<style>:root { color-scheme: light dark; } body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif; font-size: 13px; line-height: 1.5; padding: 8px 16px; } h2 { font-size: 15px; margin: 14px 0 6px; } h3 { font-size: 14px; margin: 12px 0 6px; } h4 { font-size: 13px; margin: 10px 0 4px; } ul, ol { padding-left: 20px; margin: 4px 0; } li { margin: 3px 0; } code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; }</style>
+<h3>New</h3>
+<ul><li>Add documentation section to the website</li><li>Redesign website with single-column layout and brand morph</li></ul>
+<h3>Fixes</h3>
+<ul><li>Keep stash file list visible beside the diff</li></ul>
+<h3>Improvements</h3>
+<ul><li>Add community templates and security policy (#11)</li><li>Measure stash diff against the detail column</li><li>Validate appcast with release download and feed URLs</li><li>Scale refs, history and worktree checks for large repos</li><li>Update website release downloads</li></ul>]]></description>
+      <enclosure url="https://github.com/duongductrong/Graph/releases/download/v1.0.1/Graph-1.0.1.dmg" length="12691182" type="application/octet-stream" sparkle:edSignature="wwq8k92DoU/jIO0OHSP8fjefpym6YgznTDfoBehHK8IVSxkGgCGgHh+bJ+4o6aYmJNJeAl/doHgT2yGt2v8+DQ==" />
+    </item>
+    <item>
       <title>Version 1.0.0</title>
       <pubDate>Sat, 12 Dec 2026 19:39:57 +0000</pubDate>
       <sparkle:version>2</sparkle:version>
