@@ -162,11 +162,11 @@ enum DiffLoader {
             try Task.checkCancellation()
 
             let wordDiff = oldLines.count + newLines.count <= largeFileLineLimit * 2
-            func result(_ oldSyntax: [[SyntaxSpan]]?, _ newSyntax: [[SyntaxSpan]]?) -> DiffLoadResult {
-                let doc = DiffDocument.build(old: oldLines, new: newLines, ops: ops, wordDiff: wordDiff,
-                                             oldSyntax: oldSyntax, newSyntax: newSyntax)
-                let infoA = DiffSideInfo(exists: oldText != nil, lineCount: oldLines.count)
-                let infoB = DiffSideInfo(exists: newText != nil, lineCount: newLines.count)
+            let finalOldLines = oldLines
+            let finalNewLines = newLines
+            let infoA = DiffSideInfo(exists: oldText != nil, lineCount: finalOldLines.count)
+            let infoB = DiffSideInfo(exists: newText != nil, lineCount: finalNewLines.count)
+            func wrap(_ doc: DiffDocument) -> DiffLoadResult {
                 if let svgPayload {
                     return .svg(doc, a: infoA, b: infoB, binary: svgPayload)
                 }
@@ -174,23 +174,28 @@ enum DiffLoader {
             }
 
             guard highlight, let language = SyntaxLanguage.detect(path: b.path) ?? SyntaxLanguage.detect(path: a.path) else {
-                return result(nil, nil)
+                let doc = DiffDocument.build(old: finalOldLines, new: finalNewLines, ops: ops, wordDiff: wordDiff)
+                return wrap(doc)
             }
             let cache = SyntaxCache.shared
-            let oldKey = SyntaxCache.key(lines: oldLines, language: language)
-            let newKey = SyntaxCache.key(lines: newLines, language: language)
+            let oldKey = SyntaxCache.key(lines: finalOldLines, language: language)
+            let newKey = SyntaxCache.key(lines: finalNewLines, language: language)
             let cachedOld = cache.entry(for: oldKey), cachedNew = cache.entry(for: newKey)
-            if let cachedOld, let cachedNew { return result(cachedOld.spans, cachedNew.spans) }
+            let baseDoc = DiffDocument.build(
+                old: finalOldLines, new: finalNewLines, ops: ops, wordDiff: wordDiff,
+                oldSyntax: cachedOld?.spans, newSyntax: cachedNew?.spans
+            )
+            if cachedOld != nil && cachedNew != nil { return wrap(baseDoc) }
 
             if let preview {
-                await preview(result(cachedOld?.spans, cachedNew?.spans))
+                await preview(wrap(baseDoc))
                 try Task.checkCancellation()
             }
-            async let o = Self.spans(oldLines, language, key: oldKey, cached: cachedOld)
-            async let n = Self.spans(newLines, language, key: newKey, cached: cachedNew)
+            async let o = Self.spans(finalOldLines, language, key: oldKey, cached: cachedOld)
+            async let n = Self.spans(finalNewLines, language, key: newKey, cached: cachedNew)
             let (oldSyntax, newSyntax) = await (o, n)
             try Task.checkCancellation()
-            return result(oldSyntax, newSyntax)
+            return wrap(baseDoc.attachingSyntax(old: oldSyntax, new: newSyntax))
         } catch is CancellationError {
             return .failed("Cancelled")
         } catch {

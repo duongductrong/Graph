@@ -291,4 +291,27 @@ final class DiffEngineTests: XCTestCase {
         (a, b) = await DiffLoader.sides(for: .workingTree(path: "bin.dat"), repo: repo)
         guard case .binary = await DiffLoader.load(repo: repo, a: a, b: b, ignoreWhitespace: false) else { return XCTFail("expected binary") }
     }
+
+    func testAttachingSyntaxMatchesFullBuild() {
+        let old = ["let alpha = 1", "let beta = compute(a, b)", "let removed = true", "return alpha"]
+        let new = ["let alpha = 1", "let beta = compute(a, c)", "let added = false", "return alpha"]
+        let ops = LineDiff.diff(old, new)
+        let oldSyntax = TreeSitterHighlighter.shared.highlight(lines: old, language: .swift)
+        let newSyntax = TreeSitterHighlighter.shared.highlight(lines: new, language: .swift)
+        XCTAssertNotNil(oldSyntax)
+        XCTAssertNotNil(newSyntax)
+
+        let direct = DiffDocument.build(old: old, new: new, ops: ops, wordDiff: true, oldSyntax: oldSyntax, newSyntax: newSyntax)
+        let attached = DiffDocument.build(old: old, new: new, ops: ops, wordDiff: true)
+            .attachingSyntax(old: oldSyntax, new: newSyntax)
+
+        XCTAssertEqual(attached.sideBySide.rows, direct.sideBySide.rows)
+        XCTAssertEqual(attached.unified.rows, direct.unified.rows)
+        XCTAssertEqual(attached.sideBySide.collapsible, direct.sideBySide.collapsible)
+        XCTAssertEqual(attached.unified.collapsible, direct.unified.collapsible)
+        XCTAssertEqual(attached.blocks, direct.blocks)
+        XCTAssertEqual(attached.additions, direct.additions)
+        XCTAssertEqual(attached.deletions, direct.deletions)
+        XCTAssertEqual(attached.changes, direct.changes)
+    }
 }

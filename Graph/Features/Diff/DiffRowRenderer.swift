@@ -93,16 +93,6 @@ struct DiffTextLayout {
         let string = cell.text as NSString
         let spans = cell.syntax ?? []
         var spanIndex = 0
-        // Resolved once per layout (rows drop their layouts when the appearance changes); a dynamic colour left in
-        // the line would be resolved again on every draw.
-        var colors: [SyntaxToken: NSColor] = [:]
-        func resolved(_ token: SyntaxToken) -> NSColor? {
-            if let color = colors[token] { return color }
-            guard let color = Palette.syntaxNSColor(token) else { return nil }
-            let concrete = color.usingColorSpace(.sRGB) ?? color
-            colors[token] = concrete
-            return concrete
-        }
         var baseAttrs: [NSAttributedString.Key: Any] = [
             .font: metrics.nsCodeFont,
             .foregroundColor: NSColor.labelColor,
@@ -119,7 +109,7 @@ struct DiffTextLayout {
             var i = spanIndex
             while i < spans.count, spans[i].start < range.upperBound {
                 let lo = max(spans[i].start, range.lowerBound), hi = min(spans[i].end, range.upperBound)
-                if lo < hi, let color = resolved(spans[i].token) {
+                if lo < hi, let color = DiffSyntaxColorCache.resolve(spans[i].token) {
                     text.addAttribute(.foregroundColor, value: color, range: NSRange(location: lo - range.lowerBound, length: hi - lo))
                 }
                 i += 1
@@ -284,8 +274,8 @@ struct DiffRowRenderer {
 
         func removeAll() { entries.removeAll(keepingCapacity: true) }
 
-        fileprivate func layout(_ side: DiffPaneSide, cell: DiffCell, wrapColumns: Int?, window: Int?,
-                                width: CGFloat, metrics: DiffMetrics) -> DiffTextLayout {
+        func layout(_ side: DiffPaneSide, cell: DiffCell, wrapColumns: Int?, window: Int?,
+                    width: CGFloat, metrics: DiffMetrics) -> DiffTextLayout {
             // Width only shapes the layout when a long line is windowed.
             let key = Key(wrapColumns: wrapColumns, window: window, width: window == nil ? 0 : width)
             if let entry = entries[side], entry.0 == key { return entry.1 }
@@ -544,15 +534,15 @@ struct DiffRowRenderer {
     }
 
     private func drawNumber(_ number: Int, trailing: CGFloat, top: CGFloat, height: CGFloat, color: NSColor, _ ctx: CGContext) {
-        let line = CanvasText.line(String(number), font: metrics.nsGutterFont, color: color)
-        CanvasText.draw(line, x: trailing - CanvasText.width(line),
+        let entry = DiffGutterLineCache.number(number, font: metrics.nsGutterFont, color: color)
+        CanvasText.draw(entry.line, x: trailing - entry.width,
                         baseline: CanvasText.baseline(metrics.nsGutterFont, top: top, height: height), in: ctx)
     }
 
     private func drawMarker(_ marker: String, x: CGFloat, top: CGFloat, height: CGFloat, color: NSColor, _ ctx: CGContext) {
         guard !marker.isEmpty else { return }
-        let line = CanvasText.line(marker, font: metrics.nsMarkerFont, color: color)
-        CanvasText.draw(line, x: x + (metrics.markerWidth - CanvasText.width(line)) / 2,
+        let entry = DiffGutterLineCache.marker(marker, font: metrics.nsMarkerFont, color: color)
+        CanvasText.draw(entry.line, x: x + (metrics.markerWidth - entry.width) / 2,
                         baseline: CanvasText.baseline(metrics.nsMarkerFont, top: top, height: height), in: ctx)
     }
 
@@ -611,5 +601,86 @@ struct DiffRowRenderer {
     private func fill(_ rect: CGRect, _ color: NSColor, _ ctx: CGContext) {
         ctx.setFillColor(color.cgColor)
         ctx.fill(rect)
+    }
+}
+
+/// Caches sRGB-resolved syntax token colors per active drawing appearance so `DiffTextLayout`
+/// doesn't re-resolve dynamic `NSColor`s on every row build.
+private enum DiffSyntaxColorCache {
+    private static let lock = NSLock()
+    private static var appearanceName: NSAppearance.Name?
+    private static var colors: [SyntaxToken: NSColor?] = [:]
+
+    static func resolve(_ token: SyntaxToken) -> NSColor? {
+        let current = NSAppearance.currentDrawing().name
+        lock.lock()
+        defer { lock.unlock() }
+        if appearanceName != current {
+            appearanceName = current
+            colors.removeAll(keepingCapacity: true)
+        }
+        if let cached = colors[token] { return cached }
+        let concrete = Palette.syntaxNSColor(token).map { $0.usingColorSpace(.sRGB) ?? $0 }
+        colors[token] = concrete
+        return concrete
+    }
+}
+
+/// Bounded CoreText line cache for gutter line numbers and `+`/`-` diff markers,
+/// eliminating per-draw `NSAttributedString` and `CTLine` allocations during scrolling and selection drags.
+@MainActor
+private enum DiffGutterLineCache {
+    struct Entry {
+        let line: CTLine
+        let width: CGFloat
+    }
+
+    private struct NumberKey: Hashable {
+        let number: Int
+        let font: NSFont
+        let color: NSColor
+    }
+
+    private struct MarkerKey: Hashable {
+        let marker: String
+        let font: NSFont
+        let color: NSColor
+    }
+
+    private static var appearanceName: NSAppearance.Name?
+    private static var numbers: [NumberKey: Entry] = [:]
+    private static var markers: [MarkerKey: Entry] = [:]
+    private static let maxCachedNumbers = 4_096
+
+    private static func syncAppearance() {
+        let current = NSAppearance.currentDrawing().name
+        if appearanceName != current {
+            appearanceName = current
+            numbers.removeAll(keepingCapacity: true)
+            markers.removeAll(keepingCapacity: true)
+        }
+    }
+
+    static func number(_ number: Int, font: NSFont, color: NSColor) -> Entry {
+        syncAppearance()
+        let key = NumberKey(number: number, font: font, color: color)
+        if let hit = numbers[key] { return hit }
+        if numbers.count >= maxCachedNumbers {
+            numbers.removeAll(keepingCapacity: true)
+        }
+        let line = CanvasText.line(String(number), font: font, color: color)
+        let entry = Entry(line: line, width: CanvasText.width(line))
+        numbers[key] = entry
+        return entry
+    }
+
+    static func marker(_ marker: String, font: NSFont, color: NSColor) -> Entry {
+        syncAppearance()
+        let key = MarkerKey(marker: marker, font: font, color: color)
+        if let hit = markers[key] { return hit }
+        let line = CanvasText.line(marker, font: font, color: color)
+        let entry = Entry(line: line, width: CanvasText.width(line))
+        markers[key] = entry
+        return entry
     }
 }

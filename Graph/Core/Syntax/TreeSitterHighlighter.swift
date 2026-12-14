@@ -13,6 +13,8 @@ final class TreeSitterHighlighter: SyntaxHighlighter, @unchecked Sendable {
     private struct Grammar {
         let language: Language
         let query: Query
+        /// Pre-resolved `SyntaxToken` indexed by Tree-sitter capture ID, avoiding per-capture string joins.
+        let tokensByCaptureIndex: [SyntaxToken?]
     }
 
     private let lock = NSLock()
@@ -41,10 +43,12 @@ final class TreeSitterHighlighter: SyntaxHighlighter, @unchecked Sendable {
         var paint = [UInt8](repeating: 0xFF, count: total)
         var captures: [(pattern: Int, order: Int, range: NSRange, token: SyntaxToken)] = []
         let cursor = grammar.query.execute(in: tree)
+        let tokensByCaptureIndex = grammar.tokensByCaptureIndex
         var order = 0
         for match in cursor.resolve(with: Predicate.Context(string: text)) {
             for capture in match.captures {
-                guard let token = SyntaxToken.from(captureName: capture.nameComponents.joined(separator: ".")) else { continue }
+                let idx = capture.index
+                guard idx >= 0, idx < tokensByCaptureIndex.count, let token = tokensByCaptureIndex[idx] else { continue }
                 captures.append((match.patternIndex, order, capture.range, token))
                 order += 1
             }
@@ -111,7 +115,10 @@ final class TreeSitterHighlighter: SyntaxHighlighter, @unchecked Sendable {
             if let d = try? Data(contentsOf: url) { data.append(d); data.append(Data("\n".utf8)) }
         }
         guard !data.isEmpty, let query = try? Query(language: language, data: data) else { return nil }
-        return Grammar(language: language, query: query)
+        let tokensByCaptureIndex: [SyntaxToken?] = (0..<query.captureCount).map { idx in
+            query.captureName(for: idx).flatMap(SyntaxToken.from(captureName:))
+        }
+        return Grammar(language: language, query: query, tokensByCaptureIndex: tokensByCaptureIndex)
     }
 
     private static func highlightsURL(bundle name: String) -> URL? {

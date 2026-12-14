@@ -158,6 +158,32 @@ struct DiffDocument: Sendable {
             maxLineLength: maxLen, maxLineNumber: max(old.count, new.count))
     }
 
+    /// Returns a copy of this document with syntax highlighting runs attached to each cell,
+    /// reusing the already-computed alignment, intra-line word diffs, blocks, and collapsible ranges.
+    func attachingSyntax(old oldSyntax: [[SyntaxSpan]]?, new newSyntax: [[SyntaxSpan]]?) -> DiffDocument {
+        guard oldSyntax != nil || newSyntax != nil else { return self }
+        func attach(_ rows: [DiffRow]) -> [DiffRow] {
+            rows.map { row in
+                var left = row.left
+                if let l = left, let oldSyntax, l.number > 0, l.number <= oldSyntax.count {
+                    left?.syntax = oldSyntax[l.number - 1]
+                }
+                var right = row.right
+                if let r = right, let newSyntax, r.number > 0, r.number <= newSyntax.count {
+                    right?.syntax = newSyntax[r.number - 1]
+                }
+                return DiffRow(id: row.id, kind: row.kind, left: left, right: right,
+                               block: row.block, indexInBlock: row.indexInBlock)
+            }
+        }
+        return DiffDocument(
+            sideBySide: DiffLayout(rows: attach(sideBySide.rows), collapsible: sideBySide.collapsible),
+            unified: DiffLayout(rows: attach(unified.rows), collapsible: unified.collapsible),
+            blocks: blocks, additions: additions, deletions: deletions, changes: changes,
+            maxLineLength: maxLineLength, maxLineNumber: maxLineNumber
+        )
+    }
+
     /// Splits file content into display lines (tabs expanded, CR stripped, trailing newline ignored).
     static func splitLines(_ content: String, tabWidth: Int = AppearanceSnapshot.defaultTabWidth) -> [String] {
         if content.isEmpty { return [] }

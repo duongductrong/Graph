@@ -123,6 +123,9 @@ final class DiffViewModel {
     }
     private(set) var rowScrollTarget: RowScrollTarget?
     private var rowScrollToken = 0
+    @ObservationIgnored private var findTask: Task<Void, Never>?
+    @ObservationIgnored private var findGeneration = 0
+    private static let asyncSearchRowThreshold = 2_000
 
     var activeFindMatch: DiffSearchMatch? {
         guard isFindPresented, findResult.matches.indices.contains(currentMatchIndex) else { return nil }
@@ -769,6 +772,9 @@ final class DiffViewModel {
     }
 
     func closeFind() {
+        findTask?.cancel()
+        findTask = nil
+        findGeneration &+= 1
         isFindPresented = false
         findResult = .empty
         currentMatchIndex = 0
@@ -787,18 +793,49 @@ final class DiffViewModel {
     }
 
     private func recomputeFind(jumpToFirst: Bool) {
+        findTask?.cancel()
+        findTask = nil
+        findGeneration &+= 1
         guard isFindPresented, !findQuery.isEmpty, let layout else {
             findResult = .empty
             currentMatchIndex = 0
             return
         }
-        findResult = DiffSearch.search(
-            query: findQuery,
-            in: layout,
-            sideBySide: mode == .sideBySide,
-            caseSensitive: findCaseSensitive,
-            wholeWord: findWholeWord
-        )
+        let query = findQuery
+        let sideBySide = mode == .sideBySide
+        let caseSensitive = findCaseSensitive
+        let wholeWord = findWholeWord
+        if layout.rows.count <= Self.asyncSearchRowThreshold {
+            applyFindResult(
+                DiffSearch.search(
+                    query: query,
+                    in: layout,
+                    sideBySide: sideBySide,
+                    caseSensitive: caseSensitive,
+                    wholeWord: wholeWord
+                ),
+                jumpToFirst: jumpToFirst
+            )
+            return
+        }
+        let generation = findGeneration
+        findTask = Task { [weak self] in
+            let result = await Task.detached(priority: .userInitiated) {
+                DiffSearch.search(
+                    query: query,
+                    in: layout,
+                    sideBySide: sideBySide,
+                    caseSensitive: caseSensitive,
+                    wholeWord: wholeWord
+                )
+            }.value
+            guard !Task.isCancelled, let self, self.findGeneration == generation, self.isFindPresented else { return }
+            self.applyFindResult(result, jumpToFirst: jumpToFirst)
+        }
+    }
+
+    private func applyFindResult(_ result: DiffSearchResult, jumpToFirst: Bool) {
+        findResult = result
         if findResult.isEmpty {
             currentMatchIndex = 0
         } else if jumpToFirst || currentMatchIndex >= findResult.count {
