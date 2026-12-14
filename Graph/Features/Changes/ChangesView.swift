@@ -95,7 +95,7 @@ struct ChangesView: View {
                         .pointingHandCursor()
                 }
             } else {
-                FixedLeadingSplit(width: Sizing.changesListWidth, trailingMin: Sizing.changesDetailMinWidth,
+                FixedLeadingSplit(width: Sizing.changesListWidth, trailingMin: Sizing.fileDiffMinWidth,
                                   storageKey: "changes.listWidth") {
                     leftColumn
                 } trailing: {
@@ -684,46 +684,41 @@ struct StashDetailView: View {
         VStack(spacing: 0) {
             header
             Divider()
-            HSplitView {
-                Group {
-                    if !loaded {
-                        ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
-                    } else if files.isEmpty {
-                        ContentUnavailableView("No Tracked Changes", systemImage: "tray")
-                    } else {
-                        List(files, selection: $selected) { f in
-                            HStack(spacing: 8) {
-                                FileStatusBadge(status: f.status)
-                                VStack(alignment: .leading, spacing: 0) {
-                                    Text((f.path as NSString).lastPathComponent).lineLimit(1)
-                                    let dir = (f.path as NSString).deletingLastPathComponent
-                                    if !dir.isEmpty {
-                                        Text(dir).appFont(.micro).foregroundStyle(.tertiary).lineLimit(1).truncationMode(.head)
-                                    }
+            FixedLeadingSplit(width: Sizing.stashListWidth, trailingMin: Sizing.fileDiffMinWidth,
+                              storageKey: "stash.listWidth") {
+                if !loaded {
+                    ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
+                } else if files.isEmpty {
+                    ContentUnavailableView("No Tracked Changes", systemImage: "tray")
+                } else {
+                    List(files, selection: $selected) { f in
+                        HStack(spacing: 8) {
+                            FileStatusBadge(status: f.status)
+                            VStack(alignment: .leading, spacing: 0) {
+                                Text((f.path as NSString).lastPathComponent).lineLimit(1)
+                                let dir = (f.path as NSString).deletingLastPathComponent
+                                if !dir.isEmpty {
+                                    Text(dir).appFont(.micro).foregroundStyle(.tertiary).lineLimit(1).truncationMode(.head)
                                 }
-                                Spacer(minLength: 4)
-                                HStack(spacing: 4) {
-                                    if f.additions > 0 { Text("+\(f.additions)").foregroundStyle(Palette.addition) }
-                                    if f.deletions > 0 { Text("−\(f.deletions)").foregroundStyle(Palette.deletion) }
-                                }
-                                .appFont(.label, .medium, design: .monospaced)
                             }
-                            .tag(f.id)
+                            Spacer(minLength: 4)
+                            HStack(spacing: 4) {
+                                if f.additions > 0 { Text("+\(f.additions)").foregroundStyle(Palette.addition) }
+                                if f.deletions > 0 { Text("−\(f.deletions)").foregroundStyle(Palette.deletion) }
+                            }
+                            .appFont(.label, .medium, design: .monospaced)
                         }
-                        .listStyle(.inset)
-                        .scrollContentBackground(.hidden)
+                        .tag(f.id)
                     }
+                    .listStyle(.inset)
+                    .scrollContentBackground(.hidden)
                 }
-                .frame(minWidth: 240, idealWidth: 300, maxWidth: 440)
-
-                Group {
-                    if let path = selected {
-                        DiffContentView(repo: store.repo, source: .commit(sha: stash.sha, path: path)).id(path)
-                    } else {
-                        ContentUnavailableView("Select a File", systemImage: "doc.text.magnifyingglass")
-                    }
+            } trailing: {
+                if let path = selected {
+                    DiffContentView(repo: store.repo, source: .commit(sha: stash.sha, path: path)).id(path)
+                } else {
+                    ContentUnavailableView("Select a File", systemImage: "doc.text.magnifyingglass")
                 }
-                .frame(minWidth: 300, maxWidth: .infinity)
             }
         }
         .task(id: stash.sha) {

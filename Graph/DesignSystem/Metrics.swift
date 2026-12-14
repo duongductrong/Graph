@@ -56,9 +56,10 @@ enum Sizing {
     /// Default width frames the trailing floating toolbar cleanly; `min`/`max` preserve user resizing.
     static let commitInspectorWidth = (min: CGFloat(270), ideal: CGFloat(380), max: CGFloat(520))
 
-    // Changes: file list | detail
+    // Changes and Stashes: file list | diff
     static let changesListWidth = (min: CGFloat(280), ideal: CGFloat(330), max: CGFloat(480))
-    static let changesDetailMinWidth: CGFloat = 300
+    static let stashListWidth = (min: CGFloat(240), ideal: CGFloat(300), max: CGFloat(440))
+    static let fileDiffMinWidth: CGFloat = 300
 
     /// Side of the square icon button that appears on a hovered list row (stage / unstage).
     static let rowButton: CGFloat = 24
