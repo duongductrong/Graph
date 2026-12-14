@@ -17,6 +17,7 @@ import xml.etree.ElementTree as ET
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 SCRIPT = os.path.normpath(os.path.join(HERE, "..", "appcast.py"))
+LIB_SH = os.path.normpath(os.path.join(HERE, "..", "lib.sh"))
 REPO_APPCAST = os.path.normpath(os.path.join(HERE, "..", "..", "..", "appcast.xml"))
 
 _spec = importlib.util.spec_from_file_location("graph_appcast", SCRIPT)
@@ -84,11 +85,14 @@ class AppcastTestCase(unittest.TestCase):
 
 class TestRepoFeed(AppcastTestCase):
     def test_repo_appcast_is_valid(self):
-        # Holds before the first release (empty feed) and after every later one.
-        link = ET.parse(REPO_APPCAST).getroot().findtext("channel/link")
-        base = link.rsplit("/", 1)[0]
-        code, _, err = run("--appcast", REPO_APPCAST, "validate", "--base-url", base)
+        base, feed = subprocess.check_output(
+            ["bash", "-c", 'source "$1" && printf "%s\\n" "$GRAPH_DOWNLOAD_BASE_URL" "$GRAPH_FEED_URL"',
+             "_", LIB_SH],
+            text=True,
+        ).splitlines()
+        code, _, err = run("--appcast", REPO_APPCAST, "validate", "--base-url", base, "--feed-url", feed)
         self.assertEqual(code, 0, err)
+        self.assertNotIn("warning:", err)
 
     def test_roundtrip_is_byte_identical(self):
         tree = appcast.load(self.feed)
