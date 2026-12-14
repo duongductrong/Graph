@@ -39,24 +39,30 @@ final class TreeSitterHighlighter: SyntaxHighlighter, @unchecked Sendable {
         do { try parser.setLanguage(grammar.language) } catch { return nil }
         guard let tree = parser.parse(text) else { return nil }
 
-        // Paint one token per UTF-16 unit; later patterns override earlier ones.
+        // Paint one token per UTF-16 unit; later patterns (and later captures in the same pattern) override earlier ones.
+        // Tracking the winning pattern index per unit in-place avoids collecting and sorting hundreds of thousands of captures.
         var paint = [UInt8](repeating: 0xFF, count: total)
-        var captures: [(pattern: Int, order: Int, range: NSRange, token: SyntaxToken)] = []
+        var bestPattern = [UInt16](repeating: 0, count: total)
         let cursor = grammar.query.execute(in: tree)
         let tokensByCaptureIndex = grammar.tokensByCaptureIndex
-        var order = 0
-        for match in cursor.resolve(with: Predicate.Context(string: text)) {
-            for capture in match.captures {
-                let idx = capture.index
-                guard idx >= 0, idx < tokensByCaptureIndex.count, let token = tokensByCaptureIndex[idx] else { continue }
-                captures.append((match.patternIndex, order, capture.range, token))
-                order += 1
+        paint.withUnsafeMutableBufferPointer { paintBuf in
+            bestPattern.withUnsafeMutableBufferPointer { patBuf in
+                for match in cursor.resolve(with: Predicate.Context(string: text)) {
+                    let patRank = UInt16(min(Int(UInt16.max), match.patternIndex + 1))
+                    for capture in match.captures {
+                        let idx = capture.index
+                        guard idx >= 0, idx < tokensByCaptureIndex.count, let token = tokensByCaptureIndex[idx] else { continue }
+                        let lo = max(0, capture.range.location)
+                        let hi = min(total, capture.range.location + capture.range.length)
+                        guard lo < hi else { continue }
+                        let raw = token.rawValue
+                        for i in lo..<hi where patRank >= patBuf[i] {
+                            patBuf[i] = patRank
+                            paintBuf[i] = raw
+                        }
+                    }
+                }
             }
-        }
-        captures.sort { $0.pattern != $1.pattern ? $0.pattern < $1.pattern : $0.order < $1.order }
-        for c in captures {
-            let lo = max(0, c.range.location), hi = min(total, c.range.location + c.range.length)
-            if lo < hi { for i in lo..<hi { paint[i] = c.token.rawValue } }
         }
 
         // Cut the painted buffer into per-line runs.

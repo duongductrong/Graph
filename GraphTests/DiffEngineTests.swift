@@ -314,4 +314,49 @@ final class DiffEngineTests: XCTestCase {
         XCTAssertEqual(attached.deletions, direct.deletions)
         XCTAssertEqual(attached.changes, direct.changes)
     }
+
+    func testHunkPatchEditScriptMatchesLineDiff() throws {
+        let old = (1...30).map { "line \($0)" }
+        var new = old
+        new[4] = "line 5 edited"
+        new.insert("inserted after 12", at: 12)
+        new.remove(at: 25)
+
+        let patchText = """
+        diff --git a/f.txt b/f.txt
+        --- a/f.txt
+        +++ b/f.txt
+        @@ -2,7 +2,7 @@
+         line 2
+         line 3
+         line 4
+        -line 5
+        +line 5 edited
+         line 6
+         line 7
+         line 8
+        @@ -10,6 +10,7 @@
+         line 10
+         line 11
+         line 12
+        +inserted after 12
+         line 13
+         line 14
+         line 15
+        @@ -22,7 +23,6 @@
+         line 22
+         line 23
+         line 24
+        -line 25
+         line 26
+         line 27
+         line 28
+        """
+        let patch = HunkPatch.split(patchText)
+        let fastOps = HunkPatch.editScript(from: patch, oldCount: old.count, newCount: new.count)
+        XCTAssertNotNil(fastOps)
+        XCTAssertEqual(fastOps, LineDiff.diffLines(old, new))
+        // Mismatched line counts safely return nil so callers fall back to LineDiff.
+        XCTAssertNil(HunkPatch.editScript(from: patch, oldCount: old.count + 5, newCount: new.count))
+    }
 }

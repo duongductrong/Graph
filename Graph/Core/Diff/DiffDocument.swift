@@ -188,12 +188,45 @@ struct DiffDocument: Sendable {
     static func splitLines(_ content: String, tabWidth: Int = AppearanceSnapshot.defaultTabWidth) -> [String] {
         if content.isEmpty { return [] }
         let spaces = String(repeating: " ", count: max(1, tabWidth))
-        var lines = content.components(separatedBy: "\n").map { sub -> String in
-            var s = sub.hasSuffix("\r") ? String(sub.dropLast()) : String(sub)
-            if s.contains("\t") { s = s.replacingOccurrences(of: "\t", with: spaces) }
-            return s
+        let utf8 = content.utf8
+        var lines: [String] = []
+        lines.reserveCapacity(max(16, utf8.count / 48))
+
+        var start = utf8.startIndex
+        let end = utf8.endIndex
+        var idx = start
+        var hasTab = false
+
+        func appendSlice(_ lo: String.UTF8View.Index, _ hi: String.UTF8View.Index, tabbed: Bool) {
+            var actualHi = hi
+            if actualHi > lo {
+                let prev = utf8.index(before: actualHi)
+                if utf8[prev] == 0x0D { actualHi = prev }
+            }
+            if actualHi == lo {
+                lines.append("")
+            } else if tabbed {
+                lines.append(String(content[lo..<actualHi]).replacingOccurrences(of: "\t", with: spaces))
+            } else {
+                lines.append(String(content[lo..<actualHi]))
+            }
         }
-        if lines.last == "" { lines.removeLast() }
+
+        while idx < end {
+            let b = utf8[idx]
+            if b == 0x0A {
+                appendSlice(start, idx, tabbed: hasTab)
+                utf8.formIndex(after: &idx)
+                start = idx
+                hasTab = false
+            } else {
+                if b == 0x09 { hasTab = true }
+                utf8.formIndex(after: &idx)
+            }
+        }
+        if start < end {
+            appendSlice(start, end, tabbed: hasTab)
+        }
         return lines
     }
 }

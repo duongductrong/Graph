@@ -107,6 +107,18 @@ final class DiffViewModel {
     @ObservationIgnored var sessionFileID: String?
     @ObservationIgnored private var activeRefreshToken = ""
     @ObservationIgnored private var isRestoringSessionState = false
+    @ObservationIgnored private var lastLoadedSignature: LoadedInputSignature?
+
+    private struct LoadedInputSignature: Equatable {
+        let sideA: DiffSide
+        let sideB: DiffSide
+        let blobA: BinarySideData
+        let blobB: BinarySideData
+        let ignoreWhitespace: Bool
+        let highlight: Bool
+        let tabWidth: Int
+        let hunkEditing: Bool
+    }
 
     // MARK: Find in diff
     var isFindPresented = false
@@ -309,6 +321,7 @@ final class DiffViewModel {
         self.source = source
         self.activeRefreshToken = refreshToken
         self.sidesResolved = false
+        self.lastLoadedSignature = nil
 
         cancelBlame()
         loadTask?.cancel()
@@ -381,6 +394,7 @@ final class DiffViewModel {
         sideA = cached.sideA
         sideB = cached.sideB
         sidesResolved = true
+        lastLoadedSignature = nil
         isLoading = false
         publish(cached.result, entries: cached.hunkEntries, keepPosition: true, firstPublish: false)
         if restoredScrollY != nil {
@@ -420,6 +434,7 @@ final class DiffViewModel {
         guard changed else { return }
         self.source = source
         sidesResolved = false
+        lastLoadedSignature = nil
         resetViewState()
         reload()
     }
@@ -428,6 +443,7 @@ final class DiffViewModel {
         if let a { sideA = a }
         if let b { sideB = b }
         sidesResolved = true
+        lastLoadedSignature = nil
         resetViewState()
         reload()
     }
@@ -550,6 +566,7 @@ final class DiffViewModel {
         let gen = generation
         let repo = repo, source = source, ws = ignoreWhitespace, editing = hunkEditing
         let highlight = SyntaxSettings.isEnabled
+        let tabWidth = AppearanceSettings.tabWidth()
         let needsResolve = !sidesResolved
         var a = sideA, b = sideB
         isLoading = true
@@ -559,21 +576,99 @@ final class DiffViewModel {
                 guard gen == generation else { return }
                 sideA = a; sideB = b; sidesResolved = true
             }
+
+            let sideASnapshot = a
+            let sideBSnapshot = b
+            let hunkStaged: Bool? = if editing, !ws {
+                switch source {
+                case .workingTree: false
+                case .staged: true
+                default: nil
+                }
+            } else {
+                nil
+            }
+
+            let preloadedBlobs: (BinarySideData, BinarySideData)?
+            let preloadedPatch: FileDiffPatch?
+
+            if keepPosition, document != nil, lastLoadedSignature != nil {
+                // On an in-place reload of an already-loaded diff, check the fresh blobs first without
+                // spawning `git diff -U3`; if bytes and display options are unchanged, exit immediately.
+                async let blobATask: BinarySideData? = try? await DiffLoader.blob(sideASnapshot, repo: repo)
+                async let blobBTask: BinarySideData? = try? await DiffLoader.blob(sideBSnapshot, repo: repo)
+                if let ba = await blobATask, let bb = await blobBTask {
+                    preloadedBlobs = (ba, bb)
+                } else {
+                    preloadedBlobs = nil
+                }
+                guard gen == generation, !Task.isCancelled else { return }
+
+                if let (ba, bb) = preloadedBlobs {
+                    let sig = LoadedInputSignature(
+                        sideA: sideASnapshot, sideB: sideBSnapshot, blobA: ba, blobB: bb,
+                        ignoreWhitespace: ws, highlight: highlight, tabWidth: tabWidth, hunkEditing: editing
+                    )
+                    if sig == self.lastLoadedSignature {
+                        if self.restoredScrollY != nil {
+                            self.scrollRestoreToken &+= 1
+                        }
+                        isLoading = false
+                        loadTask = nil
+                        return
+                    }
+                }
+                if let staged = hunkStaged {
+                    preloadedPatch = try? await repo.hunkDiff(path: source.path, staged: staged)
+                } else {
+                    preloadedPatch = nil
+                }
+                guard gen == generation, !Task.isCancelled else { return }
+            } else {
+                // Cold load: fetch both blobs and the unified hunk patch in a single parallel wave.
+                async let blobATask: BinarySideData? = try? await DiffLoader.blob(sideASnapshot, repo: repo)
+                async let blobBTask: BinarySideData? = try? await DiffLoader.blob(sideBSnapshot, repo: repo)
+                async let patchTask: FileDiffPatch? = {
+                    guard let staged = hunkStaged else { return nil }
+                    return try? await repo.hunkDiff(path: source.path, staged: staged)
+                }()
+                if let ba = await blobATask, let bb = await blobBTask {
+                    preloadedBlobs = (ba, bb)
+                } else {
+                    preloadedBlobs = nil
+                }
+                preloadedPatch = await patchTask
+                guard gen == generation, !Task.isCancelled else { return }
+            }
+
             var published = false
             var entries: [Int: HunkEntry] = [:]
             // The un-highlighted diff goes on screen right away; colours follow when the highlighter is done.
-            let r = await DiffLoader.load(repo: repo, a: a, b: b, ignoreWhitespace: ws, highlight: highlight) { [weak self] early in
+            let r = await DiffLoader.load(
+                repo: repo, a: a, b: b, ignoreWhitespace: ws, highlight: highlight,
+                preloadedBlobs: preloadedBlobs, preloadedPatch: preloadedPatch
+            ) { [weak self] early in
                 guard let self, gen == self.generation, !Task.isCancelled else { return }
-                entries = await Self.hunkEntries(for: early, source: source, repo: repo, editing: editing, ignoreWhitespace: ws)
+                entries = await Self.hunkEntries(for: early, source: source, repo: repo, editing: editing,
+                                                 ignoreWhitespace: ws, preloadedPatch: preloadedPatch)
                 guard gen == self.generation, !Task.isCancelled else { return }
                 self.publish(early, entries: entries, keepPosition: keepPosition, firstPublish: true)
                 published = true
             }
             if !published {
-                entries = await Self.hunkEntries(for: r, source: source, repo: repo, editing: editing, ignoreWhitespace: ws)
+                entries = await Self.hunkEntries(for: r, source: source, repo: repo, editing: editing,
+                                                 ignoreWhitespace: ws, preloadedPatch: preloadedPatch)
             }
             guard gen == generation, !Task.isCancelled else { return }
             publish(r, entries: entries, keepPosition: keepPosition, firstPublish: !published)
+            if let (ba, bb) = preloadedBlobs {
+                self.lastLoadedSignature = LoadedInputSignature(
+                    sideA: a, sideB: b, blobA: ba, blobB: bb,
+                    ignoreWhitespace: ws, highlight: highlight, tabWidth: tabWidth, hunkEditing: editing
+                )
+            } else {
+                self.lastLoadedSignature = nil
+            }
             if let changesSession = self.changesSession,
                let key = self.cacheKey(token: self.activeRefreshToken, ignoreWhitespace: ws, highlight: highlight) {
                 switch r {
@@ -732,11 +827,12 @@ final class DiffViewModel {
     /// Pairs git's hunks with the document's blocks. Whitespace-insensitive blocks no longer line up with git's
     /// hunks, so no buttons are offered then.
     private static func hunkEntries(for r: DiffLoadResult, source: DiffSource, repo: GitRepository,
-                                    editing: Bool, ignoreWhitespace: Bool) async -> [Int: HunkEntry] {
+                                    editing: Bool, ignoreWhitespace: Bool,
+                                    preloadedPatch: FileDiffPatch? = nil) async -> [Int: HunkEntry] {
         guard editing, !ignoreWhitespace else { return [:] }
         switch r {
         case .document(let d, _, _), .svg(let d, _, _, _):
-            return await DiffLoader.hunkEntries(source: source, repo: repo, document: d)
+            return await DiffLoader.hunkEntries(source: source, repo: repo, document: d, preloadedPatch: preloadedPatch)
         default:
             return [:]
         }

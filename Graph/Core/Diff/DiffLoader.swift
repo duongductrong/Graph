@@ -80,16 +80,17 @@ enum DiffLoader {
 
     /// Returns raw bytes + metadata for one side, or `.missing` when absent.
     static func blob(_ side: DiffSide, repo: GitRepository,
-                     maxBytes: Int64 = BinaryDiffPayload.defaultMaxPreviewBytes) async throws -> BinarySideData {
+                     maxBytes: Int64 = BinaryDiffPayload.defaultMaxPreviewBytes,
+                     computeSHA256: Bool = false) async throws -> BinarySideData {
         switch side.revision {
         case .empty:
             return .missing
         case .workingTree:
-            return try await repo.fileBlob(path: side.path, revision: nil, maxBytes: maxBytes)
+            return try await repo.fileBlob(path: side.path, revision: nil, maxBytes: maxBytes, computeSHA256: computeSHA256)
         case .index:
-            return try await repo.fileBlob(path: side.path, revision: ":", maxBytes: maxBytes)
+            return try await repo.fileBlob(path: side.path, revision: ":", maxBytes: maxBytes, computeSHA256: computeSHA256)
         case .commit(let sha):
-            return try await repo.fileBlob(path: side.path, revision: sha, maxBytes: maxBytes)
+            return try await repo.fileBlob(path: side.path, revision: sha, maxBytes: maxBytes, computeSHA256: computeSHA256)
         }
     }
 
@@ -109,11 +110,19 @@ enum DiffLoader {
     /// is handed to `preview` first without (or with only the cached) syntax colours, and the fully highlighted
     /// result is returned afterwards.
     static func load(repo: GitRepository, a: DiffSide, b: DiffSide, ignoreWhitespace: Bool, highlight: Bool = false,
+                     preloadedBlobs: (BinarySideData, BinarySideData)? = nil,
+                     preloadedPatch: FileDiffPatch? = nil,
                      preview: (@MainActor (DiffLoadResult) async -> Void)? = nil) async -> DiffLoadResult {
         do {
-            async let ba = blob(a, repo: repo)
-            async let bb = blob(b, repo: repo)
-            let (blobA, blobB) = try await (ba, bb)
+            let blobA: BinarySideData
+            let blobB: BinarySideData
+            if let preloadedBlobs {
+                (blobA, blobB) = preloadedBlobs
+            } else {
+                async let ba = blob(a, repo: repo)
+                async let bb = blob(b, repo: repo)
+                (blobA, blobB) = try await (ba, bb)
+            }
             if !blobA.exists && !blobB.exists {
                 if let subPayload = await loadSubmoduleDiff(repo: repo, a: a, b: b) {
                     return .submodule(subPayload)
@@ -132,11 +141,11 @@ enum DiffLoader {
             )
 
             if let kind = detectedKind, kind != .svg {
-                return .binary(BinaryDiffPayload(kind: kind, fileExtension: ext, a: blobA, b: blobB))
+                return .binary(BinaryDiffPayload(kind: kind, fileExtension: ext, a: blobA.ensuringSHA256(), b: blobB.ensuringSHA256()))
             }
 
             let svgPayload: BinaryDiffPayload? = detectedKind == .svg
-                ? BinaryDiffPayload(kind: .svg, fileExtension: ext.isEmpty ? "svg" : ext, a: blobA, b: blobB)
+                ? BinaryDiffPayload(kind: .svg, fileExtension: ext.isEmpty ? "svg" : ext, a: blobA.ensuringSHA256(), b: blobB.ensuringSHA256())
                 : nil
 
             let tabWidth = AppearanceSettings.tabWidth()
@@ -148,7 +157,11 @@ enum DiffLoader {
 
             var oldLines = old, newLines = new
             var ops: [DiffOp]
-            if old.count + new.count > largeFileLineLimit,
+            if !ignoreWhitespace,
+               let preloadedPatch,
+               let fastOps = HunkPatch.editScript(from: preloadedPatch, oldCount: old.count, newCount: new.count) {
+                ops = fastOps
+            } else if old.count + new.count > largeFileLineLimit,
                let source = gitSource(a: a, b: b),
                let text = try? await repo.diff(source, context: 100_000_000, ignoreWhitespace: ignoreWhitespace),
                let file = DiffParser.parse(text).first, !file.isBinary, !file.hunks.isEmpty {
@@ -203,27 +216,31 @@ enum DiffLoader {
         }
     }
 
-    /// Highlights off the caller's executor so both sides run in parallel (unless `cached` already has the answer).
+    /// Highlights off the caller's executor so both sides run in parallel (coalescing with any in-flight highlight for the same key).
     private static func spans(_ lines: [String], _ language: SyntaxLanguage, key: SyntaxCache.Key,
                               cached: SyntaxCache.Entry?) async -> [[SyntaxSpan]]? {
         if let cached { return cached.spans }
-        return await Task.detached(priority: .userInitiated) {
-            let spans = TreeSitterHighlighter.shared.highlight(lines: lines, language: language)
-            SyntaxCache.shared.store(spans, for: key)
-            return spans
-        }.value
+        return await SyntaxCache.shared.highlightOrJoin(key: key, lines: lines, language: language)
     }
 
     /// Pairs git's hunks for a working-copy file with the document's change blocks.
-    static func hunkEntries(source: DiffSource, repo: GitRepository, document: DiffDocument) async -> [Int: HunkEntry] {
+    static func hunkEntries(source: DiffSource, repo: GitRepository, document: DiffDocument,
+                            preloadedPatch: FileDiffPatch? = nil) async -> [Int: HunkEntry] {
         guard !document.blocks.isEmpty else { return [:] }
-        let staged: Bool
-        switch source {
-        case .workingTree: staged = false
-        case .staged: staged = true
-        default: return [:]
+        let patch: FileDiffPatch
+        if let preloadedPatch {
+            patch = preloadedPatch
+        } else {
+            let staged: Bool
+            switch source {
+            case .workingTree: staged = false
+            case .staged: staged = true
+            default: return [:]
+            }
+            guard let loaded = try? await repo.hunkDiff(path: source.path, staged: staged) else { return [:] }
+            patch = loaded
         }
-        guard let patch = try? await repo.hunkDiff(path: source.path, staged: staged), !patch.isBinary else { return [:] }
+        guard !patch.isBinary else { return [:] }
         if patch.isUntracked { return [0: HunkEntry(block: 0, hunk: nil)] }
         var entries: [Int: HunkEntry] = [:]
         for (block, h) in HunkPatch.anchors(hunks: patch.hunks, spans: document.blockSpans()) {

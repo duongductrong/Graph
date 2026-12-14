@@ -18,7 +18,8 @@ final class SyntaxCache: @unchecked Sendable {
     private let lock = NSLock()
     private var entries: [Key: Entry] = [:]
     private var order: [Key] = []
-    private let capacity = 16
+    private var inFlight: [Key: Task<[[SyntaxSpan]]?, Never>] = [:]
+    private let capacity = 32
 
     static func key(lines: [String], language: SyntaxLanguage) -> Key {
         var hasher = Hasher()
@@ -33,6 +34,39 @@ final class SyntaxCache: @unchecked Sendable {
 
     func store(_ spans: [[SyntaxSpan]]?, for key: Key) {
         lock.lock(); defer { lock.unlock() }
+        if entries[key] == nil { order.append(key) }
+        entries[key] = Entry(spans: spans)
+        while order.count > capacity { entries[order.removeFirst()] = nil }
+    }
+
+    /// Returns cached spans or joins an already-running highlight task for the same content key,
+    /// avoiding duplicate Tree-sitter parses when reloads overlap an initial load.
+    func highlightOrJoin(key: Key, lines: [String], language: SyntaxLanguage) async -> [[SyntaxSpan]]? {
+        let task: Task<[[SyntaxSpan]]?, Never>
+        lock.lock()
+        if let hit = entries[key] {
+            lock.unlock()
+            return hit.spans
+        }
+        if let existing = inFlight[key] {
+            task = existing
+            lock.unlock()
+        } else {
+            let created = Task.detached(priority: .userInitiated) { [weak self] () -> [[SyntaxSpan]]? in
+                let spans = TreeSitterHighlighter.shared.highlight(lines: lines, language: language)
+                self?.finishInFlight(key: key, spans: spans)
+                return spans
+            }
+            inFlight[key] = created
+            task = created
+            lock.unlock()
+        }
+        return await task.value
+    }
+
+    private func finishInFlight(key: Key, spans: [[SyntaxSpan]]?) {
+        lock.lock(); defer { lock.unlock() }
+        inFlight[key] = nil
         if entries[key] == nil { order.append(key) }
         entries[key] = Entry(spans: spans)
         while order.count > capacity { entries[order.removeFirst()] = nil }

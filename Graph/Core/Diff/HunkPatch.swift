@@ -344,6 +344,52 @@ enum HunkPatch {
         }
         return result
     }
+
+    /// Reconstructs an exact `[DiffOp]` edit script from a `FileDiffPatch` and the two line counts in O(N),
+    /// returning `nil` if any hunk boundary disagrees with `(oldCount, newCount)` so callers can fall back to `LineDiff`.
+    static func editScript(from patch: FileDiffPatch, oldCount: Int, newCount: Int) -> [DiffOp]? {
+        guard !patch.isBinary, !patch.isUntracked else { return nil }
+        var ops: [DiffOp] = []
+        ops.reserveCapacity(max(oldCount, newCount))
+        var o = 0
+        var n = 0
+        for hunk in patch.hunks {
+            let targetOld = hunk.oldCount == 0 ? hunk.oldStart : hunk.oldStart - 1
+            let targetNew = hunk.newCount == 0 ? hunk.newStart : hunk.newStart - 1
+            guard targetOld >= o, targetNew >= n, (targetOld - o) == (targetNew - n) else { return nil }
+            while o < targetOld {
+                ops.append(.equal(o, n))
+                o += 1
+                n += 1
+            }
+            for line in hunk.lines {
+                switch line.first {
+                case "-":
+                    guard o < oldCount else { return nil }
+                    ops.append(.delete(o))
+                    o += 1
+                case "+":
+                    guard n < newCount else { return nil }
+                    ops.append(.insert(n))
+                    n += 1
+                case "\\":
+                    continue
+                default:
+                    guard o < oldCount, n < newCount else { return nil }
+                    ops.append(.equal(o, n))
+                    o += 1
+                    n += 1
+                }
+            }
+        }
+        guard (oldCount - o) == (newCount - n) else { return nil }
+        while o < oldCount {
+            ops.append(.equal(o, n))
+            o += 1
+            n += 1
+        }
+        return ops
+    }
 }
 
 /// Old/new line-number extents (1-based, inclusive) of a diff block.
