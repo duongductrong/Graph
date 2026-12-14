@@ -50,6 +50,12 @@ final class StashTests: XCTestCase {
         let fileList = try XCTUnwrap(tables(in: host).first {
             $0 !== diff && !($0 is GraphTableView) && $0.numberOfRows == 1
         })
+        let diffPane = try XCTUnwrap(diff.enclosingScrollView)
+        let splitView = try XCTUnwrap(sequence(first: diffPane as NSView, next: \.superview)
+            .lazy.compactMap { $0 as? NSSplitView }.first)
+        let detailColumn = try XCTUnwrap(splitView.arrangedSubviews.first {
+            fileList.isDescendant(of: $0) && diffPane.isDescendant(of: $0)
+        })
 
         for width in [CGFloat(1380), 1040] {
             window.setContentSize(NSSize(width: width, height: 820))
@@ -58,11 +64,13 @@ final class StashTests: XCTestCase {
             host.displayIfNeeded()
             XCTAssertEqual(host.bounds.width, width, accuracy: 1)
             let listFrame = fileList.convert(fileList.bounds, to: host)
-            let diffFrame = diff.convert(diff.bounds, to: host)
+            let diffFrame = diffPane.convert(diffPane.bounds, to: host)
+            let detailFrame = detailColumn.convert(detailColumn.bounds, to: host)
             XCTAssertEqual(fileList.visibleRect.width, listFrame.width, accuracy: 1,
                            "The sidebar must not cover the file list at width \(width)")
             XCTAssertLessThanOrEqual(listFrame.maxX, diffFrame.minX)
-            XCTAssertEqual(diffFrame.maxX, host.bounds.maxX, accuracy: 1)
+            XCTAssertEqual(diffFrame.maxX, detailFrame.maxX, accuracy: 1,
+                           "The diff pane must fill the detail column at width \(width)")
         }
     }
 
