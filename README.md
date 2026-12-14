@@ -74,7 +74,7 @@ See [`docs/DESIGN_SYSTEM.md`](docs/DESIGN_SYSTEM.md) and [`docs/ARCHITECTURE.md`
 
 - No account, no analytics, no telemetry.
 - All Git commands, diffing, and Tree-sitter highlighting run 100% locally on your Mac.
-- Network requests occur only when you run remote Git operations (`fetch`, `pull`, `push`), check for app updates via Sparkle, or invoke your configured local AI CLI.
+- Remote Git operations include background fetches when enabled. Sparkle checks for app updates, and your configured AI CLI may send the staged diff to its provider when you request a commit message. See the [security policy](SECURITY.md) for details.
 
 ## Requirements
 
@@ -83,7 +83,7 @@ See [`docs/DESIGN_SYSTEM.md`](docs/DESIGN_SYSTEM.md) and [`docs/ARCHITECTURE.md`
 
 ## Download
 
-Signed and notarized DMG builds will be published on the [Releases](https://github.com/duongductrong/Graph/releases) page. The first release is in preparation; until then, build from source below.
+Download the signed and notarized DMG from the [latest release](https://github.com/duongductrong/Graph/releases/latest).
 
 ## Build from source
 
@@ -132,7 +132,9 @@ Graph is licensed under the [BSD 3-Clause License](LICENSE). Copyright © 2026 T
 
 ## Contact
 
-Questions, bugs, or ideas? Open an [issue](https://github.com/duongductrong/Graph/issues).
+- [Open an issue](https://github.com/duongductrong/Graph/issues/new/choose) to report a bug, suggest an improvement, or ask a question.
+- Read the [contributing guide](CONTRIBUTING.md) and [Code of Conduct](CODE_OF_CONDUCT.md) before opening a pull request.
+- Follow the [security policy](SECURITY.md) to report a vulnerability privately.
 
 <div align="center">
 <sub>Made with care for the Mac.</sub>

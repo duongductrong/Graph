@@ -1,0 +1,30 @@
+name: Feature request
+description: Suggest a new feature or an improvement to a Graph workflow.
+labels: [enhancement]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        [Search existing issues](https://github.com/duongductrong/Graph/issues?q=is%3Aissue) before proposing a feature.
+
+  - type: textarea
+    id: use-case
+    attributes:
+      label: What are you trying to do?
+      description: Describe your workflow, where you get stuck, and how often you encounter the problem.
+    validations:
+      required: true
+
+  - type: textarea
+    id: proposal
+    attributes:
+      label: What would help?
+      description: Describe the behavior that would solve the problem.
+    validations:
+      required: true
+
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Workarounds, alternatives, or examples
+      description: Share how you handle the task today, relevant examples, or mockups. Remove any private repository details before posting.
