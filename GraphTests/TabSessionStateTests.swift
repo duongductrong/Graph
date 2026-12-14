@@ -446,3 +446,221 @@ final class GitProcessPressureTests: XCTestCase {
         XCTAssertLessThan(top, baseline + 256)
     }
 }
+
+extension TabSessionStateTests {
+    func testHistoryRevalidatesLoosePackedShallowGraftsAndReplace() async throws {
+        let t = try await TempRepo()
+        try t.write("a.txt", "two")
+        try await t.commitAll("second")
+        let store = RepositoryStore(repo: t.repo)
+        await store.reload()
+        let head = try XCTUnwrap(store.headSHA)
+        XCTAssertEqual(store.commits.count, 2)
+        func check(_ count: Int, line: UInt = #line) async {
+            let action = await store.revalidateOnWindowFocus()
+            XCTAssertEqual(action, .fullReload, line: line)
+            XCTAssertEqual(store.commits.count, count, line: line)
+            XCTAssertNil(store.toast, line: line)
+        }
+        try await t.g("branch", "nested/feature")
+        await check(2)
+        XCTAssertNotNil(store.sidebarRefs.local(named: "nested/feature"))
+        try await t.g("pack-refs", "--all")
+        await check(2)
+        try await t.g("branch", "-D", "nested/feature")
+        await check(2)
+        XCTAssertNil(store.sidebarRefs.local(named: "nested/feature"))
+        for file in [".git/shallow", ".git/info/grafts"] {
+            try t.write(file, head + "\n")
+            await check(1)
+            try FileManager.default.removeItem(at: t.dir.appendingPathComponent(file))
+            await check(2)
+        }
+        try await t.g("replace", "--graft", "HEAD")
+        await check(1)
+        try await t.g("replace", "-d", head)
+        await store.refresh()
+        XCTAssertEqual(store.commits.count, 2)
+    }
+
+    func testOverlappingReloadKeepsLatestHistoryFilter() async throws {
+        let t = try await TempRepo()
+        try await t.g("branch", "old")
+        try t.write("a.txt", "new")
+        try await t.commitAll("new")
+        let store = RepositoryStore(repo: t.repo)
+        let first = Task { await store.reload() }
+        while !store.isLoading { await Task.yield() }
+        store.branchFilter = "old"
+        await store.refresh()
+        await first.value
+        XCTAssertFalse(store.isLoading)
+        XCTAssertTrue(store.hasLoadedOnce)
+        XCTAssertEqual(store.commits.map(\.subject), ["initial"])
+        XCTAssertEqual(store.history.rows.map(\.id), store.commits.map(\.id))
+        XCTAssertNil(store.toast)
+    }
+}
+
+extension TabSessionStateTests {
+    func testManyLooseRefsUseCanonicalFallbackAndStatusDoesNotHideHistoryChange() async throws {
+        let t = try await TempRepo()
+        let store = RepositoryStore(repo: t.repo)
+        await store.reload()
+        try await t.g("branch", "other")
+        await store.refreshStatus()
+        let action = await store.revalidateOnWindowFocus()
+        XCTAssertEqual(action, .fullReload)
+        XCTAssertNotNil(store.sidebarRefs.local(named: "other"))
+
+        let input = (0..<520).map { "create refs/heads/team/topic-\($0) HEAD\n" }.joined()
+        try await t.git.run(["update-ref", "--stdin"], stdin: input)
+        let dirs = try await t.repo.gitDirectories()
+        XCTAssertNil(GitRepository.MetadataFingerprint.HistoryInputs.capture(gitDir: dirs.gitDir, commonDir: dirs.commonDir))
+        await store.reload()
+        let canonical = try await t.repo.refs()
+        XCTAssertEqual(store.refs.count, 522)
+        XCTAssertTrue(store.refs == canonical)
+        XCTAssertEqual(store.commits.first?.refs.count, 522)
+        XCTAssertNil(store.toast)
+    }
+}
+
+extension TabSessionStateTests {
+    func testFetchAfterRefReadIsVisibleOnFirstFocus() async throws {
+        for backend in ["packed", "loose", "reftable"] {
+            let t = try await TempRepo()
+            let source = try await TempRepo()
+            try source.write("new", "from fetch")
+            try await source.commitAll("fetched tip")
+            if backend == "reftable" {
+                try await t.g("refs", "migrate", "--ref-format=reftable")
+            }
+            let count = backend == "packed" ? 10_000 : 600
+            let input = (0..<count).map { "create refs/heads/topic-\($0) HEAD\n" }.joined()
+            try await t.git.run(["update-ref", "--stdin"], stdin: input)
+            try await t.g("tag", "-a", "main", "-m", "annotated")
+            if backend == "packed" { try await t.g("pack-refs", "--all") }
+            let store = RepositoryStore(repo: t.repo)
+            store.showRemoteBranches = true
+            await store.reload()
+            try await t.g("branch", "trigger", "HEAD")
+            store.afterRefRead = {
+                try await t.g("fetch", "--no-tags", source.dir.path, "refs/heads/main:refs/remotes/local/tip")
+            }
+            let action = await store.revalidateOnWindowFocus()
+            XCTAssertEqual(action, .fullReload)
+            XCTAssertNil(store.afterRefRead)
+            XCTAssertNil(store.toast)
+            let expected = try await t.repo.refs()
+            XCTAssertEqual(expected.count, count + 4)
+            XCTAssertTrue(store.refs == expected, backend)
+            XCTAssertTrue(store.commits.contains { $0.subject == "fetched tip" }, backend)
+            let head = try await t.repo.headSHA()
+            XCTAssertEqual(store.headSHA, head)
+        }
+    }
+}
+
+extension TabSessionStateTests {
+    func testSecondFetchDuringRetry() async throws {
+        for backend in ["files", "loose", "reftable", "overflow"] {
+            let t = try await TempRepo()
+            let other = try await TempRepo()
+            try other.write("new", "one")
+            try await other.commitAll("first fetched tip")
+            try await other.g("branch", "first")
+            try other.write("new", "two")
+            try await other.commitAll("retry fetched tip")
+            if backend == "reftable" { try await t.g("refs", "migrate", "--ref-format=reftable") }
+            if backend == "loose" || backend == "overflow" {
+                let batch = (0..<(backend == "loose" ? 600 : 4200)).map { "create refs/heads/topic-\($0) HEAD\n" }.joined()
+                try await t.git.run(["update-ref", "--stdin"], stdin: batch)
+            }
+            let store = RepositoryStore(repo: t.repo)
+            store.showRemoteBranches = true
+            store.afterRefRead = {
+                try await t.g("fetch", "--no-tags", other.dir.path, "refs/heads/first:refs/remotes/local/tip")
+                store.afterRefRead = {
+                    try await t.g("fetch", "--no-tags", other.dir.path, "refs/heads/main:refs/remotes/local/tip")
+                }
+            }
+            await store.reload()
+            let expected = try await t.repo.refs()
+            let head = try await t.repo.headSHA()
+            XCTAssertNil(store.afterRefRead)
+            XCTAssertNil(store.toast)
+            XCTAssertEqual(store.headSHA, head)
+            XCTAssertTrue(store.refs == expected, backend)
+            XCTAssertTrue(store.commits.contains { $0.subject == "retry fetched tip" }, backend)
+        }
+    }
+
+    func testLinkedOwnershipChangesWithoutMovingBranchTips() async throws {
+        for backend in ["files", "reftable"] {
+            let t = try await TempRepo()
+            if backend == "reftable" { try await t.g("refs", "migrate", "--ref-format=reftable") }
+            for branch in ["first", "next"] { try await t.g("branch", branch) }
+            let dir = t.root.appendingPathComponent("linked")
+            try await t.repo.addWorktree(at: dir.path, source: .existingBranch("first"))
+            let linked = GitRunner(workingDirectory: dir)
+            let store = RepositoryStore(repo: t.repo)
+            await store.reload()
+            try await linked.run(["switch", "-q", "next"])
+            let action = await store.revalidateOnWindowFocus()
+            XCTAssertEqual(action, .fullReload, backend)
+            let expected = try await t.repo.refs()
+            XCTAssertTrue(store.refs == expected, backend)
+            XCTAssertEqual(store.worktrees.first(where: \.canOpen)?.branch, "next", backend)
+            store.afterRefRead = { try await linked.run(["switch", "-q", "first"]) }
+            await store.reload()
+            let final = try await t.repo.refs()
+            XCTAssertTrue(store.refs == final, backend)
+            XCTAssertEqual(store.worktrees.first(where: \.canOpen)?.branch, "first", backend)
+            XCTAssertEqual(store.refs.first(where: \.isCheckedOutElsewhere)?.name, "first", backend)
+        }
+    }
+}
+
+extension TabSessionStateTests {
+    func testContinuousRefChangesKeepLastPublishedSnapshot() async throws {
+        let t = try await TempRepo()
+        let store = RepositoryStore(repo: t.repo)
+        await store.reload()
+        let initial = store.refs
+        store.afterRefRead = {
+            try await t.g("branch", "first")
+            store.afterRefRead = {
+                try await t.g("branch", "second")
+                store.afterRefRead = { try await t.g("branch", "third") }
+            }
+        }
+        await store.reload()
+        XCTAssertEqual(store.refs, initial)
+        XCTAssertNotNil(store.toast)
+        XCTAssertTrue(store.needsRefresh)
+        XCTAssertNil(store.afterRefRead)
+        await store.reload()
+        XCTAssertEqual(store.refs.count, 4)
+        XCTAssertFalse(store.needsRefresh)
+    }
+}
+
+extension TabSessionStateTests {
+    func testLooseRefAboveScanLimitChangesWithoutFetch() async throws {
+        let t = try await TempRepo()
+        let input = (0..<4200).map { "create refs/heads/topic-\($0) HEAD\n" }.joined()
+        try await t.git.run(["update-ref", "--stdin"], stdin: input)
+        try t.write("b.txt", "new")
+        try await t.commitAll("move target")
+        let store = RepositoryStore(repo: t.repo)
+        store.afterRefRead = {
+            try await t.g("update-ref", "refs/heads/topic-4199", "HEAD")
+        }
+        await store.reload()
+        let canonical = try await t.repo.refs()
+        XCTAssertTrue(store.refs == canonical)
+        XCTAssertEqual(store.sidebarRefs.local(named: "topic-4199")?.target, store.headSHA)
+        XCTAssertNil(store.toast)
+    }
+}

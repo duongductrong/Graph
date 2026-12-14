@@ -67,6 +67,7 @@ enum Sizing {
     static let compactToolbarBelow: CGFloat = 1100
 
     // Floating
+    static let refSearchSize = CGSize(width: 320, height: 300)
     static let toastMaxWidth: CGFloat = 520
     /// The determinate bar in a sheet footer.
     static let progressBarWidth: CGFloat = 110

@@ -89,6 +89,6 @@ extension GitRepository {
 
     /// Whether this working tree has staged, unstaged or untracked changes.
     func hasUncommittedChanges() async throws -> Bool {
-        try await !raw(["status", "--porcelain"]).isEmpty
+        try await !rawData(["status", "--porcelain", "--untracked-files=normal"]).isEmpty
     }
 }

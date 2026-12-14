@@ -4,6 +4,7 @@ import Observation
 /// Non-observable container for vertical scroll offsets so 120Hz AppKit scrolling never triggers SwiftUI updates.
 @MainActor
 final class ScrollOffsetBox {
+    var lastMovement: ContinuousClock.Instant?
     var y: CGFloat = 0
 }
 
@@ -11,7 +12,8 @@ final class ScrollOffsetBox {
 @MainActor
 @Observable
 final class SidebarSessionState {
-    private struct RowsKey: Equatable {
+    struct RowsKey: Hashable {
+        let repo: ObjectIdentifier
         let refsVersion: Int
         let stashesVersion: Int
         let worktreesVersion: Int
@@ -30,9 +32,9 @@ final class SidebarSessionState {
     @ObservationIgnored private var cachedKey: RowsKey?
     @ObservationIgnored private var cachedRows: [SidebarRow] = []
 
-    /// Returns cached flattened rows, rebuilding only when refs/stashes/worktrees/submodules/filter/expansion changed.
-    func rows(for store: RepositoryStore) -> [SidebarRow] {
-        let key = RowsKey(
+    func key(for store: RepositoryStore) -> RowsKey {
+        RowsKey(
+            repo: store.id,
             refsVersion: store.sidebarRefsVersion,
             stashesVersion: store.stashesVersion,
             worktreesVersion: store.worktreesVersion,
@@ -40,6 +42,39 @@ final class SidebarSessionState {
             filter: filter,
             expansion: expansion
         )
+    }
+
+    @ObservationIgnored private var cursor: Int?
+    private var preparationVersion = 0
+
+    /// The view starts this task only for a large filtered list. Never publish a stale tab/query.
+    func prepare(_ key: RowsKey, for store: RepositoryStore) async {
+        guard key == self.key(for: store), key != cachedKey else { return }
+        let index = store.sidebarRefs, stashes = store.stashes
+        let worktrees = store.worktrees, modules = store.submodules
+        let worker = Task.detached(priority: .userInitiated) {
+            SidebarRowsBuilder.build(index: index, stashes: stashes, worktrees: worktrees,
+                                     submodules: modules, filter: key.filter, expansion: key.expansion, cancellable: true)
+        }
+        let rows = await withTaskCancellationHandler { await worker.value } onCancel: { worker.cancel() }
+        guard !Task.isCancelled, key == self.key(for: store) else { return }
+        cache(rows, for: key)
+        preparationVersion &+= 1
+    }
+
+    func needsPreparation(_ key: RowsKey, for store: RepositoryStore) -> Bool {
+        _ = preparationVersion
+        return !key.filter.isEmpty && store.refs.count > 2_000 && cachedKey != key
+    }
+
+    private func cache(_ rows: [SidebarRow], for key: RowsKey) {
+        cachedRows = rows
+        cachedKey = key
+        cursor = nil
+    }
+
+    func rows(for store: RepositoryStore) -> [SidebarRow] {
+        let key = key(for: store)
         if key == cachedKey { return cachedRows }
         let built = SidebarRowsBuilder.build(
             index: store.sidebarRefs,
@@ -49,9 +84,37 @@ final class SidebarSessionState {
             filter: filter,
             expansion: expansion
         )
-        cachedKey = key
-        cachedRows = built
+        cache(built, for: key)
         return built
+    }
+
+    /// Subsequent arrow presses start at the previous row, without rebuilding a selectable copy.
+    func adjacent(to current: SidebarItem?, delta: Int, rows: [SidebarRow], conflicts: Bool) -> (id: String, item: SidebarItem) {
+        var workspace: [(id: String, item: SidebarItem)] = [("workspace:history", .history), ("workspace:changes", .changes)]
+        if conflicts { workspace.append(("workspace:conflicts", .conflicts)) }
+        workspace.append(("workspace:reflog", .reflog))
+        guard let current else { return workspace[0] }
+        let start: Int
+        if let i = workspace.firstIndex(where: { $0.item == current }) {
+            if i + delta < workspace.count { return workspace[max(0, i + delta)] }
+            start = -1
+        } else if let cursor, rows.indices.contains(cursor), rows[cursor].selectionItem == current {
+            start = cursor
+        } else if let i = rows.firstIndex(where: { $0.selectionItem == current }) {
+            start = i
+        } else {
+            return workspace[0]
+        }
+        var next = start + delta
+        while rows.indices.contains(next) {
+            if let item = rows[next].selectionItem {
+                cursor = next
+                return (rows[next].id, item)
+            }
+            next += delta
+        }
+        if start < 0 || next < 0 { return workspace[workspace.count - 1] }
+        return (rows[start].id, current)
     }
 }
 
