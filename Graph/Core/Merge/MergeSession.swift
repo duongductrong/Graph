@@ -138,7 +138,19 @@ enum MergeLoader {
             return s
         }
 
-        var parsed = ConflictParser.parse(working)
+        var expectedOurs: [String]?
+        var expectedTheirs: [String]?
+        if stages.contains(2) && stages.contains(3) {
+            async let oursStage = try? repo.decodedFileContents(path: path, revision: ":2:")
+            async let theirsStage = try? repo.decodedFileContents(path: path, revision: ":3:")
+            let (o, t) = await (oursStage, theirsStage)
+            if let o, let t, !o.isBinary, !t.isBinary {
+                expectedOurs = ConflictParser.splitLines(o.text).lines
+                expectedTheirs = ConflictParser.splitLines(t.text).lines
+            }
+        }
+
+        var parsed = ConflictParser.parse(working, expectedOurs: expectedOurs, expectedTheirs: expectedTheirs)
         if parsed.hasConflicts, parsed.hunks.contains(where: { $0.base == nil }), stages.isSuperset(of: [1, 2, 3]) {
             parsed = await enrichBase(parsed, repo: repo, path: path)
         }
@@ -163,7 +175,11 @@ enum MergeLoader {
             try Data(theirs.utf8).write(to: t)
             let out = try await repo.raw(["merge-file", "-p", "--diff3", "-L", "ours", "-L", "base", "-L", "theirs",
                                           o.path, b.path, t.path], allowedExitCodes: Set(0...127))
-            let reference = ConflictParser.parse(out).hunks
+            let reference = ConflictParser.parse(
+                out,
+                expectedOurs: ConflictParser.splitLines(ours).lines,
+                expectedTheirs: ConflictParser.splitLines(theirs).lines
+            ).hunks
             var used = Set<Int>()
             var segments = parsed.segments
             for (idx, seg) in segments.enumerated() {

@@ -246,7 +246,7 @@ struct InteractiveRebasePlan: Equatable, Sendable {
                 let msgFile = addMessageFile(entry.effectiveMessage + "\n")
                 lines.append("exec \(quotedGit) rev-parse HEAD > \(marker)")
                 lines.append("pick \(entry.id)")
-                lines.append("exec test \"$(\(quotedGit) rev-parse HEAD)\" != \"$(cat \(marker))\" && \(quotedGit) commit --amend --allow-empty --no-verify -F \(msgFile) || true")
+                lines.append("exec if test \"$(\(quotedGit) rev-parse HEAD)\" != \"$(cat \(marker))\"; then \(quotedGit) commit --amend --allow-empty --no-verify -F \(msgFile); fi")
             } else {
                 lines.append("pick \(entry.id)")
             }
@@ -269,7 +269,7 @@ struct InteractiveRebasePlan: Equatable, Sendable {
                         let msgFile = addMessageFile(next.effectiveMessage + "\n")
                         lines.append("exec \(quotedGit) rev-parse HEAD > \(marker)")
                         lines.append("fixup \(next.id)")
-                        lines.append("exec test \"$(\(quotedGit) rev-parse HEAD)\" != \"$(cat \(marker))\" && { printf '%s\\n\\n' \"$(\(quotedGit) log -1 --format=%B HEAD)\"; cat \(msgFile); } | \(quotedGit) commit --amend --allow-empty --no-verify -F - || true")
+                        lines.append("exec if test \"$(\(quotedGit) rev-parse HEAD)\" != \"$(cat \(marker))\"; then { printf '%s\\n\\n' \"$(\(quotedGit) log -1 --format=%B HEAD)\"; cat \(msgFile); } | \(quotedGit) commit --amend --allow-empty --no-verify -F -; fi")
                     }
                     j += 1
                 } else {

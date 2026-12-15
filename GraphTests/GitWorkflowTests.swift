@@ -1279,6 +1279,123 @@ final class CommitFilesTests: XCTestCase {
             XCTAssertTrue(err.stderr.contains("merge commit"))
         }
     }
+
+    func testCheckoutAndResetRejectDashOptionsWhileSupportingOrdinaryRefs() async throws {
+        let t = try await TempRepo(initialFiles: ["docs": "file content\n"])
+        let rawFirst = try await t.repo.headSHA()
+        let firstSHA = try XCTUnwrap(rawFirst)
+
+        try await t.repo.createBranch("docs", from: firstSHA, checkout: true)
+        try t.write("docs", "branch content\n")
+        try await t.commitAll("edit docs on docs branch")
+        let rawSecond = try await t.repo.headSHA()
+        let secondSHA = try XCTUnwrap(rawSecond)
+
+        // Ordinary checkout (including branch sharing name with a file) and reset work without `--end-of-options`.
+        try await t.repo.checkout("main")
+        let branchOnMain = try await t.repo.currentBranch()
+        XCTAssertEqual(branchOnMain, "main")
+
+        try await t.repo.checkout("docs")
+        let branchOnDocs = try await t.repo.currentBranch()
+        XCTAssertEqual(branchOnDocs, "docs")
+
+        try await t.repo.checkoutDetached(firstSHA)
+        let detachedHead = try await t.repo.headSHA()
+        XCTAssertEqual(detachedHead, firstSHA)
+
+        try await t.repo.checkout("docs")
+        try await t.repo.reset(to: firstSHA, mode: "--hard")
+        let resetHead = try await t.repo.headSHA()
+        XCTAssertEqual(resetHead, firstSHA)
+        try await t.repo.reset(to: secondSHA, mode: "--hard")
+        let restoredHead = try await t.repo.headSHA()
+        XCTAssertEqual(restoredHead, secondSHA)
+
+        // Dash-prefixed non-revision strings must be rejected rather than parsed as CLI flags.
+        do {
+            try await t.repo.checkout("--orphan")
+            XCTFail("Expected checkout to reject dash-prefixed option")
+        } catch is GitError {}
+
+        do {
+            try await t.repo.reset(to: "--hard", mode: "--mixed")
+            XCTFail("Expected reset to reject dash-prefixed option")
+        } catch is GitError {}
+
+        do {
+            try await t.repo.createBranch("--evil", checkout: true)
+            XCTFail("Expected createBranch to reject dash-prefixed branch name")
+        } catch is GitError {}
+    }
+
+    func testOverlappingRemoteFetchMappingsBlockAmbiguousDeleteAndAllowUniqueMatch() async throws {
+        // Pure resolution test: overlapping `origin` and `origin/team` both matching `origin/team/topic`.
+        let overlapping = [
+            GitRepository.RemoteFetchMapping(remote: "origin", refspec: "+refs/heads/*:refs/remotes/origin/*"),
+            GitRepository.RemoteFetchMapping(remote: "origin/team", refspec: "+refs/heads/*:refs/remotes/origin/team/*"),
+        ]
+        XCTAssertThrowsError(try GitRepository.resolveRemoteBranchDeletion("origin/team/topic", fetchMappings: overlapping)) { err in
+            guard let gitErr = err as? GitError else { return XCTFail("Expected GitError") }
+            XCTAssertTrue(gitErr.stderr.contains("ambiguous"))
+        }
+        XCTAssertThrowsError(try GitRepository.groupRemoteDeletions(["origin/team/topic"], fetchMappings: overlapping))
+
+        // Narrow fetch mapping on `origin/team` that does NOT map `origin/team/topic` leaves a unique match on `origin`.
+        let disambiguated = [
+            GitRepository.RemoteFetchMapping(remote: "origin", refspec: "+refs/heads/*:refs/remotes/origin/*"),
+            GitRepository.RemoteFetchMapping(remote: "origin/team", refspec: "+refs/heads/release/*:refs/remotes/origin/team/release/*"),
+        ]
+        let unique = try GitRepository.resolveRemoteBranchDeletion("origin/team/topic", fetchMappings: disambiguated)
+        XCTAssertEqual(unique.remote, "origin")
+        XCTAssertEqual(unique.branch, "team/topic")
+
+        // End-to-end test with two real bare remotes (`origin` and `origin/team`).
+        let t = try await TempRepo(initialFiles: ["a.txt": "base\n"])
+        let originBare = t.root.appendingPathComponent("origin.git")
+        let teamBare = t.root.appendingPathComponent("team.git")
+        try FileManager.default.createDirectory(at: originBare, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: teamBare, withIntermediateDirectories: true)
+        _ = try await GitRunner(workingDirectory: originBare).run(["init", "--bare", "-q"])
+        _ = try await GitRunner(workingDirectory: teamBare).run(["init", "--bare", "-q"])
+        try await t.g("remote", "add", "origin", originBare.path)
+        try await t.g("remote", "add", "origin/team", teamBare.path)
+        try await t.g("push", "origin", "main")
+        try await t.g("push", "origin/team", "main")
+
+        try await t.repo.createBranch("team/topic", checkout: true)
+        try t.write("a.txt", "origin team/topic\n"); try await t.commitAll("team/topic on origin")
+        try await t.g("push", "origin", "team/topic")
+
+        try await t.repo.createBranch("topic", checkout: true)
+        try t.write("a.txt", "team remote topic\n"); try await t.commitAll("topic on origin/team")
+        try await t.g("push", "origin/team", "topic")
+
+        try await t.g("fetch", "origin")
+        try await t.g("fetch", "origin/team")
+
+        // Single delete must refuse to guess between `origin -> refs/heads/team/topic` and `origin/team -> refs/heads/topic`.
+        do {
+            try await t.repo.deleteRemoteBranch("origin/team/topic")
+            XCTFail("Expected ambiguous remote deletion to fail")
+        } catch let err as GitError {
+            XCTAssertTrue(err.stderr.contains("ambiguous"))
+        }
+
+        // Batch delete must also fail cleanly without deleting from either remote.
+        do {
+            try await t.repo.deleteRemoteBranches(["origin/team/topic"])
+            XCTFail("Expected ambiguous batch remote deletion to fail")
+        } catch let err as GitError {
+            XCTAssertTrue(err.stderr.contains("ambiguous"))
+        }
+
+        // Verify neither remote lost its branch.
+        let originHeads = try await GitRunner(workingDirectory: originBare).run(["for-each-ref", "--format=%(refname)", "refs/heads"])
+        let teamHeads = try await GitRunner(workingDirectory: teamBare).run(["for-each-ref", "--format=%(refname)", "refs/heads"])
+        XCTAssertTrue(originHeads.contains("refs/heads/team/topic"))
+        XCTAssertTrue(teamHeads.contains("refs/heads/topic"))
+    }
 }
 
 // MARK: - Process runner concurrency

@@ -1208,13 +1208,34 @@ struct GitRepository: Sendable {
 
     // MARK: - Branches / remotes
 
+    /// Resolves a revision argument so it can never be parsed as a CLI option by `git checkout` or `git reset`
+    /// without passing `--end-of-options`, which breaks on Apple Git 2.39.3 (macOS 14 Sonoma) before Git 2.43.1.
+    private func safeNonOptionRevision(_ ref: String, command: String, preferFullRef: Bool = false) async throws -> String {
+        guard ref.hasPrefix("-") else { return ref }
+        if preferFullRef {
+            let sym = try await git.run(
+                ["rev-parse", "--verify", "-q", "--symbolic-full-name", "--end-of-options", ref],
+                allowedExitCodes: [0, 1, 128]
+            ).trimmingCharacters(in: .whitespacesAndNewlines)
+            if !sym.isEmpty, !sym.hasPrefix("-") { return sym }
+        }
+        let oid = try await git.run(
+            ["rev-parse", "--verify", "-q", "--end-of-options", "\(ref)^{commit}"],
+            allowedExitCodes: [0, 1, 128]
+        ).trimmingCharacters(in: .whitespacesAndNewlines)
+        if Self.isHexOID(oid) { return oid }
+        throw GitError(command: command, status: 128, stderr: "Invalid revision name '\(ref)'.")
+    }
+
     func checkout(_ ref: String) async throws {
-        try await git.run(["checkout", "--end-of-options", ref, "--"])
+        let safeRef = try await safeNonOptionRevision(ref, command: "checkout", preferFullRef: true)
+        try await git.run(["checkout", safeRef, "--"])
     }
 
     /// Detaches HEAD at a commit.
     func checkoutDetached(_ sha: String) async throws {
-        try await git.run(["checkout", "--detach", "--end-of-options", sha, "--"])
+        let safeSHA = try await safeNonOptionRevision(sha, command: "checkout")
+        try await git.run(["checkout", "--detach", safeSHA, "--"])
     }
 
     /// Checks out a remote branch as a new local tracking branch.
@@ -1222,13 +1243,21 @@ struct GitRepository: Sendable {
         let knownRemotes = (try? await remotes()) ?? []
         let local = Self.splitRemoteBranch(remoteBranch, knownRemotes: knownRemotes)?.branch
             ?? remoteBranch.split(separator: "/").dropFirst().joined(separator: "/")
-        try await git.run(["checkout", "-b", local, "--track", "--end-of-options", remoteBranch, "--"])
+        guard !local.isEmpty, !local.hasPrefix("-") else {
+            throw GitError(command: "checkout", status: 128, stderr: "Invalid local branch name '\(local)'.")
+        }
+        let safeRemote = remoteBranch.hasPrefix("-") ? "refs/remotes/\(remoteBranch)" : remoteBranch
+        try await git.run(["checkout", "-b", local, "--track", safeRemote, "--"])
     }
 
     func createBranch(_ name: String, from start: String? = nil, checkout: Bool = true) async throws {
         if checkout {
+            guard !name.hasPrefix("-") else {
+                throw GitError(command: "checkout", status: 128, stderr: "Invalid branch name '\(name)'.")
+            }
             if let start {
-                try await git.run(["checkout", "-b", name, "--end-of-options", start, "--"])
+                let safeStart = try await safeNonOptionRevision(start, command: "checkout", preferFullRef: true)
+                try await git.run(["checkout", "-b", name, safeStart, "--"])
             } else {
                 try await git.run(["checkout", "-b", name])
             }
@@ -1245,13 +1274,121 @@ struct GitRepository: Sendable {
         try await git.run(["branch", "-m", "--end-of-options", old, new])
     }
 
-    /// Deletes a branch on its remote (`remoteBranch` is the short ref name, e.g. `origin/feature/x`).
-    func deleteRemoteBranch(_ remoteBranch: String) async throws {
-        let knownRemotes = (try? await remotes()) ?? []
-        guard let split = Self.splitRemoteBranch(remoteBranch, knownRemotes: knownRemotes) else {
-            throw GitError(command: "push --delete", status: 1, stderr: "\(remoteBranch) is not a remote branch.")
+    /// A configured `remote.<name>.fetch` refspec entry from Git config.
+    struct RemoteFetchMapping: Equatable, Sendable {
+        let remote: String
+        let refspec: String
+    }
+
+    /// Parses `git config --null --get-regexp '^remote\..*\.fetch$'` output into fetch mappings.
+    static func parseRemoteFetchMappings(_ out: String) -> [RemoteFetchMapping] {
+        var result: [RemoteFetchMapping] = []
+        for record in out.split(separator: "\0", omittingEmptySubsequences: true) {
+            let text = String(record)
+            guard let nl = text.firstIndex(of: "\n") else { continue }
+            let key = String(text[..<nl])
+            let value = String(text[text.index(after: nl)...])
+            guard key.hasPrefix("remote."), key.hasSuffix(".fetch") else { continue }
+            let remoteStart = key.index(key.startIndex, offsetBy: "remote.".count)
+            let remoteEnd = key.index(key.endIndex, offsetBy: -".fetch".count)
+            guard remoteStart < remoteEnd else { continue }
+            let remote = String(key[remoteStart..<remoteEnd])
+            if !value.isEmpty {
+                result.append(RemoteFetchMapping(remote: remote, refspec: value))
+            }
         }
-        try await git.run(["push", "--delete", "--", split.remote, "refs/heads/\(split.branch)"])
+        return result
+    }
+
+    func remoteFetchMappings() async throws -> [RemoteFetchMapping] {
+        let out = try await git.run(
+            ["config", "--null", "--get-regexp", "^remote\\..*\\.fetch$"],
+            allowedExitCodes: [0, 1]
+        )
+        return Self.parseRemoteFetchMappings(out)
+    }
+
+    /// Resolves a remote-tracking ref (`origin/feature/x` or `refs/remotes/origin/feature/x`) to its
+    /// exact `(remote, branch)` deletion target using configured `remote.<name>.fetch` refspecs.
+    /// Throws a clear error when no fetch mapping matches or when multiple mappings match ambiguously.
+    static func resolveRemoteBranchDeletion(
+        _ remoteBranch: String,
+        fetchMappings: [RemoteFetchMapping]
+    ) throws -> (remote: String, branch: String) {
+        let fullTrackingRef = remoteBranch.hasPrefix("refs/remotes/")
+            ? remoteBranch
+            : "refs/remotes/\(remoteBranch)"
+
+        var matches: [(remote: String, branch: String)] = []
+        var seen = Set<String>()
+
+        for mapping in fetchMappings {
+            var spec = mapping.refspec
+            if spec.hasPrefix("^") { continue } // negative refspec
+            if spec.hasPrefix("+") { spec.removeFirst() }
+            guard let colon = spec.firstIndex(of: ":") else { continue }
+            let src = String(spec[..<colon])
+            let dst = String(spec[spec.index(after: colon)...])
+            guard !src.isEmpty, !dst.isEmpty else { continue }
+
+            let resolvedSrc: String?
+            if let dstStar = dst.firstIndex(of: "*"), let srcStar = src.firstIndex(of: "*") {
+                // Standard single-wildcard refspec (e.g. +refs/heads/*:refs/remotes/origin/*)
+                let dstPrefix = String(dst[..<dstStar])
+                let dstSuffix = String(dst[dst.index(after: dstStar)...])
+                guard !dstSuffix.contains("*"), !src[src.index(after: srcStar)...].contains("*"),
+                      fullTrackingRef.hasPrefix(dstPrefix),
+                      fullTrackingRef.hasSuffix(dstSuffix),
+                      fullTrackingRef.count >= dstPrefix.count + dstSuffix.count else { continue }
+                let matchStart = fullTrackingRef.index(fullTrackingRef.startIndex, offsetBy: dstPrefix.count)
+                let matchEnd = fullTrackingRef.index(fullTrackingRef.endIndex, offsetBy: -dstSuffix.count)
+                let wildcard = String(fullTrackingRef[matchStart..<matchEnd])
+                guard !wildcard.isEmpty else { continue }
+                let srcPrefix = String(src[..<srcStar])
+                let srcSuffix = String(src[src.index(after: srcStar)...])
+                resolvedSrc = srcPrefix + wildcard + srcSuffix
+            } else if !dst.contains("*"), !src.contains("*") {
+                resolvedSrc = (dst == fullTrackingRef) ? src : nil
+            } else {
+                resolvedSrc = nil
+            }
+
+            guard let matchedSrc = resolvedSrc, matchedSrc.hasPrefix("refs/heads/") else { continue }
+            let branch = String(matchedSrc.dropFirst("refs/heads/".count))
+            guard !branch.isEmpty else { continue }
+            let dedupeKey = "\(mapping.remote)\0\(branch)"
+            if seen.insert(dedupeKey).inserted {
+                matches.append((mapping.remote, branch))
+            }
+        }
+
+        if matches.isEmpty {
+            throw GitError(
+                command: "push --delete",
+                status: 1,
+                stderr: "Cannot delete '\(remoteBranch)': no configured remote fetch mapping matches '\(fullTrackingRef)'."
+            )
+        }
+        if matches.count > 1 {
+            let desc = matches
+                .sorted { $0.remote == $1.remote ? $0.branch < $1.branch : $0.remote < $1.remote }
+                .map { "\($0.remote) -> refs/heads/\($0.branch)" }
+                .joined(separator: ", ")
+            throw GitError(
+                command: "push --delete",
+                status: 1,
+                stderr: "Cannot delete '\(remoteBranch)': ambiguous remote fetch mappings (\(desc))."
+            )
+        }
+        return matches[0]
+    }
+
+    /// Deletes a branch on its remote (`remoteBranch` is the short ref name, e.g. `origin/feature/x`),
+    /// resolving the destination strictly from configured `remote.<name>.fetch` mappings.
+    func deleteRemoteBranch(_ remoteBranch: String) async throws {
+        let mappings = try await remoteFetchMappings()
+        let target = try Self.resolveRemoteBranchDeletion(remoteBranch, fetchMappings: mappings)
+        try await git.run(["push", "--delete", "--", target.remote, "refs/heads/\(target.branch)"])
     }
 
     func createTag(_ name: String, at sha: String) async throws {
@@ -1459,7 +1596,10 @@ struct GitRepository: Sendable {
     func mergeAbort() async throws { try await git.run(["merge", "--abort"]) }
     func cherryPick(_ sha: String) async throws { try await git.run(["cherry-pick", "--end-of-options", sha]) }
     func revert(_ sha: String) async throws { try await git.run(["revert", "--no-edit", "--end-of-options", sha]) }
-    func reset(to sha: String, mode: String = "--mixed") async throws { try await git.run(["reset", mode, "--end-of-options", sha]) }
+    func reset(to sha: String, mode: String = "--mixed") async throws {
+        let safeSHA = try await safeNonOptionRevision(sha, command: "reset")
+        try await git.run(["reset", mode, safeSHA])
+    }
 
     /// True when HEAD is already contained in some remote-tracking branch.
     func isHeadPublished() async throws -> Bool {

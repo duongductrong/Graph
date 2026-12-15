@@ -177,9 +177,10 @@ final class ConflictParserTests: XCTestCase {
         XCTAssertTrue(status.mergeInProgress)
     }
 
-    func testStrayOpeningMarkerDoesNotSwallowInterveningCode() {
-        let text = """
-        let docExample = "<<<<<<< example marker"
+    func testStrayOpeningMarkerBeforeHunkAndLiteralMarkerInsideOurs() {
+        // 1. Literal marker line before a real conflict hunk (text-only heuristic).
+        let beforeText = """
+        <<<<<<< example doc marker
         func importantCode() -> Int { 42 }
         <<<<<<< HEAD
         let v = 1
@@ -187,13 +188,94 @@ final class ConflictParserTests: XCTestCase {
         let v = 2
         >>>>>>> feature
         """
-        let parsed = ConflictParser.parse(text)
-        XCTAssertEqual(parsed.hunks.count, 1)
-        XCTAssertEqual(parsed.hunks[0].ours, ["let v = 1"])
-        XCTAssertEqual(parsed.hunks[0].theirs, ["let v = 2"])
-        let resolvedTheirs = parsed.compose([0: .theirs])
-        XCTAssertTrue(resolvedTheirs.contains("func importantCode() -> Int { 42 }"))
-        XCTAssertTrue(resolvedTheirs.contains("let v = 2"))
+        let parsedBefore = ConflictParser.parse(beforeText)
+        XCTAssertEqual(parsedBefore.hunks.count, 1)
+        XCTAssertEqual(parsedBefore.hunks[0].ours, ["let v = 1"])
+        XCTAssertEqual(parsedBefore.hunks[0].theirs, ["let v = 2"])
+        let expectedBeforeTheirs = """
+        <<<<<<< example doc marker
+        func importantCode() -> Int { 42 }
+        let v = 2
+        """
+        XCTAssertEqual(parsedBefore.compose([0: .theirs]), expectedBeforeTheirs)
+
+        // 2. Literal marker line beginning with `<<<<<<<` inside Ours (text-only heuristic).
+        let insideText = """
+        intro
+        <<<<<<< HEAD
+        docs explaining conflicts:
+        <<<<<<< literal example
+        =======
+        theirs docs
+        >>>>>>> feature
+        outro
+        """
+        let parsedInside = ConflictParser.parse(insideText)
+        XCTAssertEqual(parsedInside.hunks.count, 1)
+        XCTAssertEqual(parsedInside.hunks[0].ours, ["docs explaining conflicts:", "<<<<<<< literal example"])
+        XCTAssertEqual(parsedInside.hunks[0].theirs, ["theirs docs"])
+        let resolvedTheirs = parsedInside.compose([0: .theirs])
+        XCTAssertEqual(resolvedTheirs, "intro\ntheirs docs\noutro")
+        XCTAssertFalse(resolvedTheirs.contains("<<<<<<< HEAD"))
+        let resolvedOurs = parsedInside.compose([0: .ours])
+        XCTAssertEqual(resolvedOurs, "intro\ndocs explaining conflicts:\n<<<<<<< literal example\noutro")
+    }
+
+    func testMergeLoaderResolvesLiteralMarkersBeforeAndInsideHunkExactly() async throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("graph-literal-markers-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        _ = try git(["init", "-q", "-b", "main"], in: dir)
+        let baseDoc = """
+        <<<<<<< HEAD
+        pre-hunk doc note
+        target = base
+        """ + "\n"
+        try baseDoc.write(to: dir.appendingPathComponent("guide.md"), atomically: true, encoding: .utf8)
+        _ = try git(["add", "guide.md"], in: dir)
+        _ = try git(["commit", "-qm", "base"], in: dir)
+
+        let theirsDoc = """
+        <<<<<<< HEAD
+        pre-hunk doc note
+        target = theirs
+        """ + "\n"
+        _ = try git(["checkout", "-q", "-b", "topic"], in: dir)
+        try theirsDoc.write(to: dir.appendingPathComponent("guide.md"), atomically: true, encoding: .utf8)
+        _ = try git(["commit", "-qam", "topic"], in: dir)
+
+        let oursDoc = """
+        <<<<<<< HEAD
+        pre-hunk doc note
+        ours intro
+        <<<<<<< HEAD
+        ours example body
+        """ + "\n"
+        _ = try git(["checkout", "-q", "main"], in: dir)
+        try oursDoc.write(to: dir.appendingPathComponent("guide.md"), atomically: true, encoding: .utf8)
+        _ = try git(["commit", "-qam", "main"], in: dir)
+
+        let (code, _) = try git(["merge", "topic"], in: dir)
+        XCTAssertNotEqual(code, 0)
+
+        let repo = GitRepository(url: dir)
+        var session = try await MergeLoader.load(repo: repo, path: "guide.md")
+        XCTAssertEqual(session.hunks.count, 1)
+
+        // Choosing Theirs must match the exact Theirs side (pre-hunk literal marker preserved, real conflict marker gone).
+        session.resolutions[0] = .theirs
+        XCTAssertEqual(session.parsed.compose(session.resolutions), theirsDoc)
+
+        // Choosing Ours must match the exact Ours side.
+        session.resolutions[0] = .ours
+        XCTAssertEqual(session.parsed.compose(session.resolutions), oursDoc)
+
+        // Stage Theirs and verify disk matches Theirs verbatim.
+        session.resolutions[0] = .theirs
+        try await MergeLoader.finish(session, repo: repo)
+        let saved = try String(contentsOf: dir.appendingPathComponent("guide.md"), encoding: .utf8)
+        XCTAssertEqual(saved, theirsDoc)
     }
 
     func testNonUTF8ConflictPreservesLatin1BytesAndRebaseMergeHeads() async throws {

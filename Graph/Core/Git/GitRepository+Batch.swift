@@ -53,11 +53,14 @@ extension GitRepository {
     }
 
     /// Deletes remote branches (`origin/feature/x`) with one `git push --delete -- <remote> …` per remote.
-    /// Pushes to every remote even if one fails, then throws the first failure.
+    /// Resolves every branch strictly from configured `remote.<name>.fetch` mappings before pushing,
+    /// stopping with a clear error when any branch is unmapped or matches multiple remotes ambiguously.
     func deleteRemoteBranches(_ remoteBranches: [String]) async throws {
-        let knownRemotes = (try? await remotes()) ?? []
+        guard !remoteBranches.isEmpty else { return }
+        let mappings = try await remoteFetchMappings()
+        let grouped = try Self.groupRemoteDeletions(remoteBranches, fetchMappings: mappings)
         var firstError: Error?
-        for (remote, branches) in Self.groupByRemote(remoteBranches, knownRemotes: knownRemotes) {
+        for (remote, branches) in grouped {
             do {
                 _ = try await raw(["push", "--delete", "--", remote] + branches.map { "refs/heads/\($0)" })
             } catch {
@@ -65,6 +68,19 @@ extension GitRepository {
             }
         }
         if let firstError { throw firstError }
+    }
+
+    /// Resolves and groups remote branch deletions by destination remote using configured fetch mappings.
+    static func groupRemoteDeletions(
+        _ remoteBranches: [String],
+        fetchMappings: [RemoteFetchMapping]
+    ) throws -> [(remote: String, branches: [String])] {
+        var groups: [String: [String]] = [:]
+        for name in remoteBranches {
+            let target = try resolveRemoteBranchDeletion(name, fetchMappings: fetchMappings)
+            groups[target.remote, default: []].append(target.branch)
+        }
+        return groups.keys.sorted().map { ($0, groups[$0] ?? []) }
     }
 
     /// `git tag -d --end-of-options a b c`, after one `git push --delete -- <remote>` for them all when `alsoRemote`.

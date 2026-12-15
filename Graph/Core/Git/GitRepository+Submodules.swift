@@ -366,10 +366,15 @@ extension GitRepository {
     }
 
     /// Resolves `<gitDir>/modules/<submoduleName>` only when `submoduleName` stays strictly inside `<gitDir>/modules`.
+    /// Preserves the exact name supplied by Git (including leading/trailing spaces) so distinct submodules such as
+    /// `"lib"` and `" lib "` never collide on disk.
     static func safeSubmoduleMetadataDirectory(gitDir: URL, submoduleName: String) -> URL? {
-        let trimmed = submoduleName.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty, !trimmed.hasPrefix("/"), !trimmed.contains("\0") else { return nil }
-        let components = trimmed.split(separator: "/", omittingEmptySubsequences: false).map(String.init)
+        guard !submoduleName.isEmpty,
+              !submoduleName.hasPrefix("/"),
+              !submoduleName.contains("\0"),
+              !submoduleName.contains("\n"),
+              !submoduleName.contains("\r") else { return nil }
+        let components = submoduleName.split(separator: "/", omittingEmptySubsequences: false).map(String.init)
         guard !components.isEmpty,
               components.allSatisfy({ !$0.isEmpty && $0 != "." && $0 != ".." }) else {
             return nil

@@ -262,6 +262,43 @@ final class SubmoduleTests: XCTestCase {
         let valid = GitRepository.safeSubmoduleMetadataDirectory(gitDir: gitDir, submoduleName: "vendor/lib")
         XCTAssertNotNil(valid)
         XCTAssertTrue(valid?.path.hasSuffix("/modules/vendor/lib") == true)
+
+        // Leading/trailing whitespace is significant in Git submodule names and must never collapse onto `"lib"`.
+        let spaced = GitRepository.safeSubmoduleMetadataDirectory(gitDir: gitDir, submoduleName: " lib ")
+        let plain = GitRepository.safeSubmoduleMetadataDirectory(gitDir: gitDir, submoduleName: "lib")
+        XCTAssertNotNil(spaced)
+        XCTAssertNotNil(plain)
+        XCTAssertNotEqual(spaced?.path, plain?.path)
+        XCTAssertTrue(spaced?.path.hasSuffix("/modules/ lib ") == true)
+    }
+
+    func testRemovingSpacedSubmodulePreservesUnspacedSubmoduleMetadata() async throws {
+        let child = try await TempRepo(initialFiles: ["a.txt": "hello\n"])
+        _ = try await child.addRemote(push: true)
+        let childRemotePath = child.root.appendingPathComponent("remote.git").path
+
+        let parent = try await TempRepo(initialFiles: ["root.txt": "ok\n"])
+        try await parent.g("config", "protocol.file.allow", "always")
+        _ = try await parent.git.run(["-c", "protocol.file.allow=always", "submodule", "add", "--name", "lib", childRemotePath, "sub1"])
+        _ = try await parent.git.run(["-c", "protocol.file.allow=always", "submodule", "add", "--name", " lib ", childRemotePath, "sub2"])
+        try await parent.commitAll("Add both submodules")
+
+        // Create a local-only ref inside `"lib"`'s metadata directory to verify it stays intact.
+        let sub1Git = GitRunner(workingDirectory: parent.dir.appendingPathComponent("sub1"))
+        _ = try await sub1Git.run(["branch", "local-only-ref"])
+
+        let subs = try await parent.repo.submodules()
+        let spacedSub = try XCTUnwrap(subs.first { $0.name == " lib " })
+        try await parent.repo.removeSubmodule(spacedSub, force: true)
+
+        let dirs = try await parent.repo.gitDirectories()
+        let libMetadata = dirs.gitDir.appendingPathComponent("modules/lib")
+        let spacedMetadata = dirs.gitDir.appendingPathComponent("modules/ lib ")
+        XCTAssertTrue(FileManager.default.fileExists(atPath: libMetadata.path), "First submodule's .git/modules/lib must remain intact")
+        XCTAssertFalse(FileManager.default.fileExists(atPath: spacedMetadata.path), "Removed submodule's .git/modules/ lib  should be cleaned up")
+
+        let remainingBranches = try await sub1Git.run(["branch", "--list", "local-only-ref"])
+        XCTAssertTrue(remainingBranches.contains("local-only-ref"), "Local-only ref in first submodule must survive")
     }
 
     func testSubmoduleConflictDetectionAndDiffPayloadLabels() async throws {
