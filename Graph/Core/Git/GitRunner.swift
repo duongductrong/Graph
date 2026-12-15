@@ -164,67 +164,94 @@ struct GitRunner: Sendable {
     @discardableResult
     func runData(_ args: [String], stdin: Data? = nil, environment: [String: String] = [:],
                  allowedExitCodes: Set<Int32> = [0]) async throws -> Data {
+        ProcessRunner.ensureSIGPIPEIgnored()
+        try Task.checkCancellation()
         let cwd = workingDirectory
         // Built here: the task's session isn't visible on the dispatch queue.
         let childEnvironment = GitRunner.environment(adding: environment)
-        return try await withCheckedThrowingContinuation { cont in
-            DispatchQueue.global(qos: .userInitiated).async {
-                // The pipes are autoreleased, and a busy pool thread may not drain its own pool for a long time:
-                // without this every finished run keeps its descriptors open, until the app has none left.
-                autoreleasepool {
-                    let process = Process()
-                    process.executableURL = URL(fileURLWithPath: GitRunner.gitPath)
-                    process.arguments = GitRunner.baseArguments + args
-                    process.currentDirectoryURL = cwd
-                    process.environment = childEnvironment
-
-                    let out = Pipe(), err = Pipe()
-                    process.standardOutput = out
-                    process.standardError = err
-                    let inPipe: Pipe? = stdin != nil ? Pipe() : nil
-                    if let inPipe { process.standardInput = inPipe } else { process.standardInput = FileHandle.nullDevice }
-
-                    // Launch before starting the readers: after a failed launch (a missing working directory, such as a
-                    // removed worktree) nothing closes the pipes, and two blocked readers would leak per attempt until
-                    // the dispatch pool ran out and every git call hung.
-                    do {
-                        try process.run()
-                        #if GRAPH_PERF
-                        if args == ["status", "--porcelain", "--untracked-files=normal"] {
-                            print("PROCESS worktreeStatus")
+        let control = ProcessControl()
+        return try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { cont in
+                DispatchQueue.global(qos: .userInitiated).async {
+                    // The pipes are autoreleased, and a busy pool thread may not drain its own pool for a long time:
+                    // without this every finished run keeps its descriptors open, until the app has none left.
+                    autoreleasepool {
+                        if control.isCancelled {
+                            cont.resume(throwing: CancellationError())
+                            return
                         }
-                        #endif
-                    } catch {
-                        cont.resume(throwing: GitError(command: args.joined(separator: " "), status: -1, stderr: error.localizedDescription))
-                        return
-                    }
+                        let process = Process()
+                        process.executableURL = URL(fileURLWithPath: GitRunner.gitPath)
+                        process.arguments = GitRunner.baseArguments + args
+                        process.currentDirectoryURL = cwd
+                        process.environment = childEnvironment
 
-                    // Drain both pipes (and feed stdin) concurrently to avoid deadlocks on large input or output.
-                    // This block holds a pool thread until they finish, so the helpers must not need one from the
-                    // same pool: with enough concurrent runs every thread would wait for work that can never start.
-                    var errData = Data()
-                    let group = DispatchGroup()
-                    group.spawnThread { errData = err.fileHandleForReading.readDataToEndOfFile() }
-                    if let inPipe, let stdin {
+                        let out = Pipe(), err = Pipe()
+                        process.standardOutput = out
+                        process.standardError = err
+                        let inPipe: Pipe? = stdin != nil ? Pipe() : nil
+                        if let inPipe { process.standardInput = inPipe } else { process.standardInput = FileHandle.nullDevice }
+                        control.attach(process)
+
+                        // Launch before starting the readers: after a failed launch (a missing working directory, such as a
+                        // removed worktree) nothing closes the pipes, and two blocked readers would leak per attempt until
+                        // the dispatch pool ran out and every git call hung.
+                        do {
+                            try process.run()
+                            #if GRAPH_PERF
+                            if args == ["status", "--porcelain", "--untracked-files=normal"] {
+                                print("PROCESS worktreeStatus")
+                            }
+                            #endif
+                        } catch {
+                            control.detach()
+                            ProcessPipe.close(out)
+                            ProcessPipe.close(err)
+                            ProcessPipe.close(inPipe)
+                            cont.resume(throwing: GitError(command: args.joined(separator: " "), status: -1, stderr: error.localizedDescription))
+                            return
+                        }
+                        control.didLaunch()
+
+                        // Drain both pipes (and feed stdin) concurrently to avoid deadlocks on large input or output.
+                        // This block holds a pool thread until they finish, so the helpers must not need one from the
+                        // same pool: with enough concurrent runs every thread would wait for work that can never start.
+                        let errBox = DataBox()
+                        let group = DispatchGroup()
                         group.spawnThread {
-                            try? inPipe.fileHandleForWriting.write(contentsOf: stdin)
-                            try? inPipe.fileHandleForWriting.close()
+                            ProcessPipe.read(err.fileHandleForReading, control: control, consume: errBox.append)
                         }
-                    }
-                    let outData = out.fileHandleForReading.readDataToEndOfFile()
-                    process.waitUntilExit()
-                    group.wait()
-                    if allowedExitCodes.contains(process.terminationStatus) {
-                        cont.resume(returning: outData)
-                    } else {
-                        // Some failures (nothing to commit, merge conflicts) are reported on stdout only.
-                        let detail = errData.isEmpty ? outData : errData
-                        cont.resume(throwing: GitError(command: args.joined(separator: " "),
-                                                       status: process.terminationStatus,
-                                                       stderr: String(decoding: detail, as: UTF8.self)))
+                        if let inPipe, let stdin {
+                            group.spawnThread {
+                                ProcessPipe.write(stdin, to: inPipe.fileHandleForWriting, control: control)
+                            }
+                        }
+                        var outData = Data()
+                        ProcessPipe.read(out.fileHandleForReading, control: control) { outData.append($0) }
+                        process.waitUntilExit()
+                        group.wait()
+                        let termStatus = process.terminationStatus
+                        control.detach()
+
+                        if control.isCancelled {
+                            cont.resume(throwing: CancellationError())
+                            return
+                        }
+                        let errData = errBox.data
+                        if allowedExitCodes.contains(termStatus) {
+                            cont.resume(returning: outData)
+                        } else {
+                            // Some failures (nothing to commit, merge conflicts) are reported on stdout only.
+                            let detail = errData.isEmpty ? outData : errData
+                            cont.resume(throwing: GitError(command: args.joined(separator: " "),
+                                                           status: termStatus,
+                                                           stderr: String(decoding: detail, as: UTF8.self)))
+                        }
                     }
                 }
             }
+        } onCancel: {
+            control.cancel()
         }
     }
 }

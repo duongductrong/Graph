@@ -204,6 +204,107 @@ final class CommitMessagePipelineTests: XCTestCase {
         catch ProcessRunError.timedOut {}
         XCTAssertLessThan(Date().timeIntervalSince(started), 10)
     }
+
+    func testProcessTimeoutStillAppliesWhileDrainingInheritedPipes() async throws {
+        let started = ContinuousClock.now
+        do {
+            _ = try await ProcessRunner.run(executable: "/bin/sh", arguments: ["-c", "/bin/sleep 6 &"],
+                                            environment: [:], timeout: 0.5)
+            XCTFail("Expected the timeout to apply after the shell exits")
+        } catch ProcessRunError.timedOut {}
+        XCTAssertLessThan(started.duration(to: .now), .seconds(3))
+    }
+
+    func testUntrackedFilesWithQuotesSpacesAndUnicodeAreNotCQuoted() async throws {
+        let (dir, repo) = try await makeRepo(stage: false)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let trickyName = "quote \"file\" Tiếng Việt.txt"
+        try "hello unicode\n".write(to: dir.appendingPathComponent(trickyName), atomically: true, encoding: .utf8)
+
+        let ctx = try await CommitContext.gather(repo: repo)
+        XCTAssertTrue(ctx.untracked.contains(trickyName), "Untracked paths: \(ctx.untracked)")
+        XCTAssertTrue(ctx.untrackedPreview.contains(trickyName))
+
+        let filtered = try await CommitContext.gather(repo: repo, onlyPaths: [trickyName])
+        XCTAssertEqual(filtered.untracked, [trickyName])
+    }
+
+    func testUTF8StreamDecoderPreservesSplitMultibyteCharacters() {
+        let sample = "Hello 🚀 Tiếng Việt ệ — line 2\n"
+        let bytes = Array(sample.utf8)
+        var decoder = UTF8StreamDecoder()
+        var reconstructed = ""
+        // Feed 1 byte at a time so every 2-, 3-, and 4-byte UTF-8 sequence is split across chunk boundaries.
+        for b in bytes {
+            reconstructed += decoder.decode(Data([b]))
+        }
+        reconstructed += decoder.finish()
+        XCTAssertEqual(reconstructed, sample)
+        XCTAssertFalse(reconstructed.contains("\u{FFFD}"))
+    }
+
+    func testExecutableLocatorParseProbeOutputIgnoresShellBannerNoise() {
+        let noisyStdout = """
+        Welcome to my custom zsh banner!
+        GRAPH_PATH=/Users/me/.local/bin:/opt/homebrew/bin:/usr/bin
+        some post-hook chatter
+        GRAPH_BIN:claude=/Users/me/.local/bin/claude
+        GRAPH_BIN:codex=
+        GRAPH_BIN:opencode=/nonexistent/opencode
+        """
+        let env = ExecutableLocator.parseProbeOutput(noisyStdout) { path in
+            path == "/Users/me/.local/bin/claude"
+        }
+        XCTAssertEqual(env.pathEntries, ["/Users/me/.local/bin", "/opt/homebrew/bin", "/usr/bin"])
+        XCTAssertEqual(env.executables, ["claude": "/Users/me/.local/bin/claude"])
+    }
+
+    func testAISettingsLoadAndQuickCommitAIAnalyzerEndToEndWithCustomMock() async throws {
+        let suiteName = "com.trongduong.graph.tests.aiset.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suiteName)!
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        defaults.set(AIProvider.claude.rawValue, forKey: AISettings.Keys.provider)
+        defaults.set("sonnet", forKey: AISettings.Keys.model(.claude))
+        defaults.set("echo hi", forKey: AISettings.Keys.customCommand)
+        defaults.set("no scope", forKey: AISettings.Keys.extraInstructions)
+        defaults.set(false, forKey: AISettings.Keys.includeBody)
+
+        let loaded = AISettings.load(defaults)
+        XCTAssertEqual(loaded.provider, .claude)
+        XCTAssertEqual(loaded.model, "sonnet")
+        XCTAssertEqual(loaded.customCommand, "echo hi")
+        XCTAssertEqual(loaded.extraInstructions, "no scope")
+        XCTAssertFalse(loaded.includeBody)
+
+        let prompt = QuickCommitAIAnalyzer.prompt(
+            includeBody: false,
+            extraInstructions: "Keep concise",
+            allowSplit: true,
+            forceSplit: true
+        )
+        XCTAssertTrue(prompt.contains("Subject line only"))
+        XCTAssertTrue(prompt.contains("Partition the changed files into 2 or more"))
+        XCTAssertTrue(prompt.contains("Keep concise"))
+
+        let (dir, repo) = try await makeRepo(stage: false)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let jsonReply = #"{"summary":"Updated a.txt and added b.txt.","commitMessage":"feat: update greeting and add notes","groups":[{"title":"Update a","paths":["a.txt"],"commitMessage":"fix: update a"},{"title":"Add b","paths":["b.txt"],"commitMessage":"feat: add b"}]}"#
+        let mockSettings = AISettings(
+            provider: .custom,
+            customCommand: "cat >/dev/null; printf '%s\\n' \(CommitMessageGenerator.shellQuote(jsonReply))",
+            includeBody: false
+        )
+        let review = try await QuickCommitAIAnalyzer(settings: mockSettings).analyze(
+            repo: repo,
+            validPaths: ["a.txt", "b.txt"],
+            forceSplit: true
+        )
+        XCTAssertEqual(review.summary, "Updated a.txt and added b.txt.")
+        XCTAssertEqual(review.commitMessage, "feat: update greeting and add notes")
+        XCTAssertEqual(review.groups.count, 2)
+        XCTAssertEqual(review.groups.map(\.paths), [["a.txt"], ["b.txt"]])
+    }
 }
 
 /// Real end-to-end run against the local opencode CLI. Opt in with TEST_RUNNER_GRAPH_E2E=1.
@@ -238,7 +339,12 @@ final class CommitMessageEndToEndTests: XCTestCase {
         try await Task.sleep(nanoseconds: 300_000_000)
         task.cancel()
         let started = Date()
-        do { _ = try await task.value; XCTFail("expected cancellation") } catch is CancellationError {} catch {}
+        do {
+            _ = try await task.value
+            XCTFail("expected cancellation")
+        } catch is CancellationError {
+            // Expected cancellation path.
+        }
         XCTAssertLessThan(Date().timeIntervalSince(started), 10)
     }
 }

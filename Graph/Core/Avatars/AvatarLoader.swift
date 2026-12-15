@@ -29,8 +29,33 @@ enum AvatarLoader {
         let caches = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
         let url = caches.appendingPathComponent("com.trongduong.graph/Avatars", isDirectory: true)
         try? FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
+        Task.detached(priority: .background) {
+            pruneExpiredCache(in: url)
+        }
         return url
     }()
+
+    /// Removes cached `.img` and `.miss` entries older than `maxAge` (default: `2 * pictureLifetime`).
+    static func pruneExpiredCache(in targetDirectory: URL? = nil, maxAge: TimeInterval? = nil, now: Date = Date()) {
+        let dir = targetDirectory ?? directory
+        let cutoff = maxAge ?? (2 * pictureLifetime)
+        let fm = FileManager.default
+        guard let entries = try? fm.contentsOfDirectory(
+            at: dir,
+            includingPropertiesForKeys: [.contentModificationDateKey, .isRegularFileKey],
+            options: [.skipsHiddenFiles]
+        ) else { return }
+        for url in entries {
+            let ext = url.pathExtension
+            guard ext == "img" || ext == "miss" else { continue }
+            guard let values = try? url.resourceValues(forKeys: [.contentModificationDateKey, .isRegularFileKey]),
+                  values.isRegularFile == true,
+                  let modified = values.contentModificationDate else { continue }
+            if now.timeIntervalSince(modified) >= cutoff {
+                try? fm.removeItem(at: url)
+            }
+        }
+    }
 
     /// `email` must already be normalized.
     static func load(email: String, hint: AvatarHint?) async -> AvatarLookup {
@@ -89,13 +114,16 @@ enum AvatarLoader {
         return incomplete ? .failed : .missing
     }
 
-    /// Asks GitHub who authored one of the commits. Outer nil: no answer; inner nil: answered, no linked account.
+    /// Asks GitHub who authored one of the commits via the user's authenticated `gh` CLI.
+    /// Never falls back to unauthenticated `api.github.com` so private `<owner>/<repo>` slugs and commit SHAs
+    /// cannot leak when `gh` is absent or signed out (and the 60/hour anonymous IP limit is never burned).
+    /// Outer nil: no answer; inner nil: answered, no linked account.
     private static func gitHubAvatarURL(_ hint: AvatarHint) async -> URL?? {
         for sha in hint.shas {
             let endpoint = "repos/\(hint.slug)/commits/\(sha)"
-            var answer = await viaCLI(endpoint)
-            if answer == nil { answer = await viaPublicAPI(endpoint) }
-            if let answer { return .some(AvatarSource.sizedAvatarURL(answer)) }
+            if let answer = await viaCLI(endpoint) {
+                return .some(AvatarSource.sizedAvatarURL(answer))
+            }
         }
         return .none
     }
@@ -112,18 +140,5 @@ enum AvatarLoader {
             environment: environment,
             timeout: 15), output.status == 0 else { return nil }
         return output.stdout
-    }
-
-    /// Anonymous fallback for public repositories when `gh` is missing or signed out.
-    private static func viaPublicAPI(_ endpoint: String) async -> String? {
-        struct Response: Decodable {
-            struct Author: Decodable { let avatar_url: String }
-            let author: Author?
-        }
-        guard let url = URL(string: "https://api.github.com/" + endpoint),
-              let (data, response) = try? await session.data(from: url),
-              (response as? HTTPURLResponse)?.statusCode == 200,
-              let decoded = try? JSONDecoder().decode(Response.self, from: data) else { return nil }
-        return decoded.author?.avatar_url ?? ""
     }
 }
