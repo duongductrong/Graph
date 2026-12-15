@@ -109,7 +109,8 @@ final class AvatarStore {
 
     func applyRegistration(_ batch: RegistrationBatch?) {
         guard let batch else { return }
-        for (key, hint) in batch.entries {
+        // History is newest-first. Insert the capped batch oldest-first so recent authors stay in the cache.
+        for (key, hint) in batch.entries.prefix(maxCachedHints).reversed() {
             if hints[key]?.slug != batch.slug { retryAfter[key] = nil }
             hints[key] = hint
             touchLRU(&hintLRU, key: key)
@@ -144,6 +145,7 @@ final class AvatarStore {
         while active < Self.maxConcurrent, let key = queue.popLast() {   // newest request first: it is on screen
             active += 1
             let hint = hints[key]
+            if hint != nil { touchLRU(&hintLRU, key: key) }
             let loader = self.loader
             Task {
                 let result = await Task.detached(priority: .utility) {

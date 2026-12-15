@@ -205,6 +205,16 @@ final class CommitMessagePipelineTests: XCTestCase {
         XCTAssertLessThan(Date().timeIntervalSince(started), 10)
     }
 
+    func testProcessTimeoutStillAppliesWhileDrainingInheritedPipes() async throws {
+        let started = ContinuousClock.now
+        do {
+            _ = try await ProcessRunner.run(executable: "/bin/sh", arguments: ["-c", "/bin/sleep 6 &"],
+                                            environment: [:], timeout: 0.5)
+            XCTFail("Expected the timeout to apply after the shell exits")
+        } catch ProcessRunError.timedOut {}
+        XCTAssertLessThan(started.duration(to: .now), .seconds(3))
+    }
+
     func testUntrackedFilesWithQuotesSpacesAndUnicodeAreNotCQuoted() async throws {
         let (dir, repo) = try await makeRepo(stage: false)
         defer { try? FileManager.default.removeItem(at: dir) }

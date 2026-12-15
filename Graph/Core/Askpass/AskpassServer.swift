@@ -12,34 +12,6 @@ final class AskpassServer: @unchecked Sendable {
         }
     }()
 
-    private final class TaskBox: @unchecked Sendable {
-        private let lock = NSLock()
-        private var task: Task<Void, Never>?
-        private var cancelledEarly = false
-
-        func set(_ newTask: Task<Void, Never>) {
-            lock.lock()
-            task = newTask
-            let shouldCancel = cancelledEarly
-            lock.unlock()
-            if shouldCancel { newTask.cancel() }
-        }
-
-        func cancel() {
-            lock.lock()
-            cancelledEarly = true
-            let current = task
-            lock.unlock()
-            current?.cancel()
-        }
-
-        func current() -> Task<Void, Never>? {
-            lock.lock()
-            defer { lock.unlock() }
-            return task
-        }
-    }
-
     private let token = (0..<32).map { _ in String(format: "%02x", UInt8.random(in: 0...255)) }.joined()
     private let lock = NSLock()
     private var socketPath: String?
@@ -118,31 +90,36 @@ final class AskpassServer: @unchecked Sendable {
             return
         }
         let prompt = AskpassPrompt(text: request.prompt, sshKind: request.kind)
-        // Configure and resume the hang-up source BEFORE spawning the MainActor Task so a synchronous
-        // responder never cancels an unresumed DispatchSource or leaks the descriptor.
+        Self.reply(on: fd) {
+            await AskpassCenter.shared.answer(operation: request.operation, prompt: prompt, directory: request.directory)
+        }
+    }
+
+    /// Owns the accepted socket until the read source and the task that writes the reply are both done.
+    static func reply(on fd: Int32, answer: @escaping @MainActor @Sendable () async -> String?) {
         let hangUp = DispatchSource.makeReadSource(fileDescriptor: fd, queue: .global())
-        let taskBox = TaskBox()
+        let (activation, activateReply) = AsyncStream<Void>.makeStream()
+        let replyTask = Task { @MainActor in
+            // Publish the task to both handlers before a fast answer can cancel the source.
+            var ready = activation.makeAsyncIterator()
+            _ = await ready.next()
+            defer { hangUp.cancel() }
+            guard !Task.isCancelled else { return }
+            let reply = await answer()
+            guard !Task.isCancelled else { return }
+            AskpassWire.writeLine(AskpassWire.Reply(answer: reply), to: fd)
+        }
         hangUp.setEventHandler {
-            taskBox.cancel()
+            replyTask.cancel()
             hangUp.cancel()
         }
-        // Closing only from here keeps the descriptor valid for as long as the source watches it.
         hangUp.setCancelHandler {
             Task {
-                if let running = taskBox.current() {
-                    _ = await running.value
-                }
+                await replyTask.value
                 close(fd)
             }
         }
-        hangUp.resume()
-
-        let task = Task { @MainActor in
-            let answer = await AskpassCenter.shared.answer(operation: request.operation, prompt: prompt,
-                                                           directory: request.directory)
-            AskpassWire.writeLine(AskpassWire.Reply(answer: answer), to: fd)
-            hangUp.cancel()
-        }
-        taskBox.set(task)
+        hangUp.activate()
+        activateReply.finish()
     }
 }

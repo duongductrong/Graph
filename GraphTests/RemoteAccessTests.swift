@@ -96,6 +96,36 @@ final class RemoteAccessTests: XCTestCase {
         XCTAssertLessThan(Date().timeIntervalSince(start), 5.0)
     }
 
+    func testCancellingGitRunDoesNotWaitForInheritedOutputPipes() async throws {
+        let t = try await TempRepo()
+        let marker = t.git.workingDirectory.appendingPathComponent(".git/pipe-parent")
+        let task = Task {
+            try await t.git.run(["-c", #"alias.hold-pipe=!/bin/sleep 6 & echo "$PPID" > .git/pipe-parent"#, "hold-pipe"])
+        }
+        defer { task.cancel() }
+
+        // Wait for git to exit while the background child still has its output pipes.
+        var gitExited = false
+        for _ in 0..<100 {
+            if let text = try? String(contentsOf: marker, encoding: .utf8),
+               let pid = pid_t(text.trimmingCharacters(in: .whitespacesAndNewlines)), pid > 1,
+               kill(pid, 0) == -1, errno == ESRCH {
+                gitExited = true
+                break
+            }
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        XCTAssertTrue(gitExited, "Git should exit before the child releases its pipes")
+
+        let started = ContinuousClock.now
+        task.cancel()
+        do {
+            _ = try await task.value
+            XCTFail("Expected CancellationError")
+        } catch is CancellationError {}
+        XCTAssertLessThan(started.duration(to: .now), .seconds(2))
+    }
+
     func testSSHCommandRoundTripsThroughTheShell() async throws {
         let path = "/tmp/dir with space/it's $HOME `id`"
         let command = SSHKey.command(for: path)

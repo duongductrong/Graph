@@ -86,6 +86,46 @@ final class AskpassTests: XCTestCase {
         XCTAssertEqual(decoded.prompt, sample.prompt)
     }
 
+    func testReplyKeepsSocketOpenUntilCancelledAnswerFinishes() async {
+        var fds: [Int32] = [-1, -1]
+        guard socketpair(AF_UNIX, SOCK_STREAM, 0, &fds) == 0 else {
+            return XCTFail("Could not open a socket pair")
+        }
+        let server = fds[0], client = fds[1]
+        defer { close(client) }
+        let started = expectation(description: "Answer started")
+        let cancelled = expectation(description: "Answer cancelled")
+        var finishAnswer: CheckedContinuation<String?, Never>?
+        defer { finishAnswer?.resume(returning: nil) }
+
+        AskpassServer.reply(on: server) {
+            await withTaskCancellationHandler {
+                await withCheckedContinuation { continuation in
+                    finishAnswer = continuation
+                    started.fulfill()
+                }
+            } onCancel: {
+                cancelled.fulfill()
+            }
+        }
+
+        await fulfillment(of: [started], timeout: 2)
+        // The helper has stopped sending but can still read the reply.
+        XCTAssertEqual(shutdown(client, SHUT_WR), 0)
+        await fulfillment(of: [cancelled], timeout: 2)
+        XCTAssertNotEqual(fcntl(server, F_GETFD), -1)
+
+        finishAnswer?.resume(returning: "unused answer")
+        finishAnswer = nil
+        let bytesRead = await Task.detached {
+            var descriptor = pollfd(fd: client, events: Int16(POLLIN), revents: 0)
+            guard poll(&descriptor, 1, 2_000) > 0 else { return -1 }
+            var byte: UInt8 = 0
+            return read(client, &byte, 1)
+        }.value
+        XCTAssertEqual(bytesRead, 0, "The cancelled connection should reach EOF without a reply")
+    }
+
     func testOnlySessionsGetTheBridgeAndInheritedAskpassIsDropped() async throws {
         setenv("GIT_ASKPASS", "/usr/bin/false", 1)
         defer { unsetenv("GIT_ASKPASS") }

@@ -31,7 +31,7 @@ final class DataBox: @unchecked Sendable {
 extension DispatchGroup {
     /// Runs blocking work on its own thread, tracked by this group. For work that a blocked dispatch-pool thread
     /// waits on: queued on the pool, it might never get a thread to run on.
-    func spawnThread(_ work: @escaping () -> Void) {
+    func spawnThread(_ work: @escaping @Sendable () -> Void) {
         enter()
         Thread.detachNewThread {
             autoreleasepool {
@@ -39,6 +39,63 @@ extension DispatchGroup {
             }
             self.leave()
         }
+    }
+}
+
+enum ProcessPipe {
+    static func close(_ pipe: Pipe?) {
+        try? pipe?.fileHandleForReading.close()
+        try? pipe?.fileHandleForWriting.close()
+    }
+
+    static func read(
+        _ handle: FileHandle,
+        control: ProcessControl,
+        consume: (Data) -> Void
+    ) {
+        defer { try? handle.close() }
+        let fd = handle.fileDescriptor
+        var descriptor = pollfd(fd: fd, events: Int16(POLLIN), revents: 0)
+        var buffer = [UInt8](repeating: 0, count: 16_384)
+        while waitForIO(&descriptor, control: control) {
+            let count = Darwin.read(fd, &buffer, buffer.count)
+            if count > 0 {
+                consume(Data(bytes: buffer, count: count))
+            } else if count == 0 || errno != EINTR {
+                return
+            }
+        }
+    }
+
+    static func write(_ data: Data, to handle: FileHandle, control: ProcessControl) {
+        defer { try? handle.close() }
+        let fd = handle.fileDescriptor
+        let flags = fcntl(fd, F_GETFL)
+        guard flags >= 0, fcntl(fd, F_SETFL, flags | O_NONBLOCK) == 0 else { return }
+        var descriptor = pollfd(fd: fd, events: Int16(POLLOUT), revents: 0)
+        data.withUnsafeBytes { bytes in
+            guard let base = bytes.baseAddress else { return }
+            var written = 0
+            while written < bytes.count, waitForIO(&descriptor, control: control) {
+                let count = Darwin.write(fd, base + written, bytes.count - written)
+                if count > 0 {
+                    written += count
+                } else if count == 0 || (errno != EINTR && errno != EAGAIN) {
+                    // Git can exit before consuming stdin.
+                    return
+                }
+            }
+        }
+    }
+
+    private static func waitForIO(_ descriptor: inout pollfd, control: ProcessControl) -> Bool {
+        // The subprocess may have exited while a descendant still holds a pipe open.
+        while control.outcome == .normal {
+            let ready = poll(&descriptor, 1, 50)
+            if ready > 0 { return control.outcome == .normal }
+            if ready < 0, errno != EINTR { return false }
+        }
+        return false
     }
 }
 
@@ -230,6 +287,10 @@ enum ProcessRunner {
                         control.attach(process)
 
                         do { try process.run() } catch {
+                            control.detach()
+                            ProcessPipe.close(out)
+                            ProcessPipe.close(err)
+                            ProcessPipe.close(inPipe)
                             cont.resume(throwing: ProcessRunError.launchFailed(error.localizedDescription))
                             return
                         }
@@ -250,26 +311,22 @@ enum ProcessRunner {
                         let group = DispatchGroup()
                         // Not on the dispatch pool: this block holds one of its threads while it waits for them.
                         group.spawnThread {
-                            if let onOutput {
-                                var decoder = UTF8StreamDecoder()
-                                while true {
-                                    let chunk = out.fileHandleForReading.availableData
-                                    if chunk.isEmpty { break }
-                                    outBox.append(chunk)
+                            var decoder = UTF8StreamDecoder()
+                            ProcessPipe.read(out.fileHandleForReading, control: control) { chunk in
+                                outBox.append(chunk)
+                                if let onOutput {
                                     let text = decoder.decode(chunk)
                                     if !text.isEmpty { onOutput(text) }
                                 }
+                            }
+                            if let onOutput {
                                 let tail = decoder.finish()
                                 if !tail.isEmpty { onOutput(tail) }
-                            } else {
-                                outBox.append(out.fileHandleForReading.readDataToEndOfFile())
                             }
                         }
                         group.spawnThread {
                             var decoder = UTF8StreamDecoder()
-                            while true {
-                                let chunk = err.fileHandleForReading.availableData
-                                if chunk.isEmpty { break }
+                            ProcessPipe.read(err.fileHandleForReading, control: control) { chunk in
                                 errBox.append(chunk)
                                 if let onErrorOutput {
                                     let text = decoder.decode(chunk)
@@ -282,21 +339,16 @@ enum ProcessRunner {
                             }
                         }
                         if let inPipe, let stdin {
-                            Thread.detachNewThread {
-                                // EPIPE (child exited early) is ignored: SIGPIPE is disabled above.
-                                try? inPipe.fileHandleForWriting.write(contentsOf: Data(stdin.utf8))
-                                try? inPipe.fileHandleForWriting.close()
+                            group.spawnThread {
+                                ProcessPipe.write(Data(stdin.utf8), to: inPipe.fileHandleForWriting, control: control)
                             }
                         }
 
                         process.waitUntilExit()
+                        group.wait()
                         timer.cancel()
-                        // A stopped process may leave a straggler holding a pipe; don't make the caller wait for it.
-                        if control.outcome == .normal { group.wait() } else { _ = group.wait(timeout: .now() + 2) }
                         let termStatus = process.terminationStatus
                         control.detach()
-                        try? out.fileHandleForReading.close()
-                        try? err.fileHandleForReading.close()
 
                         switch control.outcome {
                         case .cancelled: cont.resume(throwing: CancellationError())

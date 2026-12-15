@@ -205,10 +205,9 @@ struct GitRunner: Sendable {
                             #endif
                         } catch {
                             control.detach()
-                            try? out.fileHandleForReading.close()
-                            try? err.fileHandleForReading.close()
-                            try? inPipe?.fileHandleForReading.close()
-                            try? inPipe?.fileHandleForWriting.close()
+                            ProcessPipe.close(out)
+                            ProcessPipe.close(err)
+                            ProcessPipe.close(inPipe)
                             cont.resume(throwing: GitError(command: args.joined(separator: " "), status: -1, stderr: error.localizedDescription))
                             return
                         }
@@ -219,27 +218,22 @@ struct GitRunner: Sendable {
                         // same pool: with enough concurrent runs every thread would wait for work that can never start.
                         let errBox = DataBox()
                         let group = DispatchGroup()
-                        group.spawnThread { errBox.append(err.fileHandleForReading.readDataToEndOfFile()) }
+                        group.spawnThread {
+                            ProcessPipe.read(err.fileHandleForReading, control: control, consume: errBox.append)
+                        }
                         if let inPipe, let stdin {
                             group.spawnThread {
-                                try? inPipe.fileHandleForWriting.write(contentsOf: stdin)
-                                try? inPipe.fileHandleForWriting.close()
+                                ProcessPipe.write(stdin, to: inPipe.fileHandleForWriting, control: control)
                             }
                         }
-                        let outData = out.fileHandleForReading.readDataToEndOfFile()
+                        var outData = Data()
+                        ProcessPipe.read(out.fileHandleForReading, control: control) { outData.append($0) }
                         process.waitUntilExit()
-                        let cancelled = control.isCancelled
-                        if cancelled {
-                            _ = group.wait(timeout: .now() + 2)
-                        } else {
-                            group.wait()
-                        }
+                        group.wait()
                         let termStatus = process.terminationStatus
                         control.detach()
-                        try? out.fileHandleForReading.close()
-                        try? err.fileHandleForReading.close()
 
-                        if cancelled {
+                        if control.isCancelled {
                             cont.resume(throwing: CancellationError())
                             return
                         }

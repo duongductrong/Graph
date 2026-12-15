@@ -124,17 +124,21 @@ final class AvatarSourceTests: XCTestCase {
         }
         XCTAssertEqual(store.cachedImageCount, 2)
         XCTAssertNotNil(store.image(for: "user2@example.com"))
+    }
 
-        // Hint LRU cap (maxCachedHints == 2) evicts oldest hint.
+    @MainActor
+    func testHintCapKeepsAuthorsFromNewestCommits() {
+        let store = AvatarStore(maxCachedHints: 2)
         let now = Date()
         let commits = (1...3).map {
-            Commit(id: String(repeating: "\($0)", count: 40), parents: [], authorName: "U\($0)", authorEmail: "h\($0)@example.com", date: now, subject: "s", body: "")
+            Commit(id: String(repeating: "\($0)", count: 40), parents: [], authorName: "U\($0)",
+                   authorEmail: "h\($0)@example.com", date: now.addingTimeInterval(-Double($0)), subject: "s", body: "")
         }
         store.register(commits: commits, remotes: [GitRemote(name: "origin", fetchURL: "https://github.com/o/r.git", pushURL: "")])
         XCTAssertEqual(store.cachedHintCount, 2)
-        XCTAssertNil(store.hint(for: "h1@example.com"))
+        XCTAssertNotNil(store.hint(for: "h1@example.com"))
         XCTAssertNotNil(store.hint(for: "h2@example.com"))
-        XCTAssertNotNil(store.hint(for: "h3@example.com"))
+        XCTAssertNil(store.hint(for: "h3@example.com"))
     }
 
     func testPruneExpiredCacheDeletesOnlyStaleAvatarFiles() throws {
