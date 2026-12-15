@@ -149,10 +149,10 @@ struct RepositoryCommands: Commands {
             Divider()
             Button("Stage All") { run { await $0.stageAllChanges() } }
                 .keyboardShortcut("a", modifiers: [.command, .shift])
-                .disabled(store?.status.unstaged.isEmpty ?? true)
+                .disabled((store?.status.unstaged.isEmpty ?? true) || store?.hasPendingIndexUpdate == true)
             Button("Unstage All") { run { await $0.unstageAllChanges() } }
                 .keyboardShortcut("u", modifiers: [.command, .shift])
-                .disabled(store?.status.staged.isEmpty ?? true)
+                .disabled((store?.status.staged.isEmpty ?? true) || store?.hasPendingIndexUpdate == true)
             Button("Undo Last Commit") { run { await $0.undoLastCommit() } }
                 .keyboardShortcut("z", modifiers: [.command, .option])
                 .disabled(store?.headSHA == nil)

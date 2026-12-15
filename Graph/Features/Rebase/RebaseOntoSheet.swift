@@ -37,12 +37,6 @@ struct RebaseOntoSheet: View {
         return !commits.isEmpty
     }
 
-    private var refNames: [String] {
-        store.refs.filter { $0.kind == .localBranch || $0.kind == .remoteBranch || $0.kind == .tag }
-            .filter { !$0.isCurrent && !$0.name.hasSuffix("/HEAD") }
-            .map(\.name)
-    }
-
     var body: some View {
         SheetScaffold(
             title: "Rebase onto…",
@@ -92,17 +86,12 @@ struct RebaseOntoSheet: View {
     }
 
     private func refMenu(_ pick: @escaping (String) -> Void) -> some View {
-        Menu {
-            ForEach(refNames, id: \.self) { name in
-                Button(name) { pick(name) }
-            }
-        } label: {
+        RefNameMenu(names: store.sidebarRefs.rebaseNames, selected: nil, pick: pick) {
             Image(systemName: "chevron.down")
         }
-        .menuStyle(.borderlessButton)
-        .menuIndicator(.hidden)
+        .buttonStyle(.plain)
         .fixedSize()
-        .disabled(refNames.isEmpty)
+        .disabled(store.sidebarRefs.rebaseNames.isEmpty)
         .help("Pick a branch or tag")
     }
 

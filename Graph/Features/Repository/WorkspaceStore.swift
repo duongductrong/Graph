@@ -793,7 +793,7 @@ final class WorkspaceStore {
         }
     }
 
-    #if DEBUG
+    #if DEBUG || GRAPH_PERF
     /// Test seam: installs tabs that already have stores, bypassing `git rev-parse`.
     func adoptTabsForTesting(_ newTabs: [RepositoryTab], active: UUID?) {
         tabs = newTabs

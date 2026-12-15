@@ -1869,6 +1869,8 @@ enum CommitGraphRowRenderer {
         ctx.setLineJoin(.round)
 
         for seg in row.segments {
+            // Keep crossings. A segment entirely to the right cannot contribute to this clipped column.
+            if GraphMetrics.x(min(seg.fromLane, seg.toLane)) > width + 2 { continue }
             let laneColor = Palette.laneNSColor(seg.colorIndex)
             let start: CGPoint
             let end: CGPoint

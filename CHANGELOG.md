@@ -4,6 +4,29 @@ All notable changes to Graph are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [1.1.0] - 2026-12-15
+
+### Features
+- Added staging checkboxes to Changes (#12) (fe1a664)
+
+## [1.0.1] - 2026-12-14
+
+### Features
+- Add documentation section to the website (7e8d3cd)
+- Redesign website with single-column layout and brand morph (e5115bd)
+
+### Bug Fixes
+- Keep stash file list visible beside the diff (26a82a1)
+
+### Chore
+- docs: add community templates and security policy (#11) (e8848f7)
+- test: measure stash diff against the detail column (c1e3c43)
+- test: validate appcast with release download and feed URLs (25d3f91)
+- perf: Scale refs, history and worktree checks for large repos (c06a15b)
+
+### Other Changes
+- Update website release downloads (c6cf9ec)
+
 ## [1.0.0] - 2026-12-12
 
 ### New
