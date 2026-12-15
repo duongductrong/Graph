@@ -1060,11 +1060,13 @@ private struct SidebarSelectionWatcher: View {
 /// hundreds of SwiftUI `Button`s inside a `Menu` on every tab switch or ref reload.
 private struct BranchFilterMenu: View {
     let store: RepositoryStore
+    @State private var searching = false
 
     var body: some View {
         let isFiltered = store.branchFilter != nil
         Button {
-            presentMenu()
+            if store.sidebarRefs.locals.count > RefNameList.menuLimit { searching = true }
+            else { presentMenu() }
         } label: {
             HStack(spacing: Spacing.s) {
                 Image(systemName: "arrow.triangle.branch")
@@ -1088,6 +1090,13 @@ private struct BranchFilterMenu: View {
         .buttonStyle(.plain)
         .fixedSize()
         .pointingHandCursor()
+        .popover(isPresented: $searching) {
+            RefNameList(names: store.sidebarRefs.locals.map(\.ref.name), selected: store.branchFilter,
+                        clearTitle: "All Branches") { name in
+                store.branchFilter = name
+                searching = false
+            }
+        }
         .help("Filter by branch")
     }
 

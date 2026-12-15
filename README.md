@@ -44,7 +44,7 @@ There is no sandbox, no bundled Git clone, and no duplicate config. Graph invoke
 |---|---|---|
 | 🌿 | **Commit Graph** | Multi-lane colored branch history rendered in a virtualized AppKit `NSTableView` with CoreGraphics cells and O(1) row heights—staying inside an 8.3 ms frame budget at 120 Hz. |
 | 🔀 | **Diff & Compare** | Side-by-Side, Blocks, and Unified diffs with word-level LCS highlights, curved connector ribbons, Tree-sitter syntax highlighting (Swift, TypeScript, JS, Python), visual binary diff, and A/B file history. |
-| ✏️ | **Working Copy & Staging** | Stage, unstage, or discard by file, hunk, or individual line with glass hover controls that never shift layout height. Amend commits in place. |
+| ✏️ | **Working Copy & Staging** | Stage or unstage files with checkboxes in Changes, review the staged and unstaged diffs, and stage, unstage, or discard individual hunks and lines. Amend commits in place. |
 | 🧩 | **3-Way Merge & Rebase** | Resolve conflicts visually across Current HEAD (A), Live Result, and Incoming (B) with Base comparison, plus interactive rebase tools. |
 | ✨ | **Local AI Commit Agents** | Pipe staged diffs to Claude Code, Codex, Gemini CLI, OpenCode, or any custom local shell command—with quick style chips and automatic fence/ANSI cleanup. |
 | ⚡ | **Quick Commit & CLI** | Summon a floating Quick Commit panel via global shortcut, menu bar companion, or the bundled `graph` CLI (`graph quick`, `graph commit`, `graph open`). |
@@ -74,7 +74,7 @@ See [`docs/DESIGN_SYSTEM.md`](docs/DESIGN_SYSTEM.md) and [`docs/ARCHITECTURE.md`
 
 - No account, no analytics, no telemetry.
 - All Git commands, diffing, and Tree-sitter highlighting run 100% locally on your Mac.
-- Network requests occur only when you run remote Git operations (`fetch`, `pull`, `push`), check for app updates via Sparkle, or invoke your configured local AI CLI.
+- Remote Git operations include background fetches when enabled. Sparkle checks for app updates, and your configured AI CLI may send the staged diff to its provider when you request a commit message. See the [security policy](SECURITY.md) for details.
 
 ## Requirements
 
@@ -83,7 +83,7 @@ See [`docs/DESIGN_SYSTEM.md`](docs/DESIGN_SYSTEM.md) and [`docs/ARCHITECTURE.md`
 
 ## Download
 
-Signed and notarized DMG builds will be published on the [Releases](https://github.com/duongductrong/Graph/releases) page. The first release is in preparation; until then, build from source below.
+Download the signed and notarized DMG from the [latest release](https://github.com/duongductrong/Graph/releases/latest).
 
 ## Build from source
 
@@ -132,7 +132,9 @@ Graph is licensed under the [BSD 3-Clause License](LICENSE). Copyright © 2026 T
 
 ## Contact
 
-Questions, bugs, or ideas? Open an [issue](https://github.com/duongductrong/Graph/issues).
+- [Open an issue](https://github.com/duongductrong/Graph/issues/new/choose) to report a bug, suggest an improvement, or ask a question.
+- Read the [contributing guide](CONTRIBUTING.md) and [Code of Conduct](CODE_OF_CONDUCT.md) before opening a pull request.
+- Follow the [security policy](SECURITY.md) to report a vulnerability privately.
 
 <div align="center">
 <sub>Made with care for the Mac.</sub>

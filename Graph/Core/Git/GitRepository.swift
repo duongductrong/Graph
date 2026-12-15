@@ -131,10 +131,87 @@ struct GitRepository: Sendable {
         let revertHead: FileStat
         let index: FileStat
 
-        var refsOrOperationsChanged: Bool { false }
+        let historyInputs: HistoryInputs?
+
+        /// A bounded change detector for overlapping reads within ONE reload. Never a history cache.
+        /// Unknown storage, symlinks and large loose-ref trees use the single ref query then log.
+        struct HistoryInputs: Equatable, Sendable {
+            let files: [String: FileStat]
+            let packedSize: Int64
+            // Non-nil only when the loose tree exceeded the sequential scan budget.
+            var overflowRefs: Data? = nil
+
+            static func capture(gitDir: URL, commonDir: URL, validatingFallback: Bool = false) -> Self? {
+                let env = ProcessInfo.processInfo.environment
+                guard ["GIT_DIR", "GIT_COMMON_DIR", "GIT_NAMESPACE", "GIT_SHALLOW_FILE", "GIT_GRAFT_FILE"]
+                    .allSatisfy({ env[$0] == nil }) else { return nil }
+                var files = [String: FileStat]()
+                func record(_ path: String) -> Bool {
+                    var st = stat()
+                    guard lstat(path, &st) == 0 else { return errno == ENOENT }
+                    let type = st.st_mode & S_IFMT
+                    guard type == S_IFREG || type == S_IFDIR else { return false }
+                    files[path] = FileStat(exists: true, sec: st.st_mtimespec.tv_sec, nsec: st.st_mtimespec.tv_nsec,
+                                           size: st.st_size, inode: st.st_ino)
+                    return true
+                }
+                let common = commonDir.path
+                let head = gitDir.path + "/HEAD"
+                let packed = common + "/packed-refs"
+                guard record(head), files[head] != nil, record(gitDir.path + "/config.worktree"),
+                      record(common + "/reftable") else { return nil }
+                if validatingFallback {
+                    guard record(gitDir.path + "/FETCH_HEAD") else { return nil }
+                }
+                if files[common + "/reftable"] != nil {
+                    // The stack manifest is replaced on ref updates. Do not use this to skip log.
+                    let manifest = common + "/reftable/tables.list"
+                    guard validatingFallback, record(manifest), files[manifest] != nil else { return nil }
+                }
+                for name in ["packed-refs", "config", "shallow", "info/grafts"] {
+                    guard record(common + "/" + name) else { return nil }
+                }
+                // Switching between two existing branches changes ownership without moving a ref.
+                // Reftable stores a linked checkout's HEAD in its own stack.
+                let limit = validatingFallback ? 4096 : 512
+                let worktrees = common + "/worktrees"
+                guard record(common + "/HEAD"), record(worktrees) else { return nil }
+                if files[worktrees] != nil {
+                    guard let ids = try? FileManager.default.contentsOfDirectory(atPath: worktrees),
+                          ids.count <= limit else { return nil }
+                    for id in ids {
+                        let dir = worktrees + "/" + id
+                        var st = stat()
+                        guard lstat(dir, &st) == 0, st.st_mode & S_IFMT == S_IFDIR,
+                              record(dir + "/HEAD"), record(dir + "/gitdir"),
+                              record(dir + "/reftable") else { return nil }
+                        if files[dir + "/reftable"] != nil {
+                            guard validatingFallback, record(dir + "/reftable/tables.list"),
+                                  files[dir + "/reftable/tables.list"] != nil else { return nil }
+                        }
+                        guard files.count <= limit else { return nil }
+                    }
+                }
+                let markers = validatingFallback ? files : nil
+                let root = commonDir.appendingPathComponent("refs")
+                var failed = false
+                guard record(root.path), files[root.path] != nil,
+                      let entries = FileManager.default.enumerator(at: root, includingPropertiesForKeys: [],
+                          errorHandler: { _, _ in failed = true; return false }) else { return nil }
+                for case let url as URL in entries {
+                    if files.count >= limit {
+                        return markers.map { Self(files: $0, packedSize: $0[packed]?.size ?? 0, overflowRefs: Data()) }
+                    }
+                    guard record(url.path), files[url.path] != nil else { return nil }
+                }
+                guard !failed else { return nil }
+                return Self(files: files, packedSize: files[packed]?.size ?? 0)
+            }
+        }
 
         func refsOrOperationDiffers(from other: MetadataFingerprint) -> Bool {
-            head != other.head
+            historyInputs == nil || historyInputs != other.historyInputs
+                || head != other.head
                 || headLog != other.headLog
                 || branchRef != other.branchRef
                 || refsHeadsDir != other.refsHeadsDir
@@ -192,9 +269,21 @@ struct GitRepository: Sendable {
                 rebaseApply: statFile(gitDir.appendingPathComponent("rebase-apply").path),
                 cherryPickHead: statFile(gitDir.appendingPathComponent("CHERRY_PICK_HEAD").path),
                 revertHead: statFile(gitDir.appendingPathComponent("REVERT_HEAD").path),
-                index: statFile(gitDir.appendingPathComponent("index").path)
+                index: statFile(gitDir.appendingPathComponent("index").path),
+                historyInputs: HistoryInputs.capture(gitDir: gitDir, commonDir: commonDir)
             )
         }
+    }
+
+    /// Sequential reads can validate larger trees. On overflow compare Git's raw ref
+    /// names, object IDs and symbolic targets, never just FETCH_HEAD or a directory mtime.
+    func sequentialHistoryInputs(gitDir: URL, commonDir: URL) async throws -> MetadataFingerprint.HistoryInputs? {
+        var inputs = MetadataFingerprint.HistoryInputs.capture(
+            gitDir: gitDir, commonDir: commonDir, validatingFallback: true)
+        if inputs?.overflowRefs != nil {
+            inputs?.overflowRefs = try await git.runData(["for-each-ref", "--format=%(refname)%00%(objectname)%00%(symref)"])
+        }
+        return inputs
     }
 
     /// Minimal badge summary for background tabs (single fast `git status --untracked-files=no`).
@@ -497,30 +586,188 @@ struct GitRepository: Sendable {
     }
 
     func refs() async throws -> [GitRef] {
-        async let refsOut = git.run(["for-each-ref",
-            "--format=%(refname)\u{1f}%(refname:short)\u{1f}%(objectname)\u{1f}%(*objectname)\u{1f}%(HEAD)\u{1f}%(upstream:short)\u{1f}%(upstream:track,nobracket)\u{1f}%(worktreepath)",
-            "refs/heads", "refs/remotes", "refs/tags"])
         async let remoteNames = (try? remotes()) ?? []
-        let (out, knownRemotes) = try await (refsOut, remoteNames)
-        return out.split(separator: "\n").compactMap { line in
-            let f = line.components(separatedBy: Self.fieldSep)
-            guard f.count >= 8 else { return nil }
-            let full = f[0]
-            if full.hasSuffix("/HEAD") { return nil }
-            let kind: RefKind = full.hasPrefix("refs/heads/") ? .localBranch : full.hasPrefix("refs/remotes/") ? .remoteBranch : .tag
-            let target = f[3].isEmpty ? f[2] : f[3]   // peel annotated tags
-            var ahead = 0, behind = 0
-            for part in f[6].components(separatedBy: ", ") {
-                let kv = part.split(separator: " ")
-                if kv.count == 2 {
-                    if kv[0] == "ahead" { ahead = Int(kv[1]) ?? 0 }
-                    if kv[0] == "behind" { behind = Int(kv[1]) ?? 0 }
-                }
+        async let out = readRefData(["refs/heads", "refs/remotes", "refs/tags"])
+        let (data, knownRemotes) = try await (out, remoteNames)
+        return Self.parseRefs(data, knownRemotes: knownRemotes)
+    }
+
+    /// Partition only large packed snapshots. Git still sees all namespaces for :short,
+    /// tracking, tag peeling and worktree ownership, including when given a path prefix.
+    func partitionedRefs(splitRemotes: Bool = false) async throws -> [GitRef] {
+        async let remoteNames = (try? remotes()) ?? []
+        async let local = readRefs(["refs/heads", "refs/tags"])
+        let knownRemotes = await remoteNames
+        async let remote = splitRemotes
+            ? groupedRemoteRefs(knownRemotes: knownRemotes)
+            : readRefs(["refs/remotes"], knownRemotes: knownRemotes)
+        let (both, branches) = try await (local, remote)
+        let tags = both.firstIndex { $0.kind == .tag } ?? both.endIndex
+        return Array(both[..<tags]) + branches + both[tags...]
+    }
+
+    private typealias RemotePrefix = (prefix: ArraySlice<UInt8>, count: Int)
+
+    private static func remotePrefixes(_ names: ArraySlice<ArraySlice<UInt8>>, offset: Int) -> [RemotePrefix]? {
+        var groups = [RemotePrefix]()
+        for name in names {
+            let rest = name.dropFirst(offset)
+            guard !rest.isEmpty else { return nil }
+            let prefix = name[..<(rest.firstIndex(of: 47) ?? name.endIndex)]
+            if groups.last?.prefix == prefix {
+                groups[groups.count - 1].count += 1
+            } else {
+                guard groups.count < 256 else { return nil }
+                groups.append((prefix, 1))
             }
-            let resolvedRemote = kind == .remoteBranch ? Self.splitRemoteBranch(f[1], knownRemotes: knownRemotes)?.remote : nil
-            return GitRef(fullName: full, name: f[1], kind: kind, target: target,
-                          isCurrent: f[4] == "*", upstream: f[5].isEmpty ? nil : f[5], ahead: ahead, behind: behind,
-                          worktreePath: f[7].isEmpty ? nil : f[7], explicitRemoteName: resolvedRemote)
+        }
+        return groups
+    }
+
+    /// Group consecutive prefixes without changing Git's byte ordering. If one remote
+    /// dominates, try one more directory level within that run only. Never mix a parent
+    /// prefix with its children or turn a flat namespace into thousands of arguments.
+    static func remoteGroups(_ names: [ArraySlice<UInt8>]) -> [[String]]? {
+        guard let first = names.first, let last = names.last,
+              first.starts(with: "refs/remotes/".utf8), last.starts(with: "refs/remotes/".utf8) else { return nil }
+        let common = zip(first, last).prefix { $0 == $1 }.count
+        guard let slash = first.prefix(common).lastIndex(of: 47),
+              var groups = remotePrefixes(names[...], offset: slash - first.startIndex + 1) else { return nil }
+        if let i = groups.firstIndex(where: { $0.count * 2 > names.count }) {
+            let start = groups[..<i].reduce(0) { $0 + $1.count }
+            let run = names[start..<(start + groups[i].count)]
+            let offset = groups[i].prefix.count + 1
+            guard let children = remotePrefixes(run, offset: offset),
+                  children.contains(where: { $0.count > 1 }),
+                  groups.count - 1 + children.count <= 256 else { return nil }
+            groups.replaceSubrange(i...i, with: children)
+        }
+        let bytes = groups.reduce(0) { $0 + $1.prefix.count + 1 + MemoryLayout<UnsafeRawPointer>.size }
+        guard groups.count >= 3, bytes <= 16_384 else { return nil }
+        var parts: [[String]] = [[]]
+        var total = 0, size = 0
+        for (i, group) in groups.enumerated() {
+            let target = names.count * parts.count / 3
+            if parts.count < 3, size > 0,
+               (abs(total - target) <= abs(total + group.count - target) || groups.count - i == 3 - parts.count) {
+                parts.append([])
+                size = 0
+            }
+            size += group.count
+            total += group.count
+            guard size * 2 <= names.count, let path = String(bytes: group.prefix, encoding: .utf8) else { return nil }
+            parts[parts.count - 1].append(path)
+        }
+        return parts.count == 3 ? parts : nil
+    }
+
+    private func groupedRemoteRefs(knownRemotes: [String] = []) async throws -> [GitRef] {
+        #if GRAPH_PERF
+        let start = ContinuousClock.now
+        #endif
+        let discovery = try await git.runData(["for-each-ref", "--format=%(refname)", "refs/remotes"])
+        #if GRAPH_PERF
+        let received = ContinuousClock.now
+        #endif
+        let names = Array(discovery).split(separator: 10)
+        let plan = names.count >= 12_000 ? Self.remoteGroups(names) : nil
+        #if GRAPH_PERF
+        print("REMOTE discovery=\(received - start) grouping=\(ContinuousClock.now - received) groups=\(plan?.map(\.count) ?? [])")
+        #endif
+        guard let groups = plan else {
+            return try await readRefs(["refs/remotes"], knownRemotes: knownRemotes)
+        }
+        async let a = readRefData(groups[0])
+        async let b = readRefData(groups[1])
+        async let c = readRefData(groups[2])
+        let chunks = try await [a, b, c]
+        // Check even symbolic HEAD records before parseRefs filters them out. A mismatch
+        // takes the store's sequential retry, including a fresh log and a single ref read.
+        guard Self.matchesRemoteNames(chunks, names: names) else { throw RemoteNamesChanged() }
+        return chunks.flatMap { Self.parseRefs($0, knownRemotes: knownRemotes) }
+    }
+
+    private struct RemoteNamesChanged: Error {}
+
+    static func matchesRemoteNames(_ chunks: [Data], names: [ArraySlice<UInt8>]) -> Bool {
+        var index = 0
+        for chunk in chunks {
+            let valid = chunk.withUnsafeBytes { raw in
+                let bytes = raw.bindMemory(to: UInt8.self)
+                var start = 0
+                for end in bytes.indices where bytes[end] == 0 {
+                    guard index < names.count, let separator = bytes[start..<end].firstIndex(of: 31),
+                          bytes[start..<separator].elementsEqual(names[index]) else { return false }
+                    index += 1
+                    start = end + 1
+                    if start < bytes.count, bytes[start] == 10 { start += 1 }
+                }
+                return start == bytes.count
+            }
+            if !valid { return false }
+        }
+        return index == names.count
+    }
+
+    private func readRefData(_ namespaces: [String]) async throws -> Data {
+        try await git.runData(["for-each-ref",
+            "--format=%(refname)\u{1f}%(refname:short)\u{1f}%(objectname)\u{1f}%(*objectname)\u{1f}%(HEAD)\u{1f}%(upstream:short)\u{1f}%(upstream:track,nobracket)\u{1f}%(symref)\u{1f}%(worktreepath)%00",
+        ] + namespaces)
+    }
+
+    private func readRefs(_ namespaces: [String], knownRemotes: [String] = []) async throws -> [GitRef] {
+        #if GRAPH_PERF
+        let start = ContinuousClock.now
+        #endif
+        let out = try await readRefData(namespaces)
+        #if GRAPH_PERF
+        let received = ContinuousClock.now
+        let refs = Self.parseRefs(out, knownRemotes: knownRemotes)
+        print("REFCOST count=\(refs.count) git=\(received - start) parse=\(ContinuousClock.now - received)")
+        return refs
+        #else
+        return Self.parseRefs(out, knownRemotes: knownRemotes)
+        #endif
+    }
+
+    /// Keep Git's disambiguated short names and peeled targets. A NUL terminates each record
+    /// because a linked worktree path may itself contain newlines or the field separator.
+    static func parseRefs(_ data: Data, knownRemotes: [String] = []) -> [GitRef] {
+        data.withUnsafeBytes { buffer in
+            let bytes = buffer.bindMemory(to: UInt8.self)
+            var result: [GitRef] = []
+            var start = 0
+            for end in bytes.indices where bytes[end] == 0 {
+                let record = bytes[start..<end]
+                start = end + 1
+                if start < bytes.count, bytes[start] == 10 { start += 1 }
+                let f = record.split(separator: 0x1f, maxSplits: 8, omittingEmptySubsequences: false)
+                guard f.count == 9 else { continue }
+                func field(_ i: Int) -> String { String(decoding: f[i], as: UTF8.self) }
+                let full = field(0)
+                let kind: RefKind = full.hasPrefix("refs/heads/") ? .localBranch
+                    : full.hasPrefix("refs/remotes/") ? .remoteBranch : .tag
+                if kind == .remoteBranch, !f[7].isEmpty, full.hasSuffix("/HEAD") { continue }
+                var ahead = 0, behind = 0
+                if !f[6].isEmpty {
+                    for part in field(6).components(separatedBy: ", ") {
+                        let kv = part.split(separator: " ")
+                        guard kv.count == 2 else { continue }
+                        if kv[0] == "ahead" { ahead = Int(kv[1]) ?? 0 }
+                        if kv[0] == "behind" { behind = Int(kv[1]) ?? 0 }
+                    }
+                }
+                let shortName = field(1)
+                let resolvedRemote = kind == .remoteBranch && !knownRemotes.isEmpty
+                    ? Self.splitRemoteBranch(shortName, knownRemotes: knownRemotes)?.remote
+                    : nil
+                result.append(GitRef(fullName: full, name: shortName, kind: kind,
+                                     target: field(f[3].isEmpty ? 2 : 3), isCurrent: f[4].first == 42,
+                                     upstream: f[5].isEmpty ? nil : field(5), ahead: ahead, behind: behind,
+                                     worktreePath: f[8].isEmpty ? nil : field(8),
+                                     explicitRemoteName: resolvedRemote))
+            }
+            return result
         }
     }
 
@@ -652,7 +899,13 @@ struct GitRepository: Sendable {
     }
 
     func status(knownGitDir: URL? = nil) async throws -> WorkingTreeStatus {
+        #if GRAPH_PERF
+        let start = ContinuousClock.now
+        #endif
         let out = try await git.run(["status", "--porcelain=v2", "--branch", "-z", "--untracked-files=all"])
+        #if GRAPH_PERF
+        let received = ContinuousClock.now
+        #endif
         var st = Self.parseStatus(out)
         st.operation = try await currentOperation(knownGitDir: knownGitDir)
         st.mergeInProgress = st.operation == .merge
@@ -662,9 +915,17 @@ struct GitRepository: Sendable {
         let needsUnstagedNumstat = st.unstaged.contains { $0.status != .untracked }
         let needsStagedNumstat = !st.staged.isEmpty
         if needsUnstagedNumstat || needsStagedNumstat {
+            #if GRAPH_PERF
+            let numStart = ContinuousClock.now
+            #endif
             async let unstagedNum: String? = needsUnstagedNumstat ? try await git.run(["diff", "--numstat", "-z"]) : nil
             async let stagedNum: String? = needsStagedNumstat ? try await git.run(["diff", "--cached", "--numstat", "-z"]) : nil
             let (uOut, sOut) = try await (unstagedNum, stagedNum)
+            #if GRAPH_PERF
+            if st.unstaged.count == 5000 {
+                print("STATUSCOST git=\(received - start) numstat=\(ContinuousClock.now - numStart)")
+            }
+            #endif
             func apply(_ num: String, to list: inout [FileChange]) {
                 let map = Self.parseNumstatZ(num)
                 for i in list.indices { if let s = map[list[i].path] { list[i].additions = s.0; list[i].deletions = s.1 } }
@@ -820,12 +1081,24 @@ struct GitRepository: Sendable {
 
     // MARK: - Working copy
 
-    func stage(_ paths: [String]) async throws { try await git.run(["add", "--"] + paths) }
-    func stageAll() async throws { try await git.run(["add", "-A"]) }
-    func unstage(_ paths: [String]) async throws {
-        if try await headSHA() == nil { try await git.run(["rm", "--cached", "-r", "--"] + paths) }
-        else { try await git.run(["reset", "-q", "HEAD", "--"] + paths) }
+    private static let pathsFromStdin = ["--pathspec-from-file=-", "--pathspec-file-nul"]
+
+    /// Paths come from status, so treat them literally and pass them on stdin for large selections.
+    func stage(_ paths: [String]) async throws {
+        guard !paths.isEmpty else { return }
+        try await git.run(["--literal-pathspecs", "add"] + Self.pathsFromStdin,
+                          stdin: paths.joined(separator: "\0") + "\0")
     }
+
+    func stageAll() async throws { try await git.run(["add", "-A"]) }
+
+    func unstage(_ paths: [String]) async throws {
+        guard !paths.isEmpty else { return }
+        // With no explicit revision, reset uses the empty tree on an unborn branch.
+        try await git.run(["--literal-pathspecs", "reset", "-q"] + Self.pathsFromStdin,
+                          stdin: paths.joined(separator: "\0") + "\0")
+    }
+
     func unstageAll() async throws { try await git.run(["reset", "-q"], allowedExitCodes: [0, 128]) }
 
     func discard(_ changes: [FileChange]) async throws {

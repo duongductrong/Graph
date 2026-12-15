@@ -189,6 +189,11 @@ struct GitRunner: Sendable {
                     // the dispatch pool ran out and every git call hung.
                     do {
                         try process.run()
+                        #if GRAPH_PERF
+                        if args == ["status", "--porcelain", "--untracked-files=normal"] {
+                            print("PROCESS worktreeStatus")
+                        }
+                        #endif
                     } catch {
                         cont.resume(throwing: GitError(command: args.joined(separator: " "), status: -1, stderr: error.localizedDescription))
                         return

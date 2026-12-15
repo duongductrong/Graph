@@ -313,8 +313,11 @@ struct DiffTableView: NSViewRepresentable {
                     ?? DiffFoldCellView()
                 configure(cell, at: position)
                 return cell
-            case .row:
-                let cell = tableView.makeView(withIdentifier: DiffCodeCellView.reuseIdentifier, owner: nil) as? DiffCodeCellView
+            case .row(let i):
+                let row = snapshot.layout.rows[i]
+                let hasBar = row.indexInBlock == 0 && row.block.flatMap { snapshot.hunkEntries[$0] } != nil
+                let identifier = hasBar ? DiffCodeCellView.hunkIdentifier : DiffCodeCellView.reuseIdentifier
+                let cell = tableView.makeView(withIdentifier: identifier, owner: nil) as? DiffCodeCellView
                     ?? DiffCodeCellView()
                 configure(cell, at: position)
                 return cell
@@ -1219,9 +1222,10 @@ final class DiffTableRowView: NSTableRowView {
     override func drawSeparator(in dirtyRect: NSRect) {}
 }
 
-/// One recycled line of code, drawn with CoreText. Only hunk-start rows carry a (SwiftUI) action bar.
+/// One recycled line of code, drawn with CoreText. Hunk rows reuse a separate pool so ordinary cells never accumulate glass controls.
 final class DiffCodeCellView: NSView {
     static let reuseIdentifier = NSUserInterfaceItemIdentifier("DiffCodeCell")
+    static let hunkIdentifier = NSUserInterfaceItemIdentifier("DiffHunkCell")
 
     struct Content: Equatable {
         var row: DiffRow
@@ -1264,6 +1268,7 @@ final class DiffCodeCellView: NSView {
             needsDisplay = true
         }
         if let hunk {
+            identifier = Self.hunkIdentifier
             let bar = hunkBar ?? {
                 let bar = HunkActionBarView()
                 bar.perform = { [weak self] action in
@@ -1281,7 +1286,13 @@ final class DiffCodeCellView: NSView {
             hunkModel = model
             self.hunk = hunk
         } else {
-            hunkBar?.isHidden = true
+            // A visible row can change kind when the diff snapshot changes in place.
+            if let hunkBar {
+                hunkBar.removeFromSuperview()
+                self.hunkBar = nil
+                identifier = Self.reuseIdentifier
+            }
+            hunkModel = nil
             self.hunk = nil
         }
     }

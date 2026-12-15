@@ -42,13 +42,13 @@ struct ChangesView: View {
                     pendingHunkDiscard = nil
                     let targetSession = session
                     Task {
-                        await store.perform("Discarding hunk…", success: "Hunk discarded", reload: .workingTree) {
+                        await store.performIndexUpdate("Discarding hunk…", success: "Hunk discarded") {
                             try await $0.applyHunk(.discard, path: p.path, hunk: p.hunk)
                         }
                         targetSession.diffRefresh += 1
                     }
                 }
-            }
+            }.disabled(store.hasPendingIndexUpdate)
             Button("Cancel", role: .cancel) { pendingHunkDiscard = nil }
         } message: {
             if let p = pendingHunkDiscard {
@@ -61,13 +61,13 @@ struct ChangesView: View {
                     pendingLinesDiscard = nil
                     let targetSession = session
                     Task {
-                        await store.perform("Discarding lines…", success: "Lines discarded", reload: .workingTree) {
+                        await store.performIndexUpdate("Discarding lines…", success: "Lines discarded") {
                             try await $0.applyLines(.discard, path: p.path, hunk: p.hunk, selectedLines: p.lines)
                         }
                         targetSession.diffRefresh += 1
                     }
                 }
-            }
+            }.disabled(store.hasPendingIndexUpdate)
             Button("Cancel", role: .cancel) { pendingLinesDiscard = nil }
         } message: {
             if let p = pendingLinesDiscard {
@@ -95,7 +95,7 @@ struct ChangesView: View {
                         .pointingHandCursor()
                 }
             } else {
-                FixedLeadingSplit(width: Sizing.changesListWidth, trailingMin: Sizing.changesDetailMinWidth,
+                FixedLeadingSplit(width: Sizing.changesListWidth, trailingMin: Sizing.fileDiffMinWidth,
                                   storageKey: "changes.listWidth") {
                     leftColumn
                 } trailing: {
@@ -120,8 +120,8 @@ struct ChangesView: View {
             Button("Discard", role: .destructive) {
                 let items = pendingDiscard
                 pendingDiscard = []
-                Task { await store.perform("Discarding…", success: "Changes discarded", reload: .workingTree) { try await $0.discard(items) } }
-            }
+                Task { await store.performIndexUpdate("Discarding…", success: "Changes discarded") { try await $0.discard(items) } }
+            }.disabled(store.hasPendingIndexUpdate)
             Button("Cancel", role: .cancel) { pendingDiscard = [] }
         } message: {
             Text(pendingDiscard.count == 1
@@ -142,6 +142,8 @@ struct ChangesView: View {
                 index: index,
                 version: changesSession.listCache.version,
                 selection: $changesSession.selection,
+                stagingPaths: store.stagingPaths,
+                isUpdatingIndex: store.isUpdatingIndex,
                 actions: listActions
             )
             .frame(maxHeight: .infinity)
@@ -153,15 +155,8 @@ struct ChangesView: View {
 
     private var listActions: ChangeListActions {
         ChangeListActions(
-            toggle: { toggle($0) },
-            stage: { items in
-                let paths = items.map(\.path)
-                Task { await store.perform("Staging…", reload: .workingTree) { try await $0.stage(paths) } }
-            },
-            unstage: { items in
-                let paths = items.map(\.path)
-                Task { await store.perform("Unstaging…", reload: .workingTree) { try await $0.unstage(paths) } }
-            },
+            stage: { store.setFilesStaged($0, stage: true) },
+            unstage: { store.setFilesStaged($0, stage: false) },
             discard: { pendingDiscard = $0 },
             stash: { items in store.presentStashSheet(paths: items.map(\.path)) },
             activate: { store.diffRequest = source(for: $0) },
@@ -241,9 +236,9 @@ struct ChangesView: View {
             // Untracked file or gitlink pointer: nothing to split, stage or unstage it whole.
             Task {
                 if action == .unstage {
-                    await store.perform("Unstaging…", success: "Unstaged", reload: .workingTree) { try await $0.unstage([path]) }
+                    await store.performIndexUpdate("Unstaging…", success: "Unstaged") { try await $0.unstage([path]) }
                 } else {
-                    await store.perform("Staging…", success: "Staged", reload: .workingTree) { try await $0.stage([path]) }
+                    await store.performIndexUpdate("Staging…", success: "Staged") { try await $0.stage([path]) }
                 }
                 targetSession.diffRefresh += 1
             }
@@ -254,12 +249,12 @@ struct ChangesView: View {
             pendingHunkDiscard = PendingHunkDiscard(path: path, hunk: hunk)
         case .stage:
             Task {
-                await store.perform("Staging hunk…", success: "Hunk staged", reload: .workingTree) { try await $0.applyHunk(.stage, path: path, hunk: hunk) }
+                await store.performIndexUpdate("Staging hunk…", success: "Hunk staged") { try await $0.applyHunk(.stage, path: path, hunk: hunk) }
                 targetSession.diffRefresh += 1
             }
         case .unstage:
             Task {
-                await store.perform("Unstaging hunk…", success: "Hunk unstaged", reload: .workingTree) { try await $0.applyHunk(.unstage, path: path, hunk: hunk) }
+                await store.performIndexUpdate("Unstaging hunk…", success: "Hunk unstaged") { try await $0.applyHunk(.unstage, path: path, hunk: hunk) }
                 targetSession.diffRefresh += 1
             }
         case .clearSelection:
@@ -275,7 +270,7 @@ struct ChangesView: View {
         case .stage:
             Task {
                 let n = lines.count
-                await store.perform("Staging lines…", success: "Staged \(n) line\(n == 1 ? "" : "s")", reload: .workingTree) {
+                await store.performIndexUpdate("Staging lines…", success: "Staged \(n) line\(n == 1 ? "" : "s")") {
                     try await $0.applyLines(.stage, path: path, hunk: hunk, selectedLines: lines)
                 }
                 targetSession.diffRefresh += 1
@@ -283,7 +278,7 @@ struct ChangesView: View {
         case .unstage:
             Task {
                 let n = lines.count
-                await store.perform("Unstaging lines…", success: "Unstaged \(n) line\(n == 1 ? "" : "s")", reload: .workingTree) {
+                await store.performIndexUpdate("Unstaging lines…", success: "Unstaged \(n) line\(n == 1 ? "" : "s")") {
                     try await $0.applyLines(.unstage, path: path, hunk: hunk, selectedLines: lines)
                 }
                 targetSession.diffRefresh += 1
@@ -291,12 +286,6 @@ struct ChangesView: View {
         case .clearSelection:
             break
         }
-    }
-
-    private func toggle(_ c: FileChange) {
-        let paths = [c.path]
-        if c.staged { Task { await store.perform("Unstaging…", reload: .workingTree) { try await $0.unstage(paths) } } }
-        else { Task { await store.perform("Staging…", reload: .workingTree) { try await $0.stage(paths) } } }
     }
 
     /// Keep selection valid when files move between sections or disappear.
@@ -322,7 +311,7 @@ private struct CommitComposer: View {
     private var canCommit: Bool {
         let hasMessage = !draft.summary.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         let hasContent = !store.status.staged.isEmpty || draft.amend || store.status.mergeInProgress
-        return hasMessage && hasContent && !committing
+        return hasMessage && hasContent && !committing && !store.hasPendingIndexUpdate
     }
 
     var body: some View {
@@ -587,7 +576,11 @@ private struct CommitComposer: View {
         let isAmend = targetDraft.amend
         committing = true
         Task {
-            let committed = await store.perform(isAmend ? "Amending…" : "Committing…", success: isAmend ? "Commit amended" : "Committed") {
+            let committed = await store.performIndexUpdate(
+                isAmend ? "Amending…" : "Committing…",
+                success: isAmend ? "Commit amended" : "Committed",
+                reload: .full
+            ) {
                 try await $0.commit(message: message, amend: isAmend)
             }
             committing = false
@@ -609,6 +602,7 @@ private struct OperationBanner: View {
     @State private var confirmAbort = false
 
     private var conflictCount: Int { store.status.conflicted.count }
+    private var canContinue: Bool { conflictCount == 0 && !store.hasPendingIndexUpdate }
 
     var body: some View {
         HStack(spacing: 10) {
@@ -629,16 +623,18 @@ private struct OperationBanner: View {
                     if operation.canSkip {
                         Button("Skip") { Task { await store.advanceOperation(.skip) } }
                             .glassButtonStyle()
-                            .pointingHandCursor()
+                            .disabled(store.hasPendingIndexUpdate)
+                            .pointingHandCursor(!store.hasPendingIndexUpdate)
                             .help("Drop the current step and move on")
                     }
                     Button("Abort…", role: .destructive) { confirmAbort = true }
                         .glassButtonStyle()
-                        .pointingHandCursor()
+                        .disabled(store.hasPendingIndexUpdate)
+                        .pointingHandCursor(!store.hasPendingIndexUpdate)
                     Button("Continue") { Task { await store.advanceOperation(.continue) } }
                         .glassButtonStyle(prominent: true)
-                        .disabled(conflictCount > 0)
-                        .pointingHandCursor(conflictCount == 0)
+                        .disabled(!canContinue)
+                        .pointingHandCursor(canContinue)
                         .help(conflictCount > 0 ? "Resolve all conflicts first" : "Continue the \(operation.noun)")
                 }
             }
@@ -684,46 +680,41 @@ struct StashDetailView: View {
         VStack(spacing: 0) {
             header
             Divider()
-            HSplitView {
-                Group {
-                    if !loaded {
-                        ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
-                    } else if files.isEmpty {
-                        ContentUnavailableView("No Tracked Changes", systemImage: "tray")
-                    } else {
-                        List(files, selection: $selected) { f in
-                            HStack(spacing: 8) {
-                                FileStatusBadge(status: f.status)
-                                VStack(alignment: .leading, spacing: 0) {
-                                    Text((f.path as NSString).lastPathComponent).lineLimit(1)
-                                    let dir = (f.path as NSString).deletingLastPathComponent
-                                    if !dir.isEmpty {
-                                        Text(dir).appFont(.micro).foregroundStyle(.tertiary).lineLimit(1).truncationMode(.head)
-                                    }
+            FixedLeadingSplit(width: Sizing.stashListWidth, trailingMin: Sizing.fileDiffMinWidth,
+                              storageKey: "stash.listWidth") {
+                if !loaded {
+                    ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
+                } else if files.isEmpty {
+                    ContentUnavailableView("No Tracked Changes", systemImage: "tray")
+                } else {
+                    List(files, selection: $selected) { f in
+                        HStack(spacing: 8) {
+                            FileStatusBadge(status: f.status)
+                            VStack(alignment: .leading, spacing: 0) {
+                                Text((f.path as NSString).lastPathComponent).lineLimit(1)
+                                let dir = (f.path as NSString).deletingLastPathComponent
+                                if !dir.isEmpty {
+                                    Text(dir).appFont(.micro).foregroundStyle(.tertiary).lineLimit(1).truncationMode(.head)
                                 }
-                                Spacer(minLength: 4)
-                                HStack(spacing: 4) {
-                                    if f.additions > 0 { Text("+\(f.additions)").foregroundStyle(Palette.addition) }
-                                    if f.deletions > 0 { Text("−\(f.deletions)").foregroundStyle(Palette.deletion) }
-                                }
-                                .appFont(.label, .medium, design: .monospaced)
                             }
-                            .tag(f.id)
+                            Spacer(minLength: 4)
+                            HStack(spacing: 4) {
+                                if f.additions > 0 { Text("+\(f.additions)").foregroundStyle(Palette.addition) }
+                                if f.deletions > 0 { Text("−\(f.deletions)").foregroundStyle(Palette.deletion) }
+                            }
+                            .appFont(.label, .medium, design: .monospaced)
                         }
-                        .listStyle(.inset)
-                        .scrollContentBackground(.hidden)
+                        .tag(f.id)
                     }
+                    .listStyle(.inset)
+                    .scrollContentBackground(.hidden)
                 }
-                .frame(minWidth: 240, idealWidth: 300, maxWidth: 440)
-
-                Group {
-                    if let path = selected {
-                        DiffContentView(repo: store.repo, source: .commit(sha: stash.sha, path: path)).id(path)
-                    } else {
-                        ContentUnavailableView("Select a File", systemImage: "doc.text.magnifyingglass")
-                    }
+            } trailing: {
+                if let path = selected {
+                    DiffContentView(repo: store.repo, source: .commit(sha: stash.sha, path: path)).id(path)
+                } else {
+                    ContentUnavailableView("Select a File", systemImage: "doc.text.magnifyingglass")
                 }
-                .frame(minWidth: 300, maxWidth: .infinity)
             }
         }
         .task(id: stash.sha) {

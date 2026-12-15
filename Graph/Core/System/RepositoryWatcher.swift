@@ -311,6 +311,9 @@ final class RepositoryWatcher: @unchecked Sendable {
             || rel == "REVERT_HEAD"
             || rel == "config"
             || rel == "shallow"
+            || rel == "info/grafts"
+            || rel == "config.worktree"
+            || rel.hasPrefix("reftable/")
             || rel == "info/exclude"
             || rel.hasPrefix("refs/")
             || rel == "refs"

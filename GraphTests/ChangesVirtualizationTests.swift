@@ -185,6 +185,99 @@ final class ChangesViewHostingTests: XCTestCase {
         XCTAssertEqual(cell.change?.id, "S:a.txt")
     }
 
+    func testStagingCheckboxTogglesTheIndexWithoutChangingTheSelectedDiff() async throws {
+        let r = try await TempRepo(initialFiles: ["a.txt": "one\n", "nested/b.txt": "original\n"])
+        try r.write("a.txt", "changed\n")
+        try r.write("nested/b.txt", "staged\n")
+        try await r.repo.stage(["nested/b.txt"])
+        try r.write("nested/b.txt", "working copy\n")
+
+        let store = RepositoryStore(repo: r.repo)
+        await store.reload()
+        let (window, hostingView) = host(ChangesView(store: store))
+        defer { window.close() }
+        try await settle(hostingView)
+        let table = try XCTUnwrap(descendants(ChangeTableView.self, in: hostingView).first)
+
+        func checkbox(row: Int, label: String, state: NSControl.StateValue) throws -> NSButton {
+            let cell = try XCTUnwrap(table.view(atColumn: 0, row: row, makeIfNecessary: false) as? ChangeCellView)
+            let button = try XCTUnwrap(cell.accessibilityChildren()?.first as? NSButton)
+            XCTAssertTrue(button.isEnabled)
+            XCTAssertEqual(button.accessibilityRole(), .checkBox)
+            XCTAssertEqual(button.accessibilityLabel(), label)
+            XCTAssertEqual(button.state, state)
+            XCTAssertEqual(button.accessibilityValue() as? Int, state.rawValue)
+            XCTAssertTrue(table.validateProposedFirstResponder(button, for: nil))
+            return button
+        }
+
+        table.selectRowIndexes(IndexSet(integer: 3), byExtendingSelection: false)
+        try await settle(hostingView, until: { store.sessionState.changes.activeID == "W:a.txt" })
+        XCTAssertEqual(store.sessionState.changes.activeID, "W:a.txt")
+        _ = try checkbox(row: 1, label: "Unstage nested/b.txt", state: .on)
+        let lock = r.dir.appendingPathComponent(".git/index.lock")
+        try Data().write(to: lock)
+        try checkbox(row: 4, label: "Stage nested/b.txt", state: .off).performClick(nil)
+        XCTAssertTrue(store.hasPendingIndexUpdate)
+        try await settle(hostingView, until: { !store.hasPendingIndexUpdate }, seconds: 8)
+        XCTAssertEqual(store.toast?.kind, .error)
+        XCTAssertEqual(try r.read("nested/b.txt"), "working copy\n")
+        try FileManager.default.removeItem(at: lock)
+
+        try checkbox(row: 4, label: "Stage nested/b.txt", state: .off).performClick(nil)
+        try await settle(hostingView, until: { !store.hasPendingIndexUpdate && table.numberOfRows == 4 }, seconds: 8)
+        let staged = try await r.g("show", ":nested/b.txt")
+        XCTAssertEqual(staged, "working copy\n")
+        XCTAssertEqual(store.sessionState.changes.activeID, "W:a.txt")
+
+        let checked = try checkbox(row: 1, label: "Unstage nested/b.txt", state: .on)
+        XCTAssertTrue(checked.accessibilityPerformPress())
+        try await settle(hostingView, until: { !store.hasPendingIndexUpdate && store.status.staged.isEmpty }, seconds: 8)
+        XCTAssertTrue(store.status.staged.isEmpty)
+        XCTAssertEqual(try r.read("nested/b.txt"), "working copy\n")
+        XCTAssertEqual(store.sessionState.changes.activeID, "W:a.txt")
+    }
+
+    func testQueuedStagingKeepsEveryFileAndUnstagesBothSidesOfARename() async throws {
+        let r = try await TempRepo(initialFiles: ["old.txt": "original\n"])
+        try await r.g("mv", "old.txt", "renamed.txt")
+        try r.write("literal[1].txt", "stage me\n")
+        try r.write("literal1.txt", "leave me\n")
+        try r.write("line\nbreak.txt", "stage me too\n")
+        let store = RepositoryStore(repo: r.repo)
+        await store.reload()
+
+        let rename = try XCTUnwrap(store.status.staged.first)
+        let literal = try XCTUnwrap(store.status.unstaged.first { $0.path == "literal[1].txt" })
+        let newline = try XCTUnwrap(store.status.unstaged.first { $0.path == "line\nbreak.txt" })
+        store.setFilesStaged([rename], stage: false)
+        store.setFilesStaged([literal], stage: true)
+        store.setFilesStaged([newline], stage: true)
+        XCTAssertTrue(store.hasPendingIndexUpdate)
+
+        let deadline = ContinuousClock.now.advanced(by: .seconds(8))
+        while store.hasPendingIndexUpdate, ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        XCTAssertFalse(store.hasPendingIndexUpdate)
+        XCTAssertEqual(Set(store.status.staged.map(\.path)), [literal.path, newline.path])
+        XCTAssertEqual(Set(store.status.unstaged.map(\.path)), ["old.txt", "renamed.txt", "literal1.txt"])
+        XCTAssertEqual(try r.read("renamed.txt"), "original\n")
+    }
+
+    func testUnstageOnAnUnbornBranchPreservesTheModifiedNewFile() async throws {
+        let r = try await TempRepo(initialFiles: [:])
+        try r.write("new.txt", "index version\n")
+        try await r.repo.stage(["new.txt"])
+        try r.write("new.txt", "working copy\n")
+
+        try await r.repo.unstage(["new.txt"])
+        let status = try await r.repo.status()
+        XCTAssertTrue(status.staged.isEmpty)
+        XCTAssertEqual(status.unstaged.map(\.path), ["new.txt"])
+        XCTAssertEqual(try r.read("new.txt"), "working copy\n")
+    }
+
     func testListOnlyCreatesViewsForVisibleFiles() async throws {
         let r = try await TempRepo(initialFiles: ["seed": "x\n"])
         for i in 0..<400 { try r.write("dir/file\(i).txt", "x\n") }
@@ -280,6 +373,7 @@ final class ChangesViewHostingTests: XCTestCase {
         try r.write("Sources/App/New.swift", "let a = 1\n")
         try r.write("README.md", "hello\n")
         try await r.g("add", "README.md")
+        try r.write("README.md", "hello\nAnother local edit.\n")
         let store = RepositoryStore(repo: r.repo)
         await store.reload()
         for (name, appearance) in [("dark", NSAppearance.Name.darkAqua), ("light", .aqua)] {

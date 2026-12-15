@@ -89,3 +89,17 @@ final class GraphLayoutTests: XCTestCase {
         measure { _ = GraphLayout.compute(commits) }
     }
 }
+
+extension GraphLayoutTests {
+    func testWideMergePreservesEveryLaneAndSegmentOrder() {
+        let ids = (0..<512).map { "tip-\($0)" }
+        let layout = GraphLayout.compute([c("merge", ids)] + ids.map { c($0) })
+        XCTAssertEqual(layout.maxLanes, ids.count)
+        XCTAssertEqual(layout.rows[0].segments.map(\.toLane), Array(ids.indices))
+        for (i, row) in layout.rows.dropFirst().enumerated() {
+            XCTAssertEqual(row.nodeLane, i)
+            XCTAssertEqual(row.segments.last?.part, .upper)
+            XCTAssertEqual(row.segments.dropLast().map(\.fromLane), Array((i+1)..<ids.count))
+        }
+    }
+}
