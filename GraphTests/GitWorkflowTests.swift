@@ -1350,7 +1350,17 @@ final class CommitFilesTests: XCTestCase {
         XCTAssertEqual(unique.remote, "origin")
         XCTAssertEqual(unique.branch, "team/topic")
 
-        // End-to-end test with two real bare remotes (`origin` and `origin/team`).
+        // Disambiguated `remotes/` short ref prefix and negative refspec exclusion (`^refs/heads/topic`).
+        let negativeExcluded = [
+            GitRepository.RemoteFetchMapping(remote: "origin", refspec: "+refs/heads/*:refs/remotes/origin/*"),
+            GitRepository.RemoteFetchMapping(remote: "origin/team", refspec: "+refs/heads/*:refs/remotes/origin/team/*"),
+            GitRepository.RemoteFetchMapping(remote: "origin/team", refspec: "^refs/heads/topic"),
+        ]
+        let viaDisambiguatedPrefix = try GitRepository.resolveRemoteBranchDeletion("remotes/origin/team/topic", fetchMappings: negativeExcluded)
+        XCTAssertEqual(viaDisambiguatedPrefix.remote, "origin")
+        XCTAssertEqual(viaDisambiguatedPrefix.branch, "team/topic")
+
+        // End-to-end test with an existing config defining both `origin` and `origin/team`.
         let t = try await TempRepo(initialFiles: ["a.txt": "base\n"])
         let originBare = t.root.appendingPathComponent("origin.git")
         let teamBare = t.root.appendingPathComponent("team.git")
@@ -1359,7 +1369,9 @@ final class CommitFilesTests: XCTestCase {
         _ = try await GitRunner(workingDirectory: originBare).run(["init", "--bare", "-q"])
         _ = try await GitRunner(workingDirectory: teamBare).run(["init", "--bare", "-q"])
         try await t.g("remote", "add", "origin", originBare.path)
-        try await t.g("remote", "add", "origin/team", teamBare.path)
+        // Configure overlapping `origin/team` directly in `.git/config` (existing config case).
+        try await t.g("config", "remote.origin/team.url", teamBare.path)
+        try await t.g("config", "remote.origin/team.fetch", "+refs/heads/*:refs/remotes/origin/team/*")
         try await t.g("push", "origin", "main")
         try await t.g("push", "origin/team", "main")
 

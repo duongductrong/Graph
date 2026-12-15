@@ -1308,23 +1308,51 @@ struct GitRepository: Sendable {
         return Self.parseRemoteFetchMappings(out)
     }
 
-    /// Resolves a remote-tracking ref (`origin/feature/x` or `refs/remotes/origin/feature/x`) to its
-    /// exact `(remote, branch)` deletion target using configured `remote.<name>.fetch` refspecs.
-    /// Throws a clear error when no fetch mapping matches or when multiple mappings match ambiguously.
+    /// Resolves a remote-tracking ref (`origin/feature/x`, `remotes/origin/feature/x`, or `refs/remotes/origin/feature/x`)
+    /// to its exact `(remote, branch)` deletion target using configured `remote.<name>.fetch` refspecs.
+    /// Respects negative refspecs (`^...`) and throws a clear error when no fetch mapping matches or when multiple
+    /// mappings match ambiguously.
     static func resolveRemoteBranchDeletion(
         _ remoteBranch: String,
         fetchMappings: [RemoteFetchMapping]
     ) throws -> (remote: String, branch: String) {
-        let fullTrackingRef = remoteBranch.hasPrefix("refs/remotes/")
-            ? remoteBranch
-            : "refs/remotes/\(remoteBranch)"
+        let fullTrackingRef: String
+        if remoteBranch.hasPrefix("refs/remotes/") {
+            fullTrackingRef = remoteBranch
+        } else if remoteBranch.hasPrefix("remotes/") {
+            fullTrackingRef = "refs/\(remoteBranch)"
+        } else {
+            fullTrackingRef = "refs/remotes/\(remoteBranch)"
+        }
+
+        // Collect negative refspecs per remote (`^refs/heads/...` or `^refs/remotes/...`) so excluded branches are ignored.
+        var negativeByRemote: [String: [String]] = [:]
+        for mapping in fetchMappings where mapping.refspec.hasPrefix("^") {
+            let pattern = String(mapping.refspec.dropFirst())
+            if !pattern.isEmpty {
+                negativeByRemote[mapping.remote, default: []].append(pattern)
+            }
+        }
+
+        func matchesPattern(_ value: String, pattern: String) -> Bool {
+            if let star = pattern.firstIndex(of: "*") {
+                let prefix = String(pattern[..<star])
+                let suffix = String(pattern[pattern.index(after: star)...])
+                guard !suffix.contains("*"),
+                      value.hasPrefix(prefix),
+                      value.hasSuffix(suffix),
+                      value.count >= prefix.count + suffix.count else { return false }
+                return true
+            }
+            return value == pattern
+        }
 
         var matches: [(remote: String, branch: String)] = []
         var seen = Set<String>()
 
         for mapping in fetchMappings {
             var spec = mapping.refspec
-            if spec.hasPrefix("^") { continue } // negative refspec
+            if spec.hasPrefix("^") { continue } // negative refspec handled above
             if spec.hasPrefix("+") { spec.removeFirst() }
             guard let colon = spec.firstIndex(of: ":") else { continue }
             let src = String(spec[..<colon])
@@ -1354,6 +1382,11 @@ struct GitRepository: Sendable {
             }
 
             guard let matchedSrc = resolvedSrc, matchedSrc.hasPrefix("refs/heads/") else { continue }
+            // Check if a negative refspec on this remote excludes the matched source or tracking destination.
+            let negatives = negativeByRemote[mapping.remote] ?? []
+            if negatives.contains(where: { matchesPattern(matchedSrc, pattern: $0) || matchesPattern(fullTrackingRef, pattern: $0) }) {
+                continue
+            }
             let branch = String(matchedSrc.dropFirst("refs/heads/".count))
             guard !branch.isEmpty else { continue }
             let dedupeKey = "\(mapping.remote)\0\(branch)"
