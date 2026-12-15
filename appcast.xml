@@ -6,6 +6,17 @@
     <description>Updates for Graph</description>
     <language>en</language>
     <item>
+      <title>Version 1.1.0</title>
+      <pubDate>Tue, 15 Dec 2026 05:13:00 +0000</pubDate>
+      <sparkle:version>4</sparkle:version>
+      <sparkle:shortVersionString>1.1.0</sparkle:shortVersionString>
+      <sparkle:minimumSystemVersion>14.0</sparkle:minimumSystemVersion>
+      <description><![CDATA[<style>:root { color-scheme: light dark; } body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif; font-size: 13px; line-height: 1.5; padding: 8px 16px; } h2 { font-size: 15px; margin: 14px 0 6px; } h3 { font-size: 14px; margin: 12px 0 6px; } h4 { font-size: 13px; margin: 10px 0 4px; } ul, ol { padding-left: 20px; margin: 4px 0; } li { margin: 3px 0; } code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; }</style>
+<h3>New</h3>
+<ul><li>Added staging checkboxes to Changes (#12)</li></ul>]]></description>
+      <enclosure url="https://github.com/duongductrong/Graph/releases/download/v1.1.0/Graph-1.1.0.dmg" length="12673933" type="application/octet-stream" sparkle:edSignature="gmJvQ7isQOlxFR74h6wkmVBJPEzTXbXkV7HLUNIX+Fs21AhityMTpSU4udrGlj//2Xd7n3n6ZdwLc+jszG1SDQ==" />
+    </item>
+    <item>
       <title>Version 1.0.1</title>
       <pubDate>Mon, 14 Dec 2026 20:25:02 +0000</pubDate>
       <sparkle:version>3</sparkle:version>
