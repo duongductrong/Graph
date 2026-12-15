@@ -44,7 +44,7 @@ There is no sandbox, no bundled Git clone, and no duplicate config. Graph invoke
 |---|---|---|
 | 🌿 | **Commit Graph** | Multi-lane colored branch history rendered in a virtualized AppKit `NSTableView` with CoreGraphics cells and O(1) row heights—staying inside an 8.3 ms frame budget at 120 Hz. |
 | 🔀 | **Diff & Compare** | Side-by-Side, Blocks, and Unified diffs with word-level LCS highlights, curved connector ribbons, Tree-sitter syntax highlighting (Swift, TypeScript, JS, Python), visual binary diff, and A/B file history. |
-| ✏️ | **Working Copy & Staging** | Stage, unstage, or discard by file, hunk, or individual line with glass hover controls that never shift layout height. Amend commits in place. |
+| ✏️ | **Working Copy & Staging** | Stage or unstage files with checkboxes in Changes, review the staged and unstaged diffs, and stage, unstage, or discard individual hunks and lines. Amend commits in place. |
 | 🧩 | **3-Way Merge & Rebase** | Resolve conflicts visually across Current HEAD (A), Live Result, and Incoming (B) with Base comparison, plus interactive rebase tools. |
 | ✨ | **Local AI Commit Agents** | Pipe staged diffs to Claude Code, Codex, Gemini CLI, OpenCode, or any custom local shell command—with quick style chips and automatic fence/ANSI cleanup. |
 | ⚡ | **Quick Commit & CLI** | Summon a floating Quick Commit panel via global shortcut, menu bar companion, or the bundled `graph` CLI (`graph quick`, `graph commit`, `graph open`). |

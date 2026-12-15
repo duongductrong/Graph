@@ -93,9 +93,10 @@ Dragging a tab lifts it (slight scale, material and shadow) and it follows the p
 group while the tabs it passes slide aside; the order is committed on drop. Reduce Motion drops the scale and slides.
 (`Layout` is taken by SwiftUI's protocol.)
 
-Row actions: the stage / unstage button on a hovered change row is a `rowButton` (24 pt) glass square with
-`Radius.control` corners and a bold `.body` glyph. It is not a `glassButtonStyle` capsule, which sizes itself to the glyph
-and turns "minus" into a sliver. Rows reserve that height, so hovering never moves the list.
+Row actions: Changes rows reserve a leading `Sizing.rowButton` (24 pt) slot for a native staging
+checkbox. Its checkmark reflects the Git index. Keep the checkbox accessible and the file name,
+status badge, and counts aligned in both sections. The glass square remains available for icon
+actions that use `glassSquare`.
 
 ## Surfaces: `Surface.swift`
 

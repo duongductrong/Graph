@@ -61,7 +61,7 @@ enum Sizing {
     static let stashListWidth = (min: CGFloat(240), ideal: CGFloat(300), max: CGFloat(440))
     static let fileDiffMinWidth: CGFloat = 300
 
-    /// Side of the square icon button that appears on a hovered list row (stage / unstage).
+    /// Width of a list row's control slot, including the staging checkbox.
     static let rowButton: CGFloat = 24
 
     // Responsive thresholds (window width)

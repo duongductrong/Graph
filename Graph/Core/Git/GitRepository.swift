@@ -908,12 +908,24 @@ struct GitRepository: Sendable {
 
     // MARK: - Working copy
 
-    func stage(_ paths: [String]) async throws { try await git.run(["add", "--"] + paths) }
-    func stageAll() async throws { try await git.run(["add", "-A"]) }
-    func unstage(_ paths: [String]) async throws {
-        if try await headSHA() == nil { try await git.run(["rm", "--cached", "-r", "--"] + paths) }
-        else { try await git.run(["reset", "-q", "HEAD", "--"] + paths) }
+    private static let pathsFromStdin = ["--pathspec-from-file=-", "--pathspec-file-nul"]
+
+    /// Paths come from status, so treat them literally and pass them on stdin for large selections.
+    func stage(_ paths: [String]) async throws {
+        guard !paths.isEmpty else { return }
+        try await git.run(["--literal-pathspecs", "add"] + Self.pathsFromStdin,
+                          stdin: paths.joined(separator: "\0") + "\0")
     }
+
+    func stageAll() async throws { try await git.run(["add", "-A"]) }
+
+    func unstage(_ paths: [String]) async throws {
+        guard !paths.isEmpty else { return }
+        // With no explicit revision, reset uses the empty tree on an unborn branch.
+        try await git.run(["--literal-pathspecs", "reset", "-q"] + Self.pathsFromStdin,
+                          stdin: paths.joined(separator: "\0") + "\0")
+    }
+
     func unstageAll() async throws { try await git.run(["reset", "-q"], allowedExitCodes: [0, 128]) }
 
     func discard(_ changes: [FileChange]) async throws {
