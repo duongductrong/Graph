@@ -1713,6 +1713,7 @@ enum CommitGraphRowRenderer {
         return NSFontManager.shared.convert(base, toHaveTrait: .italicFontMask)
     }()
     private static let detailMonoFont = NSFont.monospacedSystemFont(ofSize: AppFont.detail.size, weight: .regular)
+    private static let captionMediumFont = NSFont.systemFont(ofSize: AppFont.caption.size, weight: .medium)
     private static let captionSemiboldFont = NSFont.systemFont(ofSize: AppFont.caption.size, weight: .semibold)
     private static let captionBoldFont = NSFont.systemFont(ofSize: AppFont.caption.size, weight: .bold)
     private static let microMediumFont = NSFont.systemFont(ofSize: AppFont.micro.size, weight: .medium)
@@ -1733,6 +1734,7 @@ enum CommitGraphRowRenderer {
         let initials: String
         let colorIndex: Int
         let scale: Int
+        let isDark: Bool
         let picture: ObjectIdentifier?
     }
     private static var avatarCache: [AvatarKey: CGImage] = [:]
@@ -2033,9 +2035,11 @@ enum CommitGraphRowRenderer {
             if x >= maxX { break }
 
             let fg = badgeForeground(for: badge)
+            let iconColor = badgeIconColor(for: badge, laneColor: laneColor)
             let bg = badgeBackground(for: badge, laneColor: laneColor)
             let stroke = badgeStroke(for: badge, laneColor: laneColor)
-            let font = badge.isCurrent ? captionBoldFont : captionSemiboldFont
+            let strokeWidth: CGFloat = (badge.isCurrent || badge.kind == .head) ? 1.0 : 0.75
+            let font = badge.isCurrent ? captionSemiboldFont : captionMediumFont
 
             let labelAttrs: [NSAttributedString.Key: Any] = [
                 .font: font,
@@ -2047,7 +2051,7 @@ enum CommitGraphRowRenderer {
             let textW = min(ceil(rawSize.width), Sizing.refBadgeMaxWidth)
             let textH = ceil(rawSize.height)
 
-            let icon = tintedSymbol(badgeIconName(for: badge), config: badgeIconConfig, color: fg)
+            let icon = tintedSymbol(badgeIconName(for: badge), config: badgeIconConfig, color: iconColor)
             let iconW = icon?.size.width ?? 10
             let iconH = icon?.size.height ?? 10
 
@@ -2065,11 +2069,12 @@ enum CommitGraphRowRenderer {
             ctx.fillPath()
 
             // Stroke border (inset by half lineWidth to match SwiftUI strokeBorder)
-            let strokeRect = pillRect.insetBy(dx: 0.375, dy: 0.375)
+            let inset = strokeWidth * 0.5
+            let strokeRect = pillRect.insetBy(dx: inset, dy: inset)
             let strokeRadius = strokeRect.height * 0.5
             let strokePath = CGPath(roundedRect: strokeRect, cornerWidth: strokeRadius, cornerHeight: strokeRadius, transform: nil)
             ctx.setStrokeColor(stroke.cgColor)
-            ctx.setLineWidth(0.75)
+            ctx.setLineWidth(strokeWidth)
             ctx.addPath(strokePath)
             ctx.strokePath()
             ctx.restoreGState()
@@ -2182,7 +2187,7 @@ enum CommitGraphRowRenderer {
         var x = frames.descX
         for badge in row.badges.prefix(maxBadges) {
             if x >= frames.descMaxX { break }
-            let font = badge.isCurrent ? captionBoldFont : captionSemiboldFont
+            let font = badge.isCurrent ? captionSemiboldFont : captionMediumFont
             let rawSize = (badge.label as NSString).size(withAttributes: [.font: font])
             let textW = min(ceil(rawSize.width), Sizing.refBadgeMaxWidth)
             let iconSize = baseSymbol(badgeIconName(for: badge), config: badgeIconConfig)?.size ?? CGSize(width: 10, height: 10)
@@ -2272,27 +2277,37 @@ enum CommitGraphRowRenderer {
         }
     }
 
+    private static func badgeIconColor(for badge: RefBadge, laneColor: NSColor) -> NSColor {
+        switch badge.kind {
+        case .local, .head: laneColor
+        case .remote: laneColor.withAlphaComponent(0.85)
+        case .tag: .systemOrange
+        }
+    }
+
     private static func badgeForeground(for badge: RefBadge) -> NSColor {
         switch badge.kind {
-        case .local, .head: .white
-        case .remote: NSColor.white.withAlphaComponent(0.92)
-        case .tag: NSColor.labelColor.withAlphaComponent(0.85)
+        case .local, .head: .labelColor
+        case .remote: .secondaryLabelColor
+        case .tag: NSColor.labelColor.withAlphaComponent(0.9)
         }
     }
 
     private static func badgeBackground(for badge: RefBadge, laneColor: NSColor) -> NSColor {
         switch badge.kind {
-        case .local, .head: laneColor
-        case .remote: laneColor.withAlphaComponent(0.62)
-        case .tag: NSColor.systemYellow.withAlphaComponent(0.28)
+        case .local: badge.isCurrent ? laneColor.withAlphaComponent(0.22) : laneColor.withAlphaComponent(0.12)
+        case .head: laneColor.withAlphaComponent(0.22)
+        case .remote: laneColor.withAlphaComponent(0.07)
+        case .tag: NSColor.systemOrange.withAlphaComponent(0.12)
         }
     }
 
     private static func badgeStroke(for badge: RefBadge, laneColor: NSColor) -> NSColor {
         switch badge.kind {
-        case .local, .head: NSColor.white.withAlphaComponent(0.18)
-        case .remote: laneColor.withAlphaComponent(0.9)
-        case .tag: NSColor.systemYellow.withAlphaComponent(0.55)
+        case .local: badge.isCurrent ? laneColor.withAlphaComponent(0.58) : laneColor.withAlphaComponent(0.32)
+        case .head: laneColor.withAlphaComponent(0.58)
+        case .remote: laneColor.withAlphaComponent(0.26)
+        case .tag: NSColor.systemOrange.withAlphaComponent(0.36)
         }
     }
 
@@ -2316,8 +2331,9 @@ enum CommitGraphRowRenderer {
         let paletteCount = Palette.laneNSColors.count
         let wrappedColor = ((colorIndex % paletteCount) + paletteCount) % paletteCount
         let picture = AvatarStore.shared.image(for: email)
+        let isDark = NSAppearance.currentDrawing().bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
         let key = AvatarKey(initials: initials, colorIndex: wrappedColor, scale: intScale,
-                            picture: picture.map(ObjectIdentifier.init))
+                            isDark: isDark, picture: picture.map(ObjectIdentifier.init))
         if let cached = avatarCache[key] { return cached }
 
         let size: CGFloat = 16
@@ -2335,12 +2351,18 @@ enum CommitGraphRowRenderer {
         // Draw in standard bottom-up CG coordinates (we flip on blit in our flipped view).
         ctx.scaleBy(x: CGFloat(intScale), y: CGFloat(intScale))
         let circle = CGRect(x: 0, y: 0, width: size, height: size)
+        ctx.saveGState()
         ctx.addEllipse(in: circle)
         ctx.clip()
 
         if let picture {
             ctx.interpolationQuality = .high
             ctx.draw(picture, in: circle)
+            ctx.restoreGState()
+            let ringRect = circle.insetBy(dx: 0.25, dy: 0.25)
+            ctx.setStrokeColor((isDark ? NSColor.white : NSColor.black).withAlphaComponent(0.14).cgColor)
+            ctx.setLineWidth(0.5)
+            ctx.strokeEllipse(in: ringRect)
             guard let img = ctx.makeImage() else { return nil }
             if avatarCache.count >= 256 { avatarCache.removeAll(keepingCapacity: true) }
             avatarCache[key] = img
@@ -2348,9 +2370,8 @@ enum CommitGraphRowRenderer {
         }
 
         let lane = Palette.laneNSColor(wrappedColor)
-        let colors = [lane.withAlphaComponent(0.9).cgColor, lane.withAlphaComponent(0.6).cgColor] as CFArray
+        let colors = [lane.withAlphaComponent(0.24).cgColor, lane.withAlphaComponent(0.14).cgColor] as CFArray
         if let grad = CGGradient(colorsSpace: colorSpace, colors: colors, locations: [0, 1]) {
-            // Top (y = size) is 0.9, bottom (y = 0) is 0.6 in CG bottom-up coordinates.
             ctx.drawLinearGradient(
                 grad,
                 start: CGPoint(x: size * 0.5, y: size),
@@ -2358,14 +2379,21 @@ enum CommitGraphRowRenderer {
                 options: []
             )
         }
+        ctx.restoreGState()
+
+        let ringRect = circle.insetBy(dx: 0.375, dy: 0.375)
+        ctx.setStrokeColor(lane.withAlphaComponent(0.45).cgColor)
+        ctx.setLineWidth(0.75)
+        ctx.strokeEllipse(in: ringRect)
 
         let prev = NSGraphicsContext.current
         let nsCtx = NSGraphicsContext(cgContext: ctx, flipped: false)
         NSGraphicsContext.current = nsCtx
         let str = initials as NSString
+        let textColor = isDark ? NSColor.white.withAlphaComponent(0.92) : NSColor.black.withAlphaComponent(0.82)
         let attrs: [NSAttributedString.Key: Any] = [
             .font: avatarFont,
-            .foregroundColor: NSColor.white,
+            .foregroundColor: textColor,
         ]
         let textSize = str.size(withAttributes: attrs)
         str.draw(

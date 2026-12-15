@@ -246,7 +246,7 @@ private struct CompareFileRowView: View {
     var body: some View {
         Button(action: onSelect) {
             HStack(spacing: Spacing.s) {
-                FileStatusBadge(status: file.status)
+                FileStatusBadge(status: file.status, emphasized: isSelected)
                 VStack(alignment: .leading, spacing: 0) {
                     Text(name)
                         .appFont(.row, isSelected ? .semibold : .regular)

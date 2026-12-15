@@ -283,14 +283,18 @@ struct CommitGraphView: View {
         isSearching: Bool
     ) -> some View {
         HStack(spacing: Spacing.m) {
-            BranchFilterMenu(store: store)
+            GlassGroup(spacing: Spacing.s) {
+                HStack(spacing: Spacing.s) {
+                    BranchFilterMenu(store: store)
 
-            RemoteBranchesButton(
-                isOn: $store.showRemoteBranches,
-                disabled: store.branchFilter != nil,
-                showLabel: showLabel,
-                compact: compactToggle
-            )
+                    RemoteBranchesButton(
+                        isOn: $store.showRemoteBranches,
+                        disabled: store.branchFilter != nil,
+                        showLabel: showLabel,
+                        compact: compactToggle
+                    )
+                }
+            }
 
             Spacer(minLength: Spacing.m)
 
@@ -310,11 +314,13 @@ struct CommitGraphView: View {
                     .fixedSize()
             }
 
-            searchField(width: searchWidth)
-
-            filterButton
-
-            InspectorStyleToggle(styleRaw: $inspectorStyleRaw)
+            GlassGroup(spacing: Spacing.s) {
+                HStack(spacing: Spacing.s) {
+                    searchField(width: searchWidth)
+                    filterButton
+                    InspectorStyleToggle(styleRaw: $inspectorStyleRaw)
+                }
+            }
         }
     }
 
@@ -387,7 +393,8 @@ struct CommitGraphView: View {
                 .pointingHandCursor()
             }
         }
-        .padding(.horizontal, Spacing.l).padding(.vertical, 5)
+        .padding(.horizontal, Spacing.l)
+        .frame(height: 26)
         .frame(width: width.map { $0 + (mode.isServerOnly ? 32 : 12) })
         .frame(minWidth: width == nil ? 140 : nil)
         .glassCapsule()
@@ -400,8 +407,8 @@ struct CommitGraphView: View {
             showSearchFilters.toggle()
         } label: {
             HStack(spacing: Spacing.xxs) {
-                Image(systemName: count > 0 ? "line.3.horizontal.decrease.circle.fill" : "line.3.horizontal.decrease.circle")
-                    .appFont(.control)
+                Image(systemName: count > 0 ? "line.3.horizontal.decrease.circle.fill" : "line.3.horizontal.decrease")
+                    .appFont(.caption, .medium)
                     .foregroundStyle(count > 0 ? Palette.accent : .secondary)
                 if count > 0 {
                     Text("\(count)")
@@ -410,10 +417,10 @@ struct CommitGraphView: View {
                         .foregroundStyle(Palette.accent)
                 }
             }
-            .padding(.horizontal, Spacing.s)
-            .padding(.vertical, Spacing.xs + 1)
-            .background(count > 0 ? Palette.accent.opacity(0.14) : Color.primary.opacity(0.06), in: Capsule())
-            .overlay(Capsule().strokeBorder(count > 0 ? Palette.accent.opacity(0.32) : Color.primary.opacity(0.10), lineWidth: 0.5))
+            .padding(.horizontal, count > 0 ? Spacing.m : Spacing.s)
+            .frame(minWidth: 26)
+            .frame(height: 26)
+            .glassCapsule(tint: count > 0 ? Palette.accent : nil, interactive: true)
             .contentShape(Capsule())
         }
         .buttonStyle(.plain)
@@ -509,7 +516,7 @@ struct CommitGraphView: View {
                 Button {
                     store.triggerFullHistorySearch()
                 } label: {
-                    Label("Search Full History (↵)", systemImage: "sparkle.magnifyingglass")
+                    Label("Search Full History (↵)", systemImage: "magnifyingglass")
                         .appFont(.caption, .medium)
                 }
                 .glassButtonStyle()
@@ -1120,10 +1127,9 @@ private struct BranchFilterMenu: View {
                     .appFont(.nano, .semibold)
                     .foregroundStyle(.tertiary)
             }
-            .padding(.horizontal, Spacing.m)
-            .padding(.vertical, Spacing.xs + 1)
-            .background(isFiltered ? Palette.accent.opacity(0.14) : Color.primary.opacity(0.06), in: Capsule())
-            .overlay(Capsule().strokeBorder(isFiltered ? Palette.accent.opacity(0.32) : Color.primary.opacity(0.10), lineWidth: 0.5))
+            .padding(.horizontal, Spacing.l)
+            .frame(height: 26)
+            .glassCapsule(tint: isFiltered ? Palette.accent : nil, interactive: true)
             .contentShape(Capsule())
         }
         .buttonStyle(.plain)
@@ -1302,37 +1308,31 @@ private struct RemoteBranchesButton: View {
     let showLabel: Bool
     let compact: Bool
 
-    @State private var hovering = false
-
     private var active: Bool { isOn && !disabled }
 
     var body: some View {
         Button { isOn.toggle() } label: {
             HStack(spacing: Spacing.xs) {
-                Image(systemName: "cloud").appFont(.caption)
+                Image(systemName: active ? "cloud.fill" : "cloud")
+                    .appFont(.caption)
+                    .foregroundStyle(active ? Palette.accent : .secondary)
                 if !compact {
                     Text(showLabel ? "Remote Branches" : "Remotes")
-                        .appFont(.control, .medium)
+                        .appFont(.control, active ? .medium : .regular)
                         .lineLimit(1)
                 }
             }
-            .foregroundStyle(active ? Color.primary : Color.secondary.opacity(0.7))
-            .padding(.horizontal, Spacing.m)
-            .padding(.vertical, Spacing.xs + 1)
-            .background(
-                active
-                    ? Color.primary.opacity(hovering ? 0.12 : 0.08)
-                    : (hovering ? Color.primary.opacity(0.05) : .clear),
-                in: Capsule()
-            )
-            .overlay(Capsule().strokeBorder(Color.primary.opacity(active ? 0.14 : 0.09), lineWidth: 0.5))
+            .foregroundStyle(active ? Color.primary : Color.secondary)
+            .padding(.horizontal, Spacing.l)
+            .frame(height: 26)
+            .glassCapsule(interactive: true)
             .contentShape(Capsule())
         }
         .buttonStyle(.plain)
         .fixedSize()
-        .onHover { hovering = $0 }
+        .pointingHandCursor(!disabled)
         .disabled(disabled)
-        .opacity(disabled ? 0.4 : 1)
+        .opacity(disabled ? 0.45 : 1)
         .help(disabled
               ? "Remote branches are hidden while filtering a local branch"
               : (isOn ? "Hide Remote Branches" : "Show Remote Branches"))

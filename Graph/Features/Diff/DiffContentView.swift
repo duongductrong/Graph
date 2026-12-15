@@ -338,7 +338,7 @@ struct DiffBreadcrumbBar: View {
     }
 
     private func crumb(label: String, side: DiffSide, info: DiffSideInfo?, active: Bool) -> some View {
-        HStack(spacing: 7) {
+        HStack(spacing: Spacing.s) {
             SideMarker(label: label, active: true, color: active ? Palette.accent : Color.secondary)
             Text(pathText(side))
                 .lineLimit(1)
@@ -348,12 +348,13 @@ struct DiffBreadcrumbBar: View {
                 Text(label == "A" ? "Not present (new file)" : "Not present (deleted)")
                     .appFont(.micro, .medium)
                     .foregroundStyle(.secondary)
-                    .padding(.horizontal, 6).padding(.vertical, 1)
-                    .background(Color.secondary.opacity(0.12), in: Capsule())
+                    .padding(.horizontal, Spacing.s).padding(.vertical, 1)
+                    .background(Palette.subtleFill, in: Capsule())
+                    .overlay(Capsule().strokeBorder(Palette.subtleStroke, lineWidth: 0.5))
             }
             Spacer(minLength: 0)
         }
-        .padding(.horizontal, 10)
+        .padding(.horizontal, Spacing.l)
         .frame(maxWidth: .infinity)
     }
 
@@ -392,55 +393,29 @@ struct DiffBreadcrumbBar: View {
 struct DiffBottomBar: View {
     @Bindable var model: DiffViewModel
     var showsModePicker: Bool
+    @State private var hoveredMode: DiffViewMode?
 
     var body: some View {
-        HStack(spacing: 8) {
-            Button { model.openFind() } label: { Image(systemName: "magnifyingglass") }
-                .pointingHandCursor()
-                .help("Find in Diff (⌘F)")
-            Toggle(isOn: $model.ignoreWhitespace) {
-                Image(systemName: "text.word.spacing")
+        HStack(spacing: Spacing.s) {
+            HStack(spacing: Spacing.xxs) {
+                bottomIconButton("magnifyingglass", help: "Find in Diff (⌘F)") { model.openFind() }
+                bottomIconToggle("text.word.spacing", isOn: $model.ignoreWhitespace, help: "Ignore Whitespace (⌥⌘I)")
+                    .keyboardShortcut("i", modifiers: [.command, .option])
+                bottomIconToggle("text.alignleft", isOn: $model.wrapLines, help: "Wrap Lines (⌥⌘W)")
+                    .keyboardShortcut("w", modifiers: [.command, .option])
+                bottomBlameToggle
             }
-            .toggleStyle(.button)
-            .keyboardShortcut("i", modifiers: [.command, .option])
-            .pointingHandCursor()
-            .help("Ignore Whitespace (⌥⌘I)")
-            Toggle(isOn: $model.wrapLines) {
-                Image(systemName: "text.alignleft")
+
+            Divider().frame(height: 14)
+
+            HStack(spacing: Spacing.xxs) {
+                bottomIconButton("rectangle.expand.vertical", help: "Show All Unchanged Lines") { model.expandAll() }
+                bottomIconButton("rectangle.compress.vertical", help: "Collapse Unchanged Lines") { model.collapseAll() }
             }
-            .toggleStyle(.button)
-            .keyboardShortcut("w", modifiers: [.command, .option])
-            .pointingHandCursor()
-            .help("Wrap Lines (⌥⌘W)")
-            Toggle(isOn: $model.showBlame) {
-                HStack(spacing: Spacing.xs) {
-                    if model.isLoadingBlame {
-                        ProgressView().controlSize(.mini).scaleEffect(0.75)
-                    } else {
-                        Image(systemName: "person.text.rectangle")
-                    }
-                }
-            }
-            .toggleStyle(.button)
-            .keyboardShortcut("b", modifiers: [.command, .option])
-            .pointingHandCursor()
-            .help("Toggle Blame Annotations (⌥⌘B)")
-            Button { model.expandAll() } label: { Image(systemName: "rectangle.expand.vertical") }
-                .pointingHandCursor()
-                .help("Show All Unchanged Lines")
-            Button { model.collapseAll() } label: { Image(systemName: "rectangle.compress.vertical") }
-                .pointingHandCursor()
-                .help("Collapse Unchanged Lines")
+
             if showsModePicker {
-                Picker("Layout", selection: $model.mode) {
-                    ForEach(DiffViewMode.allCases) { m in
-                        Image(systemName: m.symbol).help(m.title).tag(m)
-                    }
-                }
-                .pickerStyle(.segmented)
-                .labelsHidden()
-                .fixedSize()
-                .pointingHandCursor()
+                Divider().frame(height: 14)
+                modeSegmentedPill
             }
             if model.binaryPayload?.kind == .svg {
                 Picker("SVG View", selection: $model.svgDisplayMode) {
@@ -453,34 +428,54 @@ struct DiffBottomBar: View {
                 .pointingHandCursor()
                 .help("Switch back to visual SVG preview")
             }
-            Spacer()
+            Spacer(minLength: Spacing.s)
             if showsModePicker, model.document != nil {
                 Text(model.subtitle)
                     .appFont(.micro)
                     .foregroundStyle(.secondary)
+                    .monospacedDigit()
                     .lineLimit(1)
                 Divider().frame(height: 14)
             }
             Text(model.changeCount == 0 ? "No Changes" : "Change \(model.currentChange + 1) of \(model.changeCount)")
                 .appFont(.detail).monospacedDigit()
                 .foregroundStyle(.secondary)
-            ControlGroup {
-                Button { model.previousChange() } label: { Image(systemName: "chevron.up") }
-                    .keyboardShortcut(.upArrow, modifiers: .option)
-                    .help(showsModePicker ? "Previous Change (⌥↑)" : "Previous Change (⌥↑ / ⌘↑)")
-                    .disabled(model.currentChange <= 0)
-                    .pointingHandCursor(model.currentChange > 0)
-                Button { model.nextChange() } label: { Image(systemName: "chevron.down") }
-                    .keyboardShortcut(.downArrow, modifiers: .option)
-                    .help(showsModePicker ? "Next Change (⌥↓)" : "Next Change (⌥↓ / ⌘↓)")
-                    .disabled(model.currentChange >= model.changeCount - 1)
-                    .pointingHandCursor(model.currentChange < model.changeCount - 1)
+            HStack(spacing: Spacing.xxs) {
+                Button { model.previousChange() } label: {
+                    Image(systemName: "chevron.up")
+                        .appFont(.micro, .semibold)
+                        .frame(width: 22, height: 20)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .foregroundStyle(model.currentChange > 0 ? .primary : .quaternary)
+                .keyboardShortcut(.upArrow, modifiers: .option)
+                .help(showsModePicker ? "Previous Change (⌥↑)" : "Previous Change (⌥↑ / ⌘↑)")
+                .disabled(model.currentChange <= 0)
+                .pointingHandCursor(model.currentChange > 0)
+
+                Divider().frame(height: 10).opacity(0.6)
+
+                Button { model.nextChange() } label: {
+                    Image(systemName: "chevron.down")
+                        .appFont(.micro, .semibold)
+                        .frame(width: 22, height: 20)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .foregroundStyle(model.currentChange < model.changeCount - 1 ? .primary : .quaternary)
+                .keyboardShortcut(.downArrow, modifiers: .option)
+                .help(showsModePicker ? "Next Change (⌥↓)" : "Next Change (⌥↓ / ⌘↓)")
+                .disabled(model.currentChange >= model.changeCount - 1)
+                .pointingHandCursor(model.currentChange < model.changeCount - 1)
             }
+            .padding(.horizontal, Spacing.xxs)
+            .background(Palette.subtleFill, in: Capsule())
+            .overlay(Capsule().strokeBorder(Palette.subtleStroke, lineWidth: 0.5))
             .fixedSize()
         }
         .controlSize(.small)
-        .buttonStyle(.borderless)
-        .padding(.horizontal, 10)
+        .padding(.horizontal, Spacing.l)
         .frame(height: 32)
         .background(Palette.surface)
         .background {
@@ -495,6 +490,98 @@ struct DiffBottomBar: View {
                 .accessibilityHidden(true)
             }
         }
+    }
+
+    private func bottomIconButton(_ symbol: String, help: String, action: @escaping () -> Void) -> some View {
+        DiffBarIconButton(symbol: symbol, isActive: false, help: help, action: action)
+    }
+
+    private func bottomIconToggle(_ symbol: String, isOn: Binding<Bool>, help: String) -> some View {
+        DiffBarIconButton(symbol: symbol, isActive: isOn.wrappedValue, help: help) {
+            isOn.wrappedValue.toggle()
+        }
+    }
+
+    private var bottomBlameToggle: some View {
+        Button { model.showBlame.toggle() } label: {
+            Group {
+                if model.isLoadingBlame {
+                    ProgressView().controlSize(.mini).scaleEffect(0.75)
+                } else {
+                    Image(systemName: "person.text.rectangle")
+                        .appFont(.caption, model.showBlame ? .semibold : .regular)
+                }
+            }
+            .foregroundStyle(model.showBlame ? Palette.accent : .secondary)
+            .frame(width: 24, height: 22)
+            .background(model.showBlame ? Palette.accent.opacity(0.14) : .clear,
+                        in: RoundedRectangle(cornerRadius: Radius.chip, style: .continuous))
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .keyboardShortcut("b", modifiers: [.command, .option])
+        .pointingHandCursor()
+        .help("Toggle Blame Annotations (⌥⌘B)")
+    }
+
+    private var modeSegmentedPill: some View {
+        HStack(spacing: Spacing.xxs) {
+            ForEach(DiffViewMode.allCases) { m in
+                let isSelected = model.mode == m
+                let isHovered = hoveredMode == m
+                Button { model.mode = m } label: {
+                    Image(systemName: m.symbol)
+                        .appFont(.caption, isSelected ? .semibold : .regular)
+                        .foregroundStyle(isSelected ? .primary : .secondary)
+                        .frame(width: 24, height: 20)
+                        .background(
+                            isSelected
+                                ? Palette.subtleActiveFill
+                                : (isHovered ? Palette.subtleHoverFill : .clear),
+                            in: Capsule()
+                        )
+                        .contentShape(Capsule())
+                }
+                .buttonStyle(.plain)
+                .onHover { hoveredMode = $0 ? m : (hoveredMode == m ? nil : hoveredMode) }
+                .pointingHandCursor()
+                .help(m.title)
+                .accessibilityLabel(m.title)
+                .accessibilityAddTraits(isSelected ? .isSelected : [])
+            }
+        }
+        .padding(Spacing.xxs)
+        .background(Palette.subtleFill, in: Capsule())
+        .overlay(Capsule().strokeBorder(Palette.subtleStroke, lineWidth: 0.5))
+        .fixedSize()
+    }
+}
+
+private struct DiffBarIconButton: View {
+    let symbol: String
+    let isActive: Bool
+    let help: String
+    let action: () -> Void
+    @State private var hovered = false
+
+    var body: some View {
+        Button(action: action) {
+            Image(systemName: symbol)
+                .appFont(.caption, isActive ? .semibold : .regular)
+                .foregroundStyle(isActive ? Palette.accent : (hovered ? .primary : .secondary))
+                .frame(width: 24, height: 22)
+                .background(
+                    isActive
+                        ? Palette.accent.opacity(0.14)
+                        : (hovered ? Palette.subtleHoverFill : .clear),
+                    in: RoundedRectangle(cornerRadius: Radius.chip, style: .continuous)
+                )
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .onHover { hovered = $0 }
+        .pointingHandCursor()
+        .help(help)
     }
 }
 

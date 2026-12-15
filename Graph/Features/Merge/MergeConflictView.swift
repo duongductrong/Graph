@@ -483,11 +483,11 @@ private struct CommitCard: View {
         .frame(maxWidth: .infinity)
         .glassCard(cornerRadius: Radius.panel)
         .overlay(alignment: .leading) {
-            RoundedRectangle(cornerRadius: 2, style: .continuous)
+            Capsule()
                 .fill(sideColor)
                 .frame(width: 3)
-                .padding(.vertical, 8)
-                .padding(.leading, 3)
+                .padding(.vertical, Spacing.m)
+                .padding(.leading, Spacing.xs)
         }
     }
 }

@@ -31,71 +31,68 @@ struct BinaryPreviewView: View {
         model.hunkEditing && !model.isStagedSource && !payload.a.exists && payload.b.exists
     }
 
+    @State private var copiedSide: String?
+
     var body: some View {
-        VStack(spacing: 0) {
-            ScrollView {
-                VStack(spacing: Spacing.huge) {
-                    headerSummary
+        ScrollView {
+            VStack(alignment: .leading, spacing: Spacing.huge) {
+                headerRow
 
-                    if payload.a.isTooLargeForPreview || payload.b.isTooLargeForPreview {
-                        HStack(spacing: Spacing.m) {
-                            Image(systemName: "exclamationmark.circle")
-                                .foregroundStyle(Palette.warning)
-                            Text("Exceeds 25 MB inline preview limit — showing metadata only.")
-                                .appFont(.control)
-                        }
-                        .padding(.horizontal, Spacing.l)
-                        .padding(.vertical, Spacing.m)
-                        .glassCard(cornerRadius: Radius.card)
+                if payload.a.isTooLargeForPreview || payload.b.isTooLargeForPreview {
+                    HStack(spacing: Spacing.m) {
+                        Image(systemName: "exclamationmark.circle")
+                            .foregroundStyle(Palette.warning)
+                        Text("Exceeds 25 MB inline preview limit — showing metadata only.")
+                            .appFont(.control)
+                            .foregroundStyle(.secondary)
                     }
-
-                    HStack(alignment: .top, spacing: Spacing.xl) {
-                        sideCard(label: "A", title: model.sideA.revision.label, side: payload.a, accent: false)
-                        sideCard(label: "B", title: model.sideB.revision.label, side: payload.b, accent: true)
-                    }
-                    .frame(maxWidth: 680)
-
-                    actionButtons
+                    .padding(.horizontal, Spacing.xl)
+                    .padding(.vertical, Spacing.m)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(Palette.warning.opacity(0.08), in: RoundedRectangle(cornerRadius: Radius.control, style: .continuous))
+                    .overlay(RoundedRectangle(cornerRadius: Radius.control, style: .continuous).strokeBorder(Palette.warning.opacity(0.28), lineWidth: 0.5))
                 }
-                .padding(Spacing.huge * 1.5)
-                .frame(maxWidth: .infinity)
+
+                comparisonTable
             }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .frame(maxWidth: 740, alignment: .leading)
+            .padding(.horizontal, Spacing.huge * 1.5)
+            .padding(.vertical, Spacing.huge * 1.25)
+            .frame(maxWidth: .infinity, alignment: .center)
         }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(Palette.surface)
     }
 
-    private var headerSummary: some View {
-        VStack(spacing: Spacing.m) {
+    private var headerRow: some View {
+        HStack(alignment: .center, spacing: Spacing.xl) {
             Image(nsImage: fileIcon)
                 .resizable()
                 .interpolation(.high)
-                .frame(width: 56, height: 56)
+                .frame(width: 36, height: 36)
 
-            VStack(spacing: Spacing.xs) {
-                Text(model.sideB.fileName)
-                    .appFont(.title, .semibold)
-                    .lineLimit(1)
-                    .truncationMode(.middle)
+            VStack(alignment: .leading, spacing: Spacing.xs) {
+                HStack(spacing: Spacing.m) {
+                    Text(model.sideB.fileName)
+                        .appFont(.heading, .semibold)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                    statusBadge
+                    if let delta = payload.formattedDelta {
+                        Text(delta)
+                            .appFont(.caption, .medium, design: .monospaced)
+                            .monospacedDigit()
+                            .foregroundStyle(payload.sizeDelta > 0 ? Palette.addition : Palette.deletion)
+                    }
+                }
                 Text(typeDescription)
-                    .appFont(.control)
+                    .appFont(.caption)
                     .foregroundStyle(.secondary)
             }
 
-            HStack(spacing: Spacing.m) {
-                statusBadge
-                if let delta = payload.formattedDelta {
-                    Text(delta)
-                        .appFont(.caption, .medium, design: .monospaced)
-                        .foregroundStyle(payload.sizeDelta > 0 ? Palette.addition : Palette.deletion)
-                        .padding(.horizontal, Spacing.m)
-                        .padding(.vertical, 3)
-                        .background(
-                            (payload.sizeDelta > 0 ? Palette.addition : Palette.deletion).opacity(0.12),
-                            in: Capsule()
-                        )
-                }
-            }
+            Spacer(minLength: Spacing.m)
+
+            actionButtons
         }
     }
 
@@ -107,14 +104,27 @@ struct BinaryPreviewView: View {
         default: Palette.modification
         }
         return Text(payload.statusLabel)
-            .appFont(.caption, .semibold)
+            .appFont(.micro, .semibold)
             .foregroundStyle(color)
             .padding(.horizontal, Spacing.m)
-            .padding(.vertical, 3)
-            .background(color.opacity(0.14), in: Capsule())
+            .padding(.vertical, Spacing.xxs)
+            .background(color.opacity(0.12), in: Capsule())
+            .overlay(Capsule().strokeBorder(color.opacity(0.30), lineWidth: 0.5))
     }
 
-    private func sideCard(label: String, title: String, side: BinarySideData, accent: Bool) -> some View {
+    /// Unified equal-height two-column comparison table sitting directly on the continuous sheet.
+    private var comparisonTable: some View {
+        HStack(alignment: .top, spacing: 0) {
+            sideColumn(label: "A", title: model.sideA.revision.label, side: payload.a, accent: false)
+            Divider().opacity(0.6)
+            sideColumn(label: "B", title: model.sideB.revision.label, side: payload.b, accent: true)
+        }
+        .fixedSize(horizontal: false, vertical: true)
+        .background(Palette.subtleFill, in: RoundedRectangle(cornerRadius: Radius.card, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: Radius.card, style: .continuous).strokeBorder(Palette.subtleStroke, lineWidth: 0.5))
+    }
+
+    private func sideColumn(label: String, title: String, side: BinarySideData, accent: Bool) -> some View {
         VStack(alignment: .leading, spacing: Spacing.m) {
             HStack(spacing: Spacing.s) {
                 SideMarker(label: label, active: true, color: accent ? Palette.accent : .secondary)
@@ -125,13 +135,13 @@ struct BinaryPreviewView: View {
                 Spacer()
             }
 
-            Divider().opacity(0.5)
+            Divider().opacity(0.45)
 
             if side.exists {
                 metadataRow("Size", value: side.formattedSize)
                 metadataRow("Bytes", value: NumberFormatter.localizedString(from: NSNumber(value: side.byteSize), number: .decimal))
                 if let short = side.shortSHA256, let full = side.sha256 {
-                    HStack {
+                    HStack(spacing: Spacing.s) {
                         Text("SHA-256")
                             .appFont(.caption)
                             .foregroundStyle(.secondary)
@@ -142,12 +152,22 @@ struct BinaryPreviewView: View {
                         Button {
                             NSPasteboard.general.clearContents()
                             NSPasteboard.general.setString(full, forType: .string)
+                            withAnimation(.easeOut(duration: 0.15)) { copiedSide = label }
+                            Task {
+                                try? await Task.sleep(for: .seconds(1.2))
+                                if copiedSide == label {
+                                    withAnimation(.easeOut(duration: 0.15)) { copiedSide = nil }
+                                }
+                            }
                         } label: {
-                            Image(systemName: "doc.on.doc")
-                                .appFont(.micro)
-                                .foregroundStyle(.secondary)
+                            Image(systemName: copiedSide == label ? "checkmark" : "doc.on.doc")
+                                .appFont(.micro, .medium)
+                                .foregroundStyle(copiedSide == label ? Palette.positive : .secondary)
+                                .frame(width: 18, height: 18)
+                                .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
+                        .pointingHandCursor()
                         .help("Copy full SHA-256")
                     }
                 }
@@ -156,11 +176,11 @@ struct BinaryPreviewView: View {
                     .appFont(.control)
                     .foregroundStyle(.tertiary)
                     .padding(.vertical, Spacing.s)
+                Spacer(minLength: 0)
             }
         }
-        .padding(Spacing.xl)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .glassCard(cornerRadius: Radius.panel)
+        .padding(Spacing.huge)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
     }
 
     private func metadataRow(_ title: String, value: String) -> some View {
@@ -171,31 +191,36 @@ struct BinaryPreviewView: View {
             Spacer()
             Text(value)
                 .appFont(.caption, .medium, design: .monospaced)
+                .monospacedDigit()
         }
     }
 
     @ViewBuilder
     private var actionButtons: some View {
         if canOpenInWorkingTree || canStageWholeFile {
-            GlassGroup(spacing: Spacing.m) {
-                HStack(spacing: Spacing.m) {
+            GlassGroup(spacing: Spacing.s) {
+                HStack(spacing: Spacing.s) {
                     if canOpenInWorkingTree {
                         let fileURL = model.repo.url.appendingPathComponent(model.sideB.path)
                         Button {
                             NSWorkspace.shared.open(fileURL)
                         } label: {
-                            Label("Open with Default App", systemImage: "arrow.up.forward.app")
+                            Label("Open", systemImage: "arrow.up.forward.app")
                         }
                         .glassButtonStyle()
+                        .controlSize(.small)
                         .pointingHandCursor()
+                        .help("Open with Default App")
 
                         Button {
                             NSWorkspace.shared.activateFileViewerSelecting([fileURL])
                         } label: {
-                            Label("Reveal in Finder", systemImage: "folder")
+                            Label("Reveal", systemImage: "folder")
                         }
                         .glassButtonStyle()
+                        .controlSize(.small)
                         .pointingHandCursor()
+                        .help("Reveal in Finder")
                     }
                     if canStageWholeFile {
                         Button {
@@ -204,6 +229,7 @@ struct BinaryPreviewView: View {
                             Label("Stage File", systemImage: "plus.circle")
                         }
                         .glassButtonStyle(prominent: true)
+                        .controlSize(.small)
                         .pointingHandCursor()
                     }
                 }

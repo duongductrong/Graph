@@ -14,6 +14,7 @@ struct ReflogView: View {
     @State private var branchPromptTarget: ReflogEntry?
     @State private var newBranchName = ""
     @State private var hardResetTarget: ReflogEntry?
+    @State private var hoveredKind: String?
 
     static let pageSize = 500
     private static let quickFilterKinds: [ReflogActionKind] = [.reset, .rebase, .checkout, .commit, .merge]
@@ -132,14 +133,20 @@ struct ReflogView: View {
                 session.reachabilityInputs = nil
                 Task { await loadReflog() }
             } label: {
-                if showsProgress {
-                    ProgressView().controlSize(.small).scaleEffect(0.75)
-                } else {
-                    Image(systemName: "arrow.clockwise")
-                        .appFont(.control)
+                Group {
+                    if showsProgress {
+                        ProgressView().controlSize(.mini).scaleEffect(0.75)
+                    } else {
+                        Image(systemName: "arrow.clockwise")
+                            .appFont(.caption, .medium)
+                            .foregroundStyle(.secondary)
+                    }
                 }
+                .frame(width: 26, height: 26)
+                .glassCapsule(interactive: true)
+                .contentShape(Circle())
             }
-            .buttonStyle(.borderless)
+            .buttonStyle(.plain)
             .pointingHandCursor()
             .help("Refresh Reflog")
         }
@@ -153,29 +160,38 @@ struct ReflogView: View {
     }
 
     private var filterChips: some View {
-        HStack(spacing: Spacing.xs) {
-            filterChip(title: "All", isActive: session.kindFilter == nil) { session.kindFilter = nil }
+        HStack(spacing: Spacing.xxs) {
+            filterChip(id: "all", title: "All", isActive: session.kindFilter == nil) { session.kindFilter = nil }
             ForEach(Self.quickFilterKinds) { kind in
-                filterChip(title: kind.label, isActive: session.kindFilter == kind) {
+                filterChip(id: kind.id, title: kind.label, isActive: session.kindFilter == kind) {
                     session.kindFilter = (session.kindFilter == kind) ? nil : kind
                 }
             }
         }
+        .padding(Spacing.xxs)
+        .frame(height: 26)
+        .background(Palette.subtleFill, in: Capsule())
+        .overlay(Capsule().strokeBorder(Palette.subtleStroke, lineWidth: 0.5))
     }
 
-    private func filterChip(title: String, isActive: Bool, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
+    private func filterChip(id: String, title: String, isActive: Bool, action: @escaping () -> Void) -> some View {
+        let isHovered = hoveredKind == id
+        return Button(action: action) {
             Text(title)
                 .appFont(.caption, isActive ? .semibold : .medium)
-                .foregroundStyle(isActive ? Palette.onFill : .secondary)
+                .foregroundStyle(isActive ? .primary : (isHovered ? .primary : .secondary))
                 .padding(.horizontal, Spacing.m)
-                .padding(.vertical, Spacing.xs)
+                .frame(height: 22)
                 .background(
-                    isActive ? Palette.accent : Color.primary.opacity(0.06),
+                    isActive
+                        ? Palette.subtleActiveFill
+                        : (isHovered ? Palette.subtleHoverFill : Color.clear),
                     in: Capsule()
                 )
+                .contentShape(Capsule())
         }
         .buttonStyle(.plain)
+        .onHover { hoveredKind = $0 ? id : (hoveredKind == id ? nil : hoveredKind) }
         .pointingHandCursor()
     }
 
@@ -198,7 +214,7 @@ struct ReflogView: View {
             }
         }
         .padding(.horizontal, Spacing.l)
-        .padding(.vertical, Spacing.xs)
+        .frame(height: 26)
         .glassCapsule()
     }
 
@@ -207,9 +223,9 @@ struct ReflogView: View {
     private var sessionRecoveryBar: some View {
         ScrollView(.horizontal) {
             HStack(spacing: Spacing.m) {
-                Label("Recoverable", systemImage: "arrow.uturn.backward.circle.fill")
+                Label("Recoverable", systemImage: "arrow.uturn.backward.circle")
                     .appFont(.caption, .semibold)
-                    .foregroundStyle(Palette.accent)
+                    .foregroundStyle(.secondary)
 
                 ForEach(store.undoStack.items.reversed()) { action in
                     HStack(spacing: Spacing.s) {
@@ -223,9 +239,11 @@ struct ReflogView: View {
                         .controlSize(.small)
                         .pointingHandCursor()
                     }
-                    .padding(.horizontal, Spacing.m)
+                    .padding(.leading, Spacing.l)
+                    .padding(.trailing, Spacing.xs)
                     .padding(.vertical, Spacing.xs)
-                    .glassCard(cornerRadius: Radius.row)
+                    .background(Palette.subtleFill, in: RoundedRectangle(cornerRadius: Radius.row, style: .continuous))
+                    .overlay(RoundedRectangle(cornerRadius: Radius.row, style: .continuous).strokeBorder(Palette.subtleStroke, lineWidth: 0.5))
                 }
             }
             .padding(.horizontal, Spacing.xl)
@@ -413,22 +431,26 @@ private struct ReflogDetailPane: View {
 
     @State private var files: [CommitFile] = []
     @State private var loadingFiles = false
+    @State private var copied = false
+    @State private var isCopyHovered = false
 
     /// The summary and actions stay put; the file list takes the rest and scrolls on its own, so it can recycle rows.
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            VStack(alignment: .leading, spacing: Spacing.xl) {
-                summaryCard
+            VStack(alignment: .leading, spacing: Spacing.xxl) {
+                summarySection
+                Divider().opacity(0.6)
                 recoveryActions
+                Divider().opacity(0.6)
                 filesHeader
             }
-            .padding([.horizontal, .top], Spacing.xl)
+            .padding([.horizontal, .top], Spacing.huge)
             .padding(.bottom, Spacing.s)
 
             ReflogFileList(files: files) { path in
                 store.openDiff(.commit(sha: entry.sha, path: path))
             }
-            .padding(.horizontal, Spacing.s)
+            .padding(.horizontal, Spacing.m)
             .padding(.bottom, Spacing.s)
         }
         .frame(minWidth: 0, maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
@@ -448,37 +470,64 @@ private struct ReflogDetailPane: View {
         }
     }
 
-    private var summaryCard: some View {
-        VStack(alignment: .leading, spacing: Spacing.m) {
-            HStack {
+    private var summarySection: some View {
+        VStack(alignment: .leading, spacing: Spacing.l) {
+            HStack(spacing: Spacing.s) {
                 Text(entry.selector)
-                    .appFont(.control, .semibold, design: .monospaced)
-                    .foregroundStyle(Palette.accent)
+                    .appFont(.caption, .semibold, design: .monospaced)
+                    .foregroundStyle(.primary)
+                    .padding(.horizontal, Spacing.m)
+                    .padding(.vertical, Spacing.xxs)
+                    .background(Palette.subtleFill, in: Capsule())
+                    .overlay(Capsule().strokeBorder(Palette.subtleStroke, lineWidth: 0.5))
                 Spacer()
-                Text(entry.shortSHA)
-                    .appFont(.label, design: .monospaced)
-                    .foregroundStyle(.secondary)
-                    .textSelection(.enabled)
+                HStack(spacing: Spacing.xs) {
+                    Text(entry.shortSHA)
+                        .appFont(.caption, .medium, design: .monospaced)
+                        .foregroundStyle(.secondary)
+                        .textSelection(.enabled)
+                    Button {
+                        NSPasteboard.general.clearContents()
+                        NSPasteboard.general.setString(entry.sha, forType: .string)
+                        withAnimation(.easeOut(duration: 0.15)) { copied = true }
+                        Task {
+                            try? await Task.sleep(for: .seconds(1.2))
+                            withAnimation(.easeOut(duration: 0.15)) { copied = false }
+                        }
+                    } label: {
+                        Image(systemName: copied ? "checkmark" : "doc.on.doc")
+                            .appFont(.micro, .medium)
+                            .foregroundStyle(copied ? Palette.positive : (isCopyHovered ? .primary : .secondary))
+                            .frame(width: 20, height: 20)
+                            .background(isCopyHovered ? Palette.subtleHoverFill : .clear,
+                                        in: RoundedRectangle(cornerRadius: Radius.badge, style: .continuous))
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .onHover { isCopyHovered = $0 }
+                    .pointingHandCursor()
+                    .help("Copy commit SHA")
+                }
             }
 
-            Text(entry.action)
-                .appFont(.body, .semibold)
-                .lineLimit(4)
-                .textSelection(.enabled)
-                .fixedSize(horizontal: false, vertical: true)
-
-            if !entry.commitSubject.isEmpty {
-                Text(entry.commitSubject)
-                    .appFont(.detail)
-                    .foregroundStyle(.secondary)
+            VStack(alignment: .leading, spacing: Spacing.xs) {
+                Text(entry.action)
+                    .appFont(.subtitle, .semibold)
                     .lineLimit(4)
                     .textSelection(.enabled)
                     .fixedSize(horizontal: false, vertical: true)
+
+                if !entry.commitSubject.isEmpty {
+                    Text(entry.commitSubject)
+                        .appFont(.row)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(4)
+                        .textSelection(.enabled)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
             }
 
-            Divider().opacity(0.5)
-
-            HStack {
+            HStack(spacing: Spacing.s) {
                 Text(entry.authorName)
                     .appFont(.caption, .medium)
                     .foregroundStyle(.secondary)
@@ -490,74 +539,90 @@ private struct ReflogDetailPane: View {
             }
 
             if isOrphaned {
-                HStack(spacing: Spacing.s) {
-                    Image(systemName: "sparkles")
+                HStack(alignment: .top, spacing: Spacing.m) {
+                    Image(systemName: "exclamationmark.triangle.fill")
+                        .appFont(.caption)
                         .foregroundStyle(Palette.warning)
+                        .padding(.top, 1)
                     Text("Unreachable commit — create a branch or reset here to recover it before Git garbage-collects it.")
                         .appFont(.caption)
                         .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
-                .padding(Spacing.m)
-                .glassCard(cornerRadius: Radius.control)
+                .padding(.horizontal, Spacing.l)
+                .padding(.vertical, Spacing.m)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(Palette.warning.opacity(0.08), in: RoundedRectangle(cornerRadius: Radius.control, style: .continuous))
+                .overlay(RoundedRectangle(cornerRadius: Radius.control, style: .continuous).strokeBorder(Palette.warning.opacity(0.28), lineWidth: 0.5))
             }
         }
-        .padding(Spacing.xl)
-        .glassCard(cornerRadius: Radius.panel)
     }
 
     private var recoveryActions: some View {
         VStack(alignment: .leading, spacing: Spacing.m) {
             Text("Recovery Actions")
-                .appFont(.caption, .semibold)
+                .appFont(.detail, .semibold)
                 .foregroundStyle(.secondary)
 
             GlassGroup(spacing: Spacing.s) {
-                FlowLayout(spacing: Spacing.s, balanced: true) {
-                    Button("Create Branch Here…", action: onCreateBranch)
-                        .glassButtonStyle(prominent: true)
+                VStack(spacing: Spacing.s) {
+                    HStack(spacing: Spacing.s) {
+                        Button(action: onCreateBranch) {
+                            Text("Create Branch…")
+                                .frame(maxWidth: .infinity)
+                        }
+                        .glassButtonStyle(prominent: isOrphaned)
                         .controlSize(.small)
-                        .fixedSize()
                         .pointingHandCursor()
 
-                    if !isOrphaned {
-                        Button("Reveal in Graph") {
-                            store.revealCommit(entry.sha)
+                        if !isOrphaned {
+                            Button {
+                                store.revealCommit(entry.sha)
+                            } label: {
+                                Text("Reveal in Graph")
+                                    .frame(maxWidth: .infinity)
+                            }
+                            .glassButtonStyle()
+                            .controlSize(.small)
+                            .pointingHandCursor()
+                        }
+                    }
+
+                    HStack(spacing: Spacing.s) {
+                        Menu {
+                            Button("Soft Reset (Keep Staged)") {
+                                Task { await store.reset(to: entry.sha, mode: "--soft") }
+                            }
+                            Button("Mixed Reset (Keep Working Tree)") {
+                                Task { await store.reset(to: entry.sha, mode: "--mixed") }
+                            }
+                            Divider()
+                            Button("Hard Reset (Discard Changes)…", role: .destructive, action: onHardReset)
+                        } label: {
+                            GlassMenuLabel {
+                                Text("Reset Here…")
+                                    .appFont(.caption, .medium)
+                                    .frame(maxWidth: .infinity)
+                            }
+                        }
+                        .menuStyle(.button)
+                        .buttonStyle(.plain)
+                        .menuIndicator(.hidden)
+                        .controlSize(.small)
+                        .frame(maxWidth: .infinity)
+                        .disabled(store.status.branch == nil)
+                        .pointingHandCursor(store.status.branch != nil)
+
+                        Button {
+                            Task { await store.checkout(.detached(entry.sha)) }
+                        } label: {
+                            Text("Check Out Detached")
+                                .frame(maxWidth: .infinity)
                         }
                         .glassButtonStyle()
                         .controlSize(.small)
-                        .fixedSize()
                         .pointingHandCursor()
                     }
-
-                    Menu {
-                        Button("Soft Reset (Keep Staged)") {
-                            Task { await store.reset(to: entry.sha, mode: "--soft") }
-                        }
-                        Button("Mixed Reset (Keep Working Tree)") {
-                            Task { await store.reset(to: entry.sha, mode: "--mixed") }
-                        }
-                        Divider()
-                        Button("Hard Reset (Discard Changes)…", role: .destructive, action: onHardReset)
-                    } label: {
-                        GlassMenuLabel {
-                            Text("Reset Here…").appFont(.caption)
-                        }
-                    }
-                    .menuStyle(.button)
-                    .buttonStyle(.plain)
-                    .menuIndicator(.hidden)
-                    .controlSize(.small)
-                    .fixedSize()
-                    .disabled(store.status.branch == nil)
-                    .pointingHandCursor(store.status.branch != nil)
-
-                    Button("Check Out Detached") {
-                        Task { await store.checkout(.detached(entry.sha)) }
-                    }
-                    .glassButtonStyle()
-                    .controlSize(.small)
-                    .fixedSize()
-                    .pointingHandCursor()
                 }
             }
         }
@@ -566,7 +631,7 @@ private struct ReflogDetailPane: View {
     private var filesHeader: some View {
         VStack(alignment: .leading, spacing: Spacing.s) {
             Text(loadingFiles ? "Changed Files" : "Changed Files (\(files.count))")
-                .appFont(.caption, .semibold)
+                .appFont(.detail, .semibold)
                 .foregroundStyle(.secondary)
 
             if loadingFiles {

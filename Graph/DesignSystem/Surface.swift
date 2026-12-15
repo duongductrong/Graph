@@ -171,9 +171,12 @@ private struct NSCursorHoverModifier: ViewModifier {
 /// and role intact.
 @available(macOS 26.0, *)
 struct GlassProminentButtonStyle: PrimitiveButtonStyle {
+    @Environment(\.isEnabled) private var isEnabled
+
     func makeBody(configuration: Configuration) -> some View {
         Button(role: configuration.role, action: configuration.trigger) {
-            configuration.label.foregroundStyle(.white)
+            configuration.label
+                .foregroundStyle(isEnabled ? AnyShapeStyle(Color.white) : AnyShapeStyle(.secondary))
         }
         .buttonStyle(.glassProminent)
     }

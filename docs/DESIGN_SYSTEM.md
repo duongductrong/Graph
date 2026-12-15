@@ -64,6 +64,8 @@ System text styles map onto it: `caption`/`caption2` â†’ micro, `subheadline` â†
 | Syntax | `syntaxNSColor(_ token:)` (adaptive; `nil` for operators and punctuation = default text colour) |
 | Status | `info`, `positive`, `warning`, `critical` |
 | Drawn cells | `additionNS`, `deletionNS`, `modificationNS`, `conflictNS`, `nsColor(for: FileStatusCode)`: the same colours for CoreGraphics code |
+| Subtle surfaces | `subtleFill`, `subtleHoverFill`, `subtleActiveFill`, `subtleStroke` (recessed hairline fills/borders on the continuous sheet without glass-on-glass) |
+| Visual canvas | `canvasDark`, `canvasLight`, `checkerLight`, `checkerDark` (opaque backdrops for image/SVG inspection) |
 | Other | `onFill` (text on a solid fill), `surface` (clear), `color(for: FileStatusCode)` |
 
 `accent` is the system accent colour (`Color.accentColor`); the app's AccentColor asset is empty on purpose, so never hard-code a brand hue.

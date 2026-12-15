@@ -42,21 +42,24 @@ struct RefBadge: Identifiable, Hashable, Sendable {
     }
 }
 
-/// Colored capsule badge with an icon. Local branches are filled with the lane color,
-/// remotes use a softer lane color with lighter text, tags are neutral.
+/// Tinted capsule badge with an icon mapped to the commit's lane colour.
+/// Current branch / HEAD carry a stronger tinted border and fill so HEAD stands out at a glance,
+/// sibling local branches and remotes step down progressively, and tags use a refined warm hairline tint.
 struct RefBadgeView: View {
     let badge: RefBadge
     let color: Color
 
     var body: some View {
-        HStack(spacing: 4) {
+        HStack(spacing: Spacing.xs) {
             capsule
             ForEach(badge.remotes, id: \.self) { remote in
                 Text(remote)
                     .appFont(.micro, .medium)
                     .foregroundStyle(.secondary)
-                    .padding(.horizontal, 5).padding(.vertical, 1.5)
-                    .background(Color.secondary.opacity(0.14), in: Capsule())
+                    .padding(.horizontal, Spacing.s)
+                    .padding(.vertical, 1.5)
+                    .background(Palette.subtleFill, in: Capsule())
+                    .overlay(Capsule().strokeBorder(Palette.subtleStroke, lineWidth: 0.5))
                     .help("Also on remote “\(remote)”")
             }
         }
@@ -64,19 +67,22 @@ struct RefBadgeView: View {
     }
 
     private var capsule: some View {
-        HStack(spacing: 4) {
-            Image(systemName: icon).appFont(.mini, .bold)
+        HStack(spacing: Spacing.xs) {
+            Image(systemName: icon)
+                .appFont(.mini, .bold)
+                .foregroundStyle(iconColor)
             Text(badge.label)
-                .appFont(.caption, badge.isCurrent ? .bold : .semibold)
+                .appFont(.caption, badge.isCurrent ? .semibold : .medium)
+                .foregroundStyle(textColor)
                 .lineLimit(1)
                 .truncationMode(.middle)
                 .frame(maxWidth: Sizing.refBadgeMaxWidth, alignment: .leading)
                 .fixedSize(horizontal: true, vertical: false)
         }
-        .padding(.horizontal, 7).padding(.vertical, 2.5)
-        .foregroundStyle(foreground)
+        .padding(.horizontal, Spacing.m - 1)
+        .padding(.vertical, 2.5)
         .background(background, in: Capsule())
-        .overlay(Capsule().strokeBorder(stroke, lineWidth: 0.75))
+        .overlay(Capsule().strokeBorder(stroke, lineWidth: badge.isCurrent || badge.kind == .head ? 1 : 0.75))
     }
 
     private var icon: String {
@@ -87,26 +93,38 @@ struct RefBadgeView: View {
         case .head: "location.fill"
         }
     }
-    private var foreground: Color {
+
+    private var iconColor: Color {
         switch badge.kind {
-        case .local, .head: .white
-        case .remote: .white.opacity(0.92)
-        case .tag: .primary.opacity(0.85)
+        case .local, .head: color
+        case .remote: color.opacity(0.85)
+        case .tag: Palette.warning
         }
     }
+
+    private var textColor: Color {
+        switch badge.kind {
+        case .local, .head: .primary
+        case .remote: .secondary
+        case .tag: .primary.opacity(0.9)
+        }
+    }
+
     private var background: Color {
         switch badge.kind {
-        case .local: color
-        case .head: color
-        case .remote: color.opacity(0.62)
-        case .tag: Color.yellow.opacity(0.28)
+        case .local: badge.isCurrent ? color.opacity(0.22) : color.opacity(0.12)
+        case .head: color.opacity(0.22)
+        case .remote: color.opacity(0.07)
+        case .tag: Palette.warning.opacity(0.12)
         }
     }
+
     private var stroke: Color {
         switch badge.kind {
-        case .local, .head: .white.opacity(0.18)
-        case .remote: color.opacity(0.9)
-        case .tag: Color.yellow.opacity(0.55)
+        case .local: badge.isCurrent ? color.opacity(0.58) : color.opacity(0.32)
+        case .head: color.opacity(0.58)
+        case .remote: color.opacity(0.26)
+        case .tag: Palette.warning.opacity(0.36)
         }
     }
 }

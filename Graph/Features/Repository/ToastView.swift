@@ -13,7 +13,7 @@ struct ToastView: View {
                 Image(systemName: icon).foregroundStyle(color)
                 Text(toast.message).appFont(.control).lineLimit(3)
             }
-            .padding(.horizontal, 14).padding(.vertical, 9)
+            .padding(.horizontal, Spacing.xxl).padding(.vertical, Spacing.m)
             .glassCapsule()
             .frame(maxWidth: Sizing.toastMaxWidth)
             .onTapGesture(perform: onDismiss)
@@ -24,12 +24,11 @@ struct ToastView: View {
                     .appFont(.control)
                     .lineLimit(2)
                 button(for: action)
-                    .controlSize(.small)
                 dismissButton
             }
-            .padding(.leading, 14)
-            .padding(.trailing, 10)
-            .padding(.vertical, 7)
+            .padding(.leading, Spacing.xxl)
+            .padding(.trailing, Spacing.l)
+            .padding(.vertical, Spacing.s)
             .glassCapsule()
             .frame(maxWidth: Sizing.toastMaxWidth)
         } else {
@@ -40,16 +39,13 @@ struct ToastView: View {
                         .appFont(.control)
                         .textSelection(.enabled)
                         .fixedSize(horizontal: false, vertical: true)
-                    GlassGroup(spacing: Spacing.m) {
-                        HStack(spacing: Spacing.m) {
-                            ForEach(toast.actions, id: \.self) { action in
-                                // Copying details helps with reporting, not fixing: it sits apart.
-                                if action == .copyDetails { Spacer(minLength: 0) }
-                                button(for: action)
-                            }
+                    HStack(spacing: Spacing.m) {
+                        ForEach(toast.actions, id: \.self) { action in
+                            // Copying details helps with reporting, not fixing: it sits apart.
+                            if action == .copyDetails { Spacer(minLength: 0) }
+                            button(for: action)
                         }
                     }
-                    .controlSize(.small)
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
                 dismissButton
@@ -67,19 +63,35 @@ struct ToastView: View {
     }
 
     private var dismissButton: some View {
-        Button(action: onDismiss) { Image(systemName: "xmark").appFont(.caption, .semibold) }
-            .buttonStyle(.plain)
-            .foregroundStyle(.secondary)
-            .help("Dismiss")
-            .accessibilityLabel("Dismiss")
-            .pointingHandCursor()
+        Button(action: onDismiss) {
+            Image(systemName: "xmark")
+                .appFont(.micro, .semibold)
+                .frame(width: 20, height: 20)
+                .contentShape(Circle())
+        }
+        .buttonStyle(.plain)
+        .foregroundStyle(.secondary)
+        .help("Dismiss")
+        .accessibilityLabel("Dismiss")
+        .pointingHandCursor()
     }
 
+    /// Flat capsule actions inside a glass toast (never glass-on-glass).
     private func button(for action: ToastAction) -> some View {
-        Button(action.title) { onAction(action) }
-            .glassButtonStyle(prominent: action == toast.actions.first && action != .copyDetails)
-            .help(help(for: action))
-            .pointingHandCursor()
+        let isPrimary = action == toast.actions.first && action != .copyDetails
+        return Button { onAction(action) } label: {
+            Text(action.title)
+                .appFont(.caption, isPrimary ? .semibold : .medium)
+                .foregroundStyle(isPrimary ? Palette.onFill : .primary)
+                .padding(.horizontal, Spacing.l)
+                .padding(.vertical, Spacing.xs)
+                .background(isPrimary ? Palette.accent : Palette.subtleHoverFill, in: Capsule())
+                .overlay(Capsule().strokeBorder(isPrimary ? Color.clear : Palette.subtleStroke, lineWidth: 0.5))
+                .contentShape(Capsule())
+        }
+        .buttonStyle(.plain)
+        .help(help(for: action))
+        .pointingHandCursor()
     }
 
     private func help(for action: ToastAction) -> String {
