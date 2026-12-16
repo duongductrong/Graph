@@ -4,6 +4,16 @@ All notable changes to Graph are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [1.2.0] - 2026-12-16
+
+### Features
+- Switch staged and unstaged diffs in Quick Commit (704979f)
+- Add branch badge context menus in history (4378e75)
+- Add commit identity settings (0b14d00)
+
+### Bug Fixes
+- Harden process cancellation, askpass IPC, avatar privacy, and CLI resolution (#4) (b8d9e01)
+
 ## [1.1.0] - 2026-12-15
 
 ### Features
