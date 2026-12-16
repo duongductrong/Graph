@@ -6,6 +6,17 @@
     <description>Updates for Graph</description>
     <language>en</language>
     <item>
+      <title>Version 1.2.2</title>
+      <pubDate>Wed, 16 Dec 2026 09:26:30 +0000</pubDate>
+      <sparkle:version>7</sparkle:version>
+      <sparkle:shortVersionString>1.2.2</sparkle:shortVersionString>
+      <sparkle:minimumSystemVersion>14.0</sparkle:minimumSystemVersion>
+      <description><![CDATA[<style>:root { color-scheme: light dark; } body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif; font-size: 13px; line-height: 1.5; padding: 8px 16px; } h2 { font-size: 15px; margin: 14px 0 6px; } h3 { font-size: 14px; margin: 12px 0 6px; } h4 { font-size: 13px; margin: 10px 0 4px; } ul, ol { padding-left: 20px; margin: 4px 0; } li { margin: 3px 0; } code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; }</style>
+<h3>New</h3>
+<ul><li>Protect pinned tabs from close shortcuts and bulk close actions</li></ul>]]></description>
+      <enclosure url="https://github.com/duongductrong/Graph/releases/download/v1.2.2/Graph-1.2.2.dmg" length="12849342" type="application/octet-stream" sparkle:edSignature="SWWtJbok17T69GytLDkg4/mBVZUOwSja1zmTGU49Ff5UPs5vj04BOODwx9UHaiZroDm6ew18VzC9aH+oO6S2CQ==" />
+    </item>
+    <item>
       <title>Version 1.2.1</title>
       <pubDate>Wed, 16 Dec 2026 08:21:56 +0000</pubDate>
       <sparkle:version>6</sparkle:version>
