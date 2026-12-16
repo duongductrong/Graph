@@ -61,7 +61,7 @@ System text styles map onto it: `caption`/`caption2` â†’ micro, `subheadline` â†
 | Lanes | `lanes`, `lane(i)` (wraps) |
 | Change | `addition`, `deletion`, `modification`, `conflict`, `mergeOurs`, `mergeTheirs`, `accent` |
 | Change tints | `additionBG`, `deletionBG`, `modificationBG`, `conflictBG`, `conflictBGStrong`, `mergeOursBG`, `mergeTheirsBG`, `mergeOursHeaderBG`, `mergeTheirsHeaderBG`, `resolvedBG` (adaptive: restrained in dark) |
-| Syntax | `syntaxNSColor(_ token:)` (adaptive; `nil` for operators and punctuation = default text colour) |
+| Syntax | `syntaxNSColor(_ token:)` (shared adaptive roles for every language; variables, operators, punctuation and plain text use the system label colour) |
 | Status | `info`, `positive`, `warning`, `critical` |
 | Drawn cells | `additionNS`, `deletionNS`, `modificationNS`, `conflictNS`, `nsColor(for: FileStatusCode)`: the same colours for CoreGraphics code |
 | Other | `onFill` (text on a solid fill), `surface` (clear), `color(for: FileStatusCode)` |

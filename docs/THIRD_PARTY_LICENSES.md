@@ -2,6 +2,8 @@
 
 Graph bundles the following open-source components (the tree-sitter ones for syntax highlighting, Sparkle for updates). Each is used under the licence reproduced below. Settings › About › View Licenses shows the same list from `Graph/Core/Licenses/`; `ThirdPartyComponentsTests` fails when the two, or `Package.resolved`, drift apart.
 
+Additional checksum-pinned grammar packages and their complete notices are listed in [GRAMMAR_LICENSES.md](GRAMMAR_LICENSES.md). The app includes both catalogues.
+
 ## tree-sitter
 
 ```

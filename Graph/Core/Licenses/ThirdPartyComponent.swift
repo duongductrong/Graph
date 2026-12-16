@@ -55,5 +55,5 @@ extension ThirdPartyComponent {
                             summary: "Checks for and installs new versions of Graph.", purpose: .updates,
                             url: URL(string: "https://github.com/sparkle-project/Sparkle")!,
                             licenseText: LicenseText.sparkle),
-    ]
+    ] + bundledGrammars
 }

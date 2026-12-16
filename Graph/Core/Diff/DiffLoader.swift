@@ -144,6 +144,7 @@ enum DiffLoader {
             let newText: String? = blobB.exists ? blobB.data.map { String(decoding: $0, as: UTF8.self) } : nil
             let old = DiffDocument.splitLines(oldText ?? "", tabWidth: tabWidth)
             let new = DiffDocument.splitLines(newText ?? "", tabWidth: tabWidth)
+            var oldSource = SyntaxSource.lines(oldText ?? ""), newSource = SyntaxSource.lines(newText ?? "")
             try Task.checkCancellation()
 
             var oldLines = old, newLines = new
@@ -155,6 +156,8 @@ enum DiffLoader {
                 let script = DiffParser.editScript(from: file)
                 oldLines = script.old.map { expandTabs($0, tabWidth: tabWidth) }
                 newLines = script.new.map { expandTabs($0, tabWidth: tabWidth) }
+                oldSource = script.old
+                newSource = script.new
                 ops = script.ops
             } else {
                 ops = LineDiff.diffLines(old, new, ignoreWhitespace: ignoreWhitespace)
@@ -164,7 +167,8 @@ enum DiffLoader {
             let wordDiff = oldLines.count + newLines.count <= largeFileLineLimit * 2
             func result(_ oldSyntax: [[SyntaxSpan]]?, _ newSyntax: [[SyntaxSpan]]?) -> DiffLoadResult {
                 let doc = DiffDocument.build(old: oldLines, new: newLines, ops: ops, wordDiff: wordDiff,
-                                             oldSyntax: oldSyntax, newSyntax: newSyntax)
+                                             oldSyntax: SyntaxSource.displaySpans(oldSyntax, lines: oldSource, tabWidth: tabWidth),
+                                             newSyntax: SyntaxSource.displaySpans(newSyntax, lines: newSource, tabWidth: tabWidth))
                 let infoA = DiffSideInfo(exists: oldText != nil, lineCount: oldLines.count)
                 let infoB = DiffSideInfo(exists: newText != nil, lineCount: newLines.count)
                 if let svgPayload {
@@ -173,21 +177,24 @@ enum DiffLoader {
                 return .document(doc, a: infoA, b: infoB)
             }
 
-            guard highlight, let language = SyntaxLanguage.detect(path: b.path) ?? SyntaxLanguage.detect(path: a.path) else {
-                return result(nil, nil)
-            }
+            guard highlight else { return result(nil, nil) }
+            let oldLanguage = SyntaxLanguage.detect(path: a.path, firstLine: oldSource.first)
+            let newLanguage = SyntaxLanguage.detect(path: b.path, firstLine: newSource.first)
+            guard oldLanguage != nil || newLanguage != nil else { return result(nil, nil) }
             let cache = SyntaxCache.shared
-            let oldKey = SyntaxCache.key(lines: oldLines, language: language)
-            let newKey = SyntaxCache.key(lines: newLines, language: language)
-            let cachedOld = cache.entry(for: oldKey), cachedNew = cache.entry(for: newKey)
-            if let cachedOld, let cachedNew { return result(cachedOld.spans, cachedNew.spans) }
+            let oldKey = oldLanguage.map { SyntaxCache.key(lines: oldSource, language: $0) }
+            let newKey = newLanguage.map { SyntaxCache.key(lines: newSource, language: $0) }
+            let cachedOld = oldKey.flatMap { cache.entry(for: $0) }, cachedNew = newKey.flatMap { cache.entry(for: $0) }
+            if (oldKey == nil || cachedOld != nil), (newKey == nil || cachedNew != nil) {
+                return result(cachedOld?.spans, cachedNew?.spans)
+            }
 
             if let preview {
                 await preview(result(cachedOld?.spans, cachedNew?.spans))
                 try Task.checkCancellation()
             }
-            async let o = Self.spans(oldLines, language, key: oldKey, cached: cachedOld)
-            async let n = Self.spans(newLines, language, key: newKey, cached: cachedNew)
+            async let o = Self.spans(oldSource, oldLanguage, key: oldKey, cached: cachedOld)
+            async let n = Self.spans(newSource, newLanguage, key: newKey, cached: cachedNew)
             let (oldSyntax, newSyntax) = await (o, n)
             try Task.checkCancellation()
             return result(oldSyntax, newSyntax)
@@ -199,14 +206,16 @@ enum DiffLoader {
     }
 
     /// Highlights off the caller's executor so both sides run in parallel (unless `cached` already has the answer).
-    private static func spans(_ lines: [String], _ language: SyntaxLanguage, key: SyntaxCache.Key,
+    private static func spans(_ lines: [String], _ language: SyntaxLanguage?, key: SyntaxCache.Key?,
                               cached: SyntaxCache.Entry?) async -> [[SyntaxSpan]]? {
         if let cached { return cached.spans }
-        return await Task.detached(priority: .userInitiated) {
+        guard let language, let key, !Task.isCancelled else { return nil }
+        let task = Task.detached(priority: .userInitiated) {
             let spans = TreeSitterHighlighter.shared.highlight(lines: lines, language: language)
-            SyntaxCache.shared.store(spans, for: key)
+            if !Task.isCancelled { SyntaxCache.shared.store(spans, for: key) }
             return spans
-        }.value
+        }
+        return await withTaskCancellationHandler(operation: { await task.value }, onCancel: { task.cancel() })
     }
 
     /// Pairs git's hunks for a working-copy file with the document's change blocks.

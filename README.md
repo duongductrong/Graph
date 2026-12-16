@@ -43,7 +43,7 @@ There is no sandbox, no bundled Git clone, and no duplicate config. Graph invoke
 | | Module | What it does |
 |---|---|---|
 | 🌿 | **Commit Graph** | Multi-lane colored branch history rendered in a virtualized AppKit `NSTableView` with CoreGraphics cells and O(1) row heights—staying inside an 8.3 ms frame budget at 120 Hz. |
-| 🔀 | **Diff & Compare** | Side-by-Side, Blocks, and Unified diffs with word-level LCS highlights, curved connector ribbons, Tree-sitter syntax highlighting (Swift, TypeScript, JS, Python), visual binary diff, and A/B file history. |
+| 🔀 | **Diff & Compare** | Side-by-Side, Blocks, and Unified diffs with word-level LCS highlights, curved connector ribbons, Tree-sitter syntax highlighting for [31 languages and formats](docs/SYNTAX_HIGHLIGHTING.md), including JSX/TSX and embedded code, visual binary diff, and A/B file history. |
 | ✏️ | **Working Copy & Staging** | Stage or unstage files with checkboxes in Changes, review the staged and unstaged diffs, and stage, unstage, or discard individual hunks and lines. Amend commits in place. |
 | 👤 | **Commit Identity** | Set your global name and email in Settings → Git. Override either field in Repository → Commit Identity, or click the identity beside Commit in Changes or Quick Commit. |
 | 🧩 | **3-Way Merge & Rebase** | Resolve conflicts visually across Current HEAD (A), Live Result, and Incoming (B) with Base comparison, plus interactive rebase tools. |

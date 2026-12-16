@@ -1,0 +1,19 @@
+{
+  "name": "tree-sitter-ruby",
+  "title": "Ruby",
+  "module": "TreeSitterRuby",
+  "repository": "tree-sitter/tree-sitter-ruby",
+  "ref": "v0.23.1",
+  "version": "0.23.1",
+  "license": "MIT",
+  "source_roots": [
+    "src"
+  ],
+  "query_roots": {
+    "queries": ""
+  },
+  "symbols": [
+    "tree_sitter_ruby"
+  ],
+  "sha256": "e7e49577ddc1f2de8e42d42353b477e338c15bbb95b2558e123ddc13d88789f0"
+}

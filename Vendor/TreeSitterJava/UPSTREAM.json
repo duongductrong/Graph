@@ -1,0 +1,19 @@
+{
+  "name": "tree-sitter-java",
+  "title": "Java",
+  "module": "TreeSitterJava",
+  "repository": "tree-sitter/tree-sitter-java",
+  "ref": "v0.23.5",
+  "version": "0.23.5",
+  "license": "MIT",
+  "source_roots": [
+    "src"
+  ],
+  "query_roots": {
+    "queries": ""
+  },
+  "symbols": [
+    "tree_sitter_java"
+  ],
+  "sha256": "cb199e0faae4b2c08425f88cbb51c1a9319612e7b96315a174a624db9bf3d9f0"
+}

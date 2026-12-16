@@ -1,0 +1,19 @@
+{
+  "name": "tree-sitter-go",
+  "title": "Go",
+  "module": "TreeSitterGo",
+  "repository": "tree-sitter/tree-sitter-go",
+  "ref": "v0.25.0",
+  "version": "0.25.0",
+  "license": "MIT",
+  "source_roots": [
+    "src"
+  ],
+  "query_roots": {
+    "queries": ""
+  },
+  "symbols": [
+    "tree_sitter_go"
+  ],
+  "sha256": "2dc241b97872c53195e01b86542b411a3c1a6201d9c946c78d5c60c063bba1ef"
+}

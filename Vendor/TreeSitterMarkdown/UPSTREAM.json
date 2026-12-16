@@ -1,0 +1,26 @@
+{
+  "name": "tree-sitter-markdown",
+  "title": "Markdown",
+  "module": "TreeSitterMarkdown",
+  "repository": "tree-sitter-grammars/tree-sitter-markdown",
+  "ref": "v0.5.4",
+  "version": "0.5.4",
+  "license": "MIT and Apache-2.0",
+  "source_roots": [
+    "tree-sitter-markdown/src",
+    "tree-sitter-markdown-inline/src",
+    "common"
+  ],
+  "query_roots": {
+    "tree-sitter-markdown/queries": "block",
+    "tree-sitter-markdown-inline/queries": "inline"
+  },
+  "symbols": [
+    "tree_sitter_markdown",
+    "tree_sitter_markdown_inline"
+  ],
+  "sha256": "481ce2c1cce7b1130bc8455c186052bd0fa461f1ff488666994c6a3da7fca2ac",
+  "additional_licenses": {
+    "LICENSE-QUERIES": "licenses/nvim-treesitter.txt"
+  }
+}

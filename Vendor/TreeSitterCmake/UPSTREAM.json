@@ -1,0 +1,19 @@
+{
+  "name": "tree-sitter-cmake",
+  "title": "CMake",
+  "module": "TreeSitterCmake",
+  "repository": "uyha/tree-sitter-cmake",
+  "ref": "v0.7.6",
+  "version": "0.7.6",
+  "license": "MIT",
+  "source_roots": [
+    "src"
+  ],
+  "query_roots": {
+    "queries": ""
+  },
+  "symbols": [
+    "tree_sitter_cmake"
+  ],
+  "sha256": "388129103b886be0f2191c9ddda6ddcee1e21c284838a0e86cc538431c6759c3"
+}

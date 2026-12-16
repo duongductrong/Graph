@@ -1,49 +1,47 @@
 import Foundation
 
-/// Semantic category of a highlighted run of source text.
-///
-/// Tree-sitter capture names (`@keyword.control`, `@string.escape`, ...) are folded into this
-/// small set so the palette only has to colour a handful of meanings.
+/// Shared theme roles. Query scopes are resolved from the most specific name to its parents.
+/// Control captures such as `local.*` and `injection.*` never become visible text roles.
 enum SyntaxToken: UInt8, CaseIterable, Sendable {
-    case keyword
-    case string
-    case comment
-    case number
-    case type
-    case function
-    case property
-    case constant
-    case attribute
-    case tag
-    case `operator`
-    case punctuation
+    case keyword, string, comment, number, type, function, property, constant, attribute, tag
+    case `operator`, punctuation
+    case variable, parameter, builtin, escape, regexp, heading, link, emphasis, plain
 
-    /// Maps a capture name such as `keyword.function` or `string.special` to a token.
-    /// Returns `nil` for captures that carry no colour (`spell`, `none`, `local.*`, ...).
+    private static let scopes: [String: SyntaxToken] = [
+        "keyword": .keyword, "conditional": .keyword, "repeat": .keyword,
+        "include": .keyword, "exception": .keyword, "storageclass": .keyword,
+        "storage": .keyword, "define": .keyword, "preproc": .keyword,
+        "string": .string, "character": .string, "string.escape": .escape, "escape": .escape,
+        "string.regex": .regexp, "string.regexp": .regexp, "regex": .regexp,
+        "string.special.key": .property, "comment": .comment,
+        "number": .number, "float": .number, "boolean": .constant,
+        "type": .type, "constructor": .type, "module": .type, "namespace": .type,
+        "function": .function, "method": .function,
+        "property": .property, "field": .property, "variable.member": .property,
+        "variable": .variable, "variable.parameter": .parameter, "parameter": .parameter,
+        "variable.builtin": .builtin, "function.builtin": .builtin,
+        "constant": .constant, "attribute": .attribute, "annotation": .attribute, "label": .attribute,
+        "tag": .tag, "tag.attribute": .attribute, "operator": .operator, "punctuation": .punctuation,
+        "text.title": .heading, "markup.heading": .heading,
+        "text.uri": .link, "text.reference": .link, "markup.link": .link,
+        "text.literal": .string, "markup.raw": .string,
+        "text.emphasis": .emphasis, "text.strong": .emphasis,
+        "markup.italic": .emphasis, "markup.bold": .emphasis, "markup.strikethrough": .emphasis,
+        "none": .plain, "embedded": .plain,
+    ]
+
     static func from(captureName name: String) -> SyntaxToken? {
-        let head = name.split(separator: ".", maxSplits: 1).first.map(String.init) ?? name
-        switch head {
-        case "keyword", "conditional", "repeat", "include", "exception", "storageclass", "define":
-            return .keyword
-        case "string", "character": return .string
-        case "comment": return .comment
-        case "number", "float": return .number
-        case "boolean": return .constant
-        case "type", "constructor", "module", "namespace": return .type
-        case "function", "method": return .function
-        case "property", "field", "variable" where name.contains("member"): return .property
-        case "constant": return .constant
-        case "attribute", "annotation", "label": return .attribute
-        case "tag": return .tag
-        case "operator": return .operator
-        case "punctuation": return .punctuation
-        case "escape": return .string
-        default: return nil
+        var scope = name
+        while !scope.isEmpty {
+            if let token = scopes[scope] { return token }
+            guard let dot = scope.lastIndex(of: ".") else { return nil }
+            scope = String(scope[..<dot])
         }
+        return nil
     }
 }
 
-/// A highlighted run inside one display line (UTF-16 offsets into the line's text).
+/// A highlighted run inside one line (UTF-16 offsets).
 struct SyntaxSpan: Hashable, Sendable {
     var start: Int
     var length: Int
