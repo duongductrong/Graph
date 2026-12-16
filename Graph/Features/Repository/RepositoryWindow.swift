@@ -516,6 +516,9 @@ private struct RepositoryPrompts: View {
             .sheet(item: $store.accountRequest) { request in
                 AccountSheet(store: store, request: request)
             }
+            .sheet(isPresented: $store.showCommitIdentity) {
+                CommitIdentitySheet(repository: store.repo.url).id(store.repo.url)
+            }
             .sheet(item: $store.worktreeEditor) { mode in
                 WorktreeEditorSheet(store: store, mode: mode)
             }

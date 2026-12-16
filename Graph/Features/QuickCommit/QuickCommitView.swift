@@ -11,11 +11,16 @@ struct QuickCommitView: View {
     @State private var dragStartWidth: CGFloat?
     @State private var hoveredFileID: String?
     @State private var isCloseHovered = false
+    @State private var identityEditor: IdentityTarget?
     @State private var pendingDiscardFiles: [FileChange] = []
     @State private var pendingHunkDiscard: PendingHunkDiscard?
     @State private var pendingLinesDiscard: PendingLinesDiscard?
 
     private enum Field { case summary, details }
+
+    private struct IdentityTarget: Identifiable {
+        let id: URL
+    }
 
     private struct PendingHunkDiscard: Identifiable {
         let id = UUID()
@@ -65,6 +70,7 @@ struct QuickCommitView: View {
             }
         }
         .background(Palette.surface)
+        .sheet(item: $identityEditor) { target in CommitIdentitySheet(repository: target.id) }
         .background(Color.clear.askpassPrompts(.quickCommit))
         .background(QuickCommitKeyHandler(
             onUp: { model.moveFocus(delta: -1) },
@@ -868,11 +874,17 @@ struct QuickCommitView: View {
                 .help("Amend the previous commit (⌥⌘A)")
 
                 composerStatusNote
+                    .lineLimit(1)
                 Spacer(minLength: Spacing.m)
 
-                Text("Esc to close")
-                    .appFont(.micro)
-                    .foregroundStyle(.tertiary)
+                if let repo = model.activeRepo {
+                    CommitIdentityButton(repository: repo.url, branch: model.status.branch,
+                                         authorRef: model.status.commitAuthorRef(amending: model.amend, head: model.headSHA)) {
+                        identityEditor = IdentityTarget(id: repo.url)
+                    }
+                    .id(controller.isPresented)
+                    .layoutPriority(1)
+                }
 
                 GlassGroup(spacing: Spacing.s) {
                     HStack(spacing: Spacing.s) {

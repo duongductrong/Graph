@@ -58,6 +58,7 @@ enum Sizing {
 
     // Changes and Stashes: file list | diff
     static let changesListWidth = (min: CGFloat(280), ideal: CGFloat(330), max: CGFloat(480))
+    static let commitIdentityInlineWidth: CGFloat = 410
     static let stashListWidth = (min: CGFloat(240), ideal: CGFloat(300), max: CGFloat(440))
     static let fileDiffMinWidth: CGFloat = 300
 

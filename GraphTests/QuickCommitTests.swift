@@ -205,6 +205,31 @@ final class QuickCommitModelTests: XCTestCase {
         XCTAssertEqual(lastSubject, "feat: update files")
     }
 
+    func testMissingIdentityPreservesBatchDraftAndSelectionUntilConfigured() async throws {
+        let temp = try await TempRepo()
+        try await temp.g("config", "user.useConfigOnly", "true")
+        try await temp.g("config", "user.name", "")
+        try temp.write("a.txt", "modified")
+        let model = QuickCommitModel()
+        model.autoGenerateEnabled = { false }
+        model.closeAfterCommit = { false }
+        model.load(explicitRepoURL: temp.dir, candidateURLs: [temp.dir])
+        try await waitUntil { model.selectedBatchPaths.contains("a.txt") }
+        model.summary = "Keep draft"
+        let first = await model.commit()
+        XCTAssertFalse(first)
+        XCTAssertEqual(model.summary, "Keep draft")
+        XCTAssertEqual(model.selectedBatchPaths, ["a.txt"])
+        let status = try await temp.repo.status()
+        XCTAssertTrue(status.staged.isEmpty)
+
+        try await CommitIdentitySettings(repository: temp.dir).set(.name, to: "Configured")
+        let retry = await model.commit()
+        XCTAssertTrue(retry)
+        let author = try await temp.g("show", "-s", "--format=format:%an", "HEAD")
+        XCTAssertEqual(author, "Configured")
+    }
+
     func testIndexModeRespectsExistingStagedFiles() async throws {
         let temp = try await TempRepo(initialFiles: ["a.txt": "one\n", "b.txt": "two\n"])
         try temp.write("a.txt", "one-staged\n")

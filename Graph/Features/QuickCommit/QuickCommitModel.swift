@@ -859,6 +859,9 @@ final class QuickCommitModel {
 
         do {
             if !pathsToStage.isEmpty {
+                // Keep a batch selection out of the index while its Git identity still needs configuring.
+                let authorRef = status.commitAuthorRef(amending: isAmend, head: headSHA)
+                _ = try await CommitIdentitySettings(repository: repo.url).resolved(authorFrom: authorRef)
                 committingLabel = "Staging…"
                 try await repo.stage(pathsToStage)
             }

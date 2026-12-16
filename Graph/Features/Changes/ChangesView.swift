@@ -301,6 +301,7 @@ struct ChangesView: View {
 private struct CommitComposer: View {
     @Bindable var store: RepositoryStore
     @State private var committing = false
+    @State private var compactActions = true
     @State private var generationTask: Task<Void, Never>?
     @FocusState private var summaryFocused: Bool
 
@@ -339,10 +340,12 @@ private struct CommitComposer: View {
             if draft.generationNote != nil || draft.previousMessage != nil {
                 generationFootnote
             }
+            if compactActions { identityButton }
             HStack(spacing: 6) {
                 Toggle("Amend", isOn: $draft.amend).toggleStyle(.checkbox).controlSize(.small)
                     .help("Amend the previous commit (⌥⌘A)")
                 Spacer()
+                if !compactActions { identityButton }
                 GlassGroup(spacing: Spacing.s) {
                     HStack(spacing: Spacing.s) {
                         Button {
@@ -369,6 +372,7 @@ private struct CommitComposer: View {
                 .opacity(0).frame(width: 0, height: 0).accessibilityHidden(true)
         }
         .padding(12)
+        .onGeometryChange(for: Bool.self) { $0.size.width < Sizing.commitIdentityInlineWidth } action: { compactActions = $0 }
         .glassCard(cornerRadius: Radius.panel)
         .onAppear { prefillMerge(); consumeRestoredMessage() }
         .onChange(of: store.id) { _, _ in
@@ -386,6 +390,13 @@ private struct CommitComposer: View {
             else if let p = draft.prefilled, combined == p { draft.summary = ""; draft.details = ""; draft.prefilled = nil }
         }
         .onDisappear { generationTask?.cancel() }
+    }
+
+    private var identityButton: some View {
+        CommitIdentityButton(repository: store.repo.url, branch: store.status.branch,
+                             authorRef: store.status.commitAuthorRef(amending: draft.amend, head: store.headSHA)) {
+            store.showCommitIdentity = true
+        }
     }
 
     // MARK: Subject length / commit menu

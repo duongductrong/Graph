@@ -19,6 +19,7 @@ private extension GitRepository.PullMode {
 }
 
 struct GitSettingsView: View {
+    @State private var editingIdentity = false
     @AppStorage(GitSettings.pullModeKey) private var pullMode = GitRepository.PullMode.merge
     @AppStorage(GitSettings.pruneOnFetchKey) private var pruneOnFetch = GitSettings.pruneOnFetchDefault
     @AppStorage(AutoFetchSettings.intervalKey) private var autoFetchRaw = AutoFetchSettings.defaultInterval.rawValue
@@ -50,6 +51,14 @@ struct GitSettingsView: View {
 
     var body: some View {
         Form {
+            Section {
+                Button("Edit Global Identity…") { editingIdentity = true }
+            } header: {
+                Text("Commit Identity")
+            } footer: {
+                Text("Default name and email for commits on this Mac.")
+            }
+
             Section {
                 ChoiceTiles(title: "Pull button",
                             choices: GitRepository.PullMode.allCases.map { Choice(value: $0, title: $0.title, symbol: $0.symbol) },
@@ -144,6 +153,7 @@ struct GitSettingsView: View {
             }
         }
         .settingsPane()
+        .sheet(isPresented: $editingIdentity) { CommitIdentitySheet(repository: nil) }
         .task { await notifications.refreshAuthorizationStatus() }
     }
 }

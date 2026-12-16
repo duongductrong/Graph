@@ -52,6 +52,8 @@ struct RepositoryCommands: Commands {
             Button("Switch Repository…") { store?.showRepoSwitcher = true }
                 .keyboardShortcut("o", modifiers: [.command, .shift])
                 .disabled(store == nil)
+            Button("Commit Identity…") { store?.showCommitIdentity = true }
+                .disabled(store == nil)
             Menu("Open In") {
                 Button("Finder") {
                     if let store { launcher.openInFinder(store.repo.url) }

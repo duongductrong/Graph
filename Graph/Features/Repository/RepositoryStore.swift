@@ -190,6 +190,7 @@ final class RepositoryStore {
     var rebaseOntoRequest: RebaseOntoRequest? = nil
     var sshKeyRequest: SSHKeyRequest? = nil
     var accountRequest: AccountRequest? = nil
+    var showCommitIdentity = false
     var focusSearchToken = 0
     var focusDiffFindToken = 0
     var focusSidebarFilterToken = 0
