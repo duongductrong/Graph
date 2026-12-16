@@ -6,6 +6,19 @@
     <description>Updates for Graph</description>
     <language>en</language>
     <item>
+      <title>Version 1.2.0</title>
+      <pubDate>Wed, 16 Dec 2026 05:18:37 +0000</pubDate>
+      <sparkle:version>5</sparkle:version>
+      <sparkle:shortVersionString>1.2.0</sparkle:shortVersionString>
+      <sparkle:minimumSystemVersion>14.0</sparkle:minimumSystemVersion>
+      <description><![CDATA[<style>:root { color-scheme: light dark; } body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif; font-size: 13px; line-height: 1.5; padding: 8px 16px; } h2 { font-size: 15px; margin: 14px 0 6px; } h3 { font-size: 14px; margin: 12px 0 6px; } h4 { font-size: 13px; margin: 10px 0 4px; } ul, ol { padding-left: 20px; margin: 4px 0; } li { margin: 3px 0; } code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; }</style>
+<h3>New</h3>
+<ul><li>Switch staged and unstaged diffs in Quick Commit</li><li>Add branch badge context menus in history</li><li>Add commit identity settings</li></ul>
+<h3>Fixes</h3>
+<ul><li>Harden process cancellation, askpass IPC, avatar privacy, and CLI resolution (#4)</li></ul>]]></description>
+      <enclosure url="https://github.com/duongductrong/Graph/releases/download/v1.2.0/Graph-1.2.0.dmg" length="12805612" type="application/octet-stream" sparkle:edSignature="wHKmTgUgsITbPYmhhaSDtVDEHmmpXVZMerKD2FsvftxtdOb1CBhoKPDMYs5QeTxCeVeSKCX/sX+H+aoD3VWsDA==" />
+    </item>
+    <item>
       <title>Version 1.1.0</title>
       <pubDate>Tue, 15 Dec 2026 05:13:00 +0000</pubDate>
       <sparkle:version>4</sparkle:version>
