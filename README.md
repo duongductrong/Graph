@@ -48,7 +48,7 @@ There is no sandbox, no bundled Git clone, and no duplicate config. Graph invoke
 | 👤 | **Commit Identity** | Set your global name and email in Settings → Git. Override either field in Repository → Commit Identity, or click the identity beside Commit in Changes or Quick Commit. |
 | 🧩 | **3-Way Merge & Rebase** | Resolve conflicts visually across Current HEAD (A), Live Result, and Incoming (B) with Base comparison, plus interactive rebase tools. |
 | ✨ | **Local AI Commit Agents** | Pipe staged diffs to Claude Code, Codex, Gemini CLI, OpenCode, or any custom local shell command—with quick style chips and automatic fence/ANSI cleanup. |
-| ⚡ | **Quick Commit & CLI** | Summon a floating Quick Commit panel via global shortcut, menu bar companion, or the bundled `graph` CLI (`graph quick`, `graph commit`, `graph open`). |
+| ⚡ | **Quick Commit & CLI** | Summon a floating Quick Commit panel via global shortcut, menu bar companion, or the bundled `graph` CLI (`graph quick`, `graph commit`, `graph open`). Press `⇧Space` to switch between the staged and unstaged diffs of a partially staged file. |
 | 🗂️ | **Worktrees & Tabs** | Create and switch native Git worktrees, drag to reorder repositories in a Liquid Glass tab strip, and jump between repos with `⇧⌘O`. |
 | 🚀 | **Quick Launch & Askpass** | Auto-detects 30+ installed editors and terminals (Cursor, Zed, VS Code, Xcode, Ghostty, iTerm2…) and answers SSH/HTTPS prompts inline with bundled `graph-askpass`. |
 

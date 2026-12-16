@@ -76,6 +76,7 @@ struct QuickCommitView: View {
             onUp: { model.moveFocus(delta: -1) },
             onDown: { model.moveFocus(delta: 1) },
             onSpace: { model.toggleFocusedFile() },
+            onSwitchDiff: { model.switchFocusedDiff() },
             onFocusSummary: { focusedField = .summary },
             onToggleAmend: { model.toggleAmend() },
             onUndoCommit: { Task { await model.undoLastCommit() } },
@@ -803,26 +804,31 @@ struct QuickCommitView: View {
     @ViewBuilder
     private var diffColumn: some View {
         if let repo = model.activeRepo, let file = model.focusedFile {
-            DiffContentView(
-                repo: repo,
-                source: model.diffSource(for: file),
-                refreshToken: "\(file.id)|\(file.additions)|\(file.deletions)|\(model.diffRefresh)",
-                hunkActions: { action, entry, path in
-                    if action == .discard, let hunk = entry.hunk {
-                        pendingHunkDiscard = PendingHunkDiscard(path: path, hunk: hunk)
-                    } else {
-                        Task { await model.applyHunk(action, entry: entry, path: path) }
+            let stagedBase = file.staged ? model.headSHA ?? "" : ""
+            VStack(spacing: 0) {
+                diffSourceHeader(for: file)
+                Divider()
+                DiffContentView(
+                    repo: repo,
+                    source: model.diffSource(for: file),
+                    refreshToken: "\(file.id)|\(file.additions)|\(file.deletions)|\(model.diffRefresh)",
+                    hunkActions: { action, entry, path in
+                        if action == .discard, let hunk = entry.hunk {
+                            pendingHunkDiscard = PendingHunkDiscard(path: path, hunk: hunk)
+                        } else {
+                            Task { await model.applyHunk(action, entry: entry, path: path) }
+                        }
+                    },
+                    lineActions: { action, hunk, lines, path in
+                        if action == .discard {
+                            pendingLinesDiscard = PendingLinesDiscard(path: path, hunk: hunk, lines: lines)
+                        } else {
+                            Task { await model.applyLines(action, hunk: hunk, lines: lines, path: path) }
+                        }
                     }
-                },
-                lineActions: { action, hunk, lines, path in
-                    if action == .discard {
-                        pendingLinesDiscard = PendingLinesDiscard(path: path, hunk: hunk, lines: lines)
-                    } else {
-                        Task { await model.applyLines(action, hunk: hunk, lines: lines, path: path) }
-                    }
-                }
-            )
-            .id("\(repo.url.path)|\(file.id)")
+                )
+                .id("\(repo.url.path)|\(file.id)|\(stagedBase)")
+            }
         } else {
             ContentUnavailableView(
                 "Select a File",
@@ -830,6 +836,32 @@ struct QuickCommitView: View {
                 description: Text("Use ↑/↓ to browse changes and Space to include or skip files.")
             )
         }
+    }
+
+    private func diffSourceHeader(for file: FileChange) -> some View {
+        Group {
+            if let alternate = model.alternateDiffFile(for: file) {
+                let staged = file.staged ? file : alternate
+                let unstaged = file.staged ? alternate : file
+                Picker("Diff Source", selection: $model.focusedFileID) {
+                    Text("Staged").tag(Optional(staged.id))
+                    Text("Unstaged").tag(Optional(unstaged.id))
+                }
+                .pickerStyle(.segmented)
+                .labelsHidden()
+                .controlSize(.small)
+                .fixedSize()
+                .disabled(model.isLoadingStatus)
+                .help("Switch between staged and unstaged diffs (⇧Space)")
+            } else {
+                Text(file.staged ? "Staged Diff" : "Unstaged Diff")
+                    .appFont(.micro, .semibold)
+                    .foregroundStyle(.secondary)
+            }
+        }
+        .padding(.horizontal, Spacing.l)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .frame(height: 30)
     }
 
     // MARK: - Composer
@@ -1031,11 +1063,12 @@ struct QuickCommitView: View {
 
 // MARK: - Panel key navigation
 
-/// Handles ↑/↓/Space file navigation and ⌘L/Esc inside the Quick Commit panel without stealing typing from text fields.
+/// Routes Quick Commit shortcuts while letting text editors handle ordinary typing.
 private struct QuickCommitKeyHandler: NSViewRepresentable {
     let onUp: () -> Void
     let onDown: () -> Void
     let onSpace: () -> Void
+    let onSwitchDiff: () -> Bool
     let onFocusSummary: () -> Void
     let onToggleAmend: () -> Void
     let onUndoCommit: () -> Void
@@ -1047,6 +1080,7 @@ private struct QuickCommitKeyHandler: NSViewRepresentable {
             onUp: onUp,
             onDown: onDown,
             onSpace: onSpace,
+            onSwitchDiff: onSwitchDiff,
             onFocusSummary: onFocusSummary,
             onToggleAmend: onToggleAmend,
             onUndoCommit: onUndoCommit,
@@ -1059,6 +1093,7 @@ private struct QuickCommitKeyHandler: NSViewRepresentable {
         nsView.onUp = onUp
         nsView.onDown = onDown
         nsView.onSpace = onSpace
+        nsView.onSwitchDiff = onSwitchDiff
         nsView.onFocusSummary = onFocusSummary
         nsView.onToggleAmend = onToggleAmend
         nsView.onUndoCommit = onUndoCommit
@@ -1074,6 +1109,7 @@ private struct QuickCommitKeyHandler: NSViewRepresentable {
         var onUp: () -> Void
         var onDown: () -> Void
         var onSpace: () -> Void
+        var onSwitchDiff: () -> Bool
         var onFocusSummary: () -> Void
         var onToggleAmend: () -> Void
         var onUndoCommit: () -> Void
@@ -1082,12 +1118,14 @@ private struct QuickCommitKeyHandler: NSViewRepresentable {
         private var monitor: Any?
 
         init(onUp: @escaping () -> Void, onDown: @escaping () -> Void, onSpace: @escaping () -> Void,
+             onSwitchDiff: @escaping () -> Bool,
              onFocusSummary: @escaping () -> Void, onToggleAmend: @escaping () -> Void,
              onUndoCommit: @escaping () -> Void, onDiscardFocused: @escaping () -> Void,
              onEscape: @escaping () -> Void) {
             self.onUp = onUp
             self.onDown = onDown
             self.onSpace = onSpace
+            self.onSwitchDiff = onSwitchDiff
             self.onFocusSummary = onFocusSummary
             self.onToggleAmend = onToggleAmend
             self.onUndoCommit = onUndoCommit
@@ -1142,9 +1180,13 @@ private struct QuickCommitKeyHandler: NSViewRepresentable {
                 }
             }
 
-            // Do not hijack arrow keys, Space, or ⌘⌫ while editing text.
+            // Do not hijack arrow keys, Space, ⇧Space, or ⌘⌫ while editing text.
             let isEditingText = window?.firstResponder is NSTextView
             guard !isEditingText else { return event }
+
+            if mods == .shift && event.keyCode == 49 && !event.isARepeat && window?.attachedSheet == nil && onSwitchDiff() {
+                return nil
+            }
 
             // ⌘⌫ discards the currently focused unstaged file.
             if mods == .command && (event.keyCode == 51 || event.keyCode == 117) {
