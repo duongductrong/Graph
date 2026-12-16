@@ -27,7 +27,7 @@ final class InlineCommitDetailCellView: NSView {
     static let reuseIdentifier = NSUserInterfaceItemIdentifier("InlineCommitDetailCell")
 
     private static let cardInsetX: CGFloat = 6
-    private static let cardTopInset: CGFloat = 2
+    static let cardTopInset: CGFloat = 2
     private static let cardBottomInset: CGFloat = 6
     private static let fileRowHeight: CGFloat = 24
     private static let rightHeaderHeight: CGFloat = 28

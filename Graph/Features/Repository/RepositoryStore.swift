@@ -182,6 +182,9 @@ final class RepositoryStore {
     var showRepoSwitcher = false
     var showBranchSwitcher = false
     var activeRepoSheet: RepoActionSheet? = nil
+    var branchToRename: GitRef?
+    var branchRenameDraft = ""
+    var branchToDelete: GitRef?
     var remoteEditor: RemoteEditorMode? = nil
     var worktreeEditor: WorktreeEditorMode? = nil
     var submoduleEditor: SubmoduleEditorMode? = nil
@@ -1550,6 +1553,11 @@ final class RepositoryStore {
             undoStack.push(action)
             toast = Toast(kind: .success, message: "Deleted \(name)", actions: [.undoAction(action.id)])
         }
+    }
+
+    func presentRenameBranch(_ ref: GitRef) {
+        branchRenameDraft = ref.name
+        branchToRename = ref
     }
 
     func dropStash(_ stash: Stash) async {

@@ -667,6 +667,7 @@ struct CommitGraphView: View {
                 showDetachConfirm = true
             },
             onCheckoutBadge: { checkout($0, on: $1) },
+            onBranchBadgeAction: { performBranchBadgeAction($0, on: $1) },
             onCreateBranch: { prompt(.branch, $0) },
             onCreateTag: { prompt(.tag, $0) },
             onCherryPick: { commit in
@@ -826,6 +827,44 @@ struct CommitGraphView: View {
             showDetachConfirm = true
         case .head:
             break
+        }
+    }
+
+    private func performBranchBadgeAction(_ action: BranchBadgeAction, on branch: GitRef) {
+        guard let ref = store.refs.first(where: { $0.id == branch.id }) else { return }
+        let name = ref.name
+        switch action {
+        case .checkout:
+            if ref.kind == .remoteBranch {
+                Task { await store.checkoutRemoteBranch(ref) }
+            } else if !ref.isCurrent {
+                Task { await store.checkout(.local(name)) }
+            }
+        case .worktree:
+            if ref.kind == .remoteBranch {
+                store.reviewInNewWorktree(ref)
+            } else if ref.isCheckedOutElsewhere, let path = ref.worktreePath {
+                store.openWorktree(at: path)
+            } else if !ref.isCurrent {
+                store.presentNewWorktree(.branch(name))
+            }
+        case .merge:
+            guard !ref.isCurrent else { return }
+            Task { await store.merge(name) }
+        case .rebase:
+            guard !ref.isCurrent else { return }
+            Task { await store.rebase(onto: name) }
+        case .compare:
+            guard let head = store.headSHA else { return }
+            store.openCompare(baseRef: ref.fullName, baseLabel: name, targetRef: "HEAD",
+                              targetLabel: store.status.branch ?? String(head.prefix(8)), mode: .threeDot)
+        case .rename:
+            store.presentRenameBranch(ref)
+        case .push:
+            Task { await store.push(setUpstream: name) }
+        case .delete:
+            guard !ref.isCurrent, !ref.isCheckedOutElsewhere else { return }
+            store.branchToDelete = ref
         }
     }
 

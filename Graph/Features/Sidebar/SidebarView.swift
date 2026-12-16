@@ -236,13 +236,9 @@ private enum SidebarMetrics {
 struct SidebarView: View {
     @Bindable var store: RepositoryStore
 
-    @State private var branchToDelete: GitRef?
     @State private var stashAction: StashAction?
     @State private var createFrom: GitRef?
     @State private var newBranchName = ""
-    @State private var renaming: GitRef?
-    @State private var renameInput = ""
-    @State private var remoteBranchToDelete: GitRef?
     @State private var remoteToRemove: GitRemote?
     @State private var tagToDelete: GitRef?
     @State private var worktreeToRemove: GitWorktree?
@@ -276,9 +272,8 @@ struct SidebarView: View {
             },
             toggleRemote: { state.expansion.toggleRemote($0) },
             createBranchFrom: { newBranchName = ""; createFrom = $0 },
-            renameBranch: { renameInput = $0.name; renaming = $0 },
-            deleteBranch: { branchToDelete = $0 },
-            deleteRemoteBranch: { remoteBranchToDelete = $0 },
+            renameBranch: { store.presentRenameBranch($0) },
+            deleteBranch: { store.branchToDelete = $0 },
             removeRemote: { remoteToRemove = $0 },
             deleteTag: { tagToDelete = $0 },
             removeWorktree: { worktreeToRemove = $0 },
@@ -366,25 +361,6 @@ struct SidebarView: View {
 
     private var sidebarListWithWorktreeDialogs: some View {
         sidebarList
-            .confirmationDialog("Delete branch “\(branchToDelete?.name ?? "")”?",
-                            isPresented: Binding(get: { branchToDelete != nil }, set: { if !$0 { branchToDelete = nil } }),
-                            titleVisibility: .visible) {
-            Button("Delete", role: .destructive) {
-                if let b = branchToDelete {
-                    Task { await store.deleteBranch(b, force: false) }
-                }
-                branchToDelete = nil
-            }
-            Button("Force Delete", role: .destructive) {
-                if let b = branchToDelete {
-                    Task { await store.deleteBranch(b, force: true) }
-                }
-                branchToDelete = nil
-            }
-            Button("Cancel", role: .cancel) { branchToDelete = nil }
-        } message: {
-            Text("Force delete removes the branch even if it has unmerged commits.")
-        }
         .confirmationDialog("Drop \(stashAction?.stash.ref ?? "stash")?",
                             isPresented: Binding(get: { stashAction != nil }, set: { if !$0 { stashAction = nil } }),
                             titleVisibility: .visible) {
@@ -397,20 +373,6 @@ struct SidebarView: View {
             Button("Cancel", role: .cancel) { stashAction = nil }
         } message: {
             Text("You can restore dropped stashes during this session from the toast or Reflog.")
-        }
-        .confirmationDialog("Delete “\(remoteBranchToDelete?.name ?? "")” from the remote?",
-                            isPresented: Binding(get: { remoteBranchToDelete != nil }, set: { if !$0 { remoteBranchToDelete = nil } }),
-                            titleVisibility: .visible) {
-            Button("Delete Remote Branch", role: .destructive) {
-                if let b = remoteBranchToDelete {
-                    let name = b.name
-                    run("Deleting remote branch…", success: "Deleted \(name)") { try await $0.deleteRemoteBranch(name) }
-                }
-                remoteBranchToDelete = nil
-            }
-            Button("Cancel", role: .cancel) { remoteBranchToDelete = nil }
-        } message: {
-            Text("The branch is removed from the server for everyone. Local branches are not affected.")
         }
         .confirmationDialog("Remove remote “\(remoteToRemove?.name ?? "")”?",
                             isPresented: Binding(get: { remoteToRemove != nil }, set: { if !$0 { remoteToRemove = nil } }),
@@ -501,20 +463,6 @@ struct SidebarView: View {
             Button("Cancel", role: .cancel) { submoduleToRemove = nil }
         } message: {
             Text(removeSubmoduleMessage)
-        }
-        .alert("Rename Branch", isPresented: Binding(get: { renaming != nil }, set: { if !$0 { renaming = nil } })) {
-            TextField("New name", text: $renameInput)
-            Button("Rename") {
-                let old = renaming?.name
-                let new = renameInput.trimmingCharacters(in: .whitespaces).replacingOccurrences(of: " ", with: "-")
-                if let old, !new.isEmpty, new != old {
-                    run("Renaming branch…", success: "Renamed \(old) to \(new)") { try await $0.renameBranch(old, to: new) }
-                }
-                renaming = nil
-            }
-            Button("Cancel", role: .cancel) { renaming = nil }
-        } message: {
-            Text("Renames the local branch “\(renaming?.name ?? "")”. Its remote branch is not renamed.")
         }
         .alert("Create Branch", isPresented: Binding(get: { createFrom != nil }, set: { if !$0 { createFrom = nil } })) {
             TextField("Branch name", text: $newBranchName)
@@ -945,7 +893,6 @@ private struct SidebarRowActions {
     let createBranchFrom: (GitRef) -> Void
     let renameBranch: (GitRef) -> Void
     let deleteBranch: (GitRef) -> Void
-    let deleteRemoteBranch: (GitRef) -> Void
     let removeRemote: (GitRemote) -> Void
     let deleteTag: (GitRef) -> Void
     let removeWorktree: (GitWorktree) -> Void
@@ -1409,7 +1356,7 @@ private struct SidebarRowHost: View {
         Divider()
         Button("Copy Name") { actions.copy(name) }
         Divider()
-        Button("Delete Remote Branch…", role: .destructive) { actions.deleteRemoteBranch(ref) }
+        Button("Delete Remote Branch…", role: .destructive) { actions.deleteBranch(ref) }
     }
 
     @ViewBuilder

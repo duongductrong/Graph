@@ -481,6 +481,7 @@ private struct RepositoryPrompts: View {
 
     var body: some View {
         toastLayer
+            .modifier(BranchManagementPrompts(store: store))
             .confirmationDialog("Local changes would be overwritten",
                                 isPresented: Binding(get: { store.pendingStashCheckout != nil },
                                                      set: { if !$0 { store.pendingStashCheckout = nil } }),
@@ -567,5 +568,58 @@ private struct RepositoryPrompts: View {
             }
         }
         .animation(.spring(duration: 0.35), value: store.toast)
+    }
+}
+
+private struct BranchManagementPrompts: ViewModifier {
+    @Bindable var store: RepositoryStore
+
+    private var deleteTitle: String {
+        guard let ref = store.branchToDelete else { return "" }
+        return ref.kind == .remoteBranch ? "Delete “\(ref.name)” from the remote?" : "Delete branch “\(ref.name)”?"
+    }
+
+    func body(content: Content) -> some View {
+        content
+            .alert("Rename Branch",
+                   isPresented: Binding(get: { store.branchToRename != nil }, set: { if !$0 { store.branchToRename = nil } }),
+                   presenting: store.branchToRename) { ref in
+                TextField("New name", text: $store.branchRenameDraft)
+                Button("Rename") {
+                    let new = store.branchRenameDraft.trimmingCharacters(in: .whitespaces).replacingOccurrences(of: " ", with: "-")
+                    guard !new.isEmpty, new != ref.name else { return }
+                    Task {
+                        await store.perform("Renaming branch…", success: "Renamed \(ref.name) to \(new)") {
+                            try await $0.renameBranch(ref.name, to: new)
+                        }
+                    }
+                }
+                Button("Cancel", role: .cancel) {}
+            } message: { ref in
+                Text("Renames the local branch “\(ref.name)”.")
+            }
+            .confirmationDialog(deleteTitle,
+                                isPresented: Binding(get: { store.branchToDelete != nil }, set: { if !$0 { store.branchToDelete = nil } }),
+                                titleVisibility: .visible, presenting: store.branchToDelete) { ref in
+                if ref.kind == .remoteBranch {
+                    Button("Delete Remote Branch", role: .destructive) {
+                        Task {
+                            await store.perform("Deleting remote branch…", success: "Deleted \(ref.name)") {
+                                try await $0.deleteRemoteBranch(ref.name)
+                            }
+                        }
+                    }
+                } else {
+                    Button("Delete", role: .destructive) { Task { await store.deleteBranch(ref, force: false) } }
+                    Button("Force Delete", role: .destructive) { Task { await store.deleteBranch(ref, force: true) } }
+                }
+                Button("Cancel", role: .cancel) {}
+            } message: { ref in
+                if ref.kind == .remoteBranch {
+                    Text("This removes the branch from the server for everyone who uses the remote.")
+                } else {
+                    Text("Force delete removes the branch even if it has unmerged commits.")
+                }
+            }
     }
 }
