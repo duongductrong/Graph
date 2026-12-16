@@ -112,6 +112,9 @@ and `RowControlButton` in `Components/RowControls.swift`.
   The index trades extra memory and initial sorting for fewer scans during interaction.
 - The sidebar uses a SwiftUI lazy stack. Above 2,000 refs a cancellable worker filters a snapshot.
   Only the current repository, versions, expansion state and query can publish results.
+  Each expanded section and remote branch group previews five items, with Show all / Show less
+  controls. Filtering bypasses previews; Select All reveals the full list before selecting.
+  Collapse and preview choices live in the repository session and survive tab switches.
   A cursor supports consecutive arrow presses. The branch switcher indexes by full ref name.
   Worktree, history, rebase and reflog pickers use a searchable lazy list above 100 entries.
   ASCII queries use byte search only when the candidate is ASCII too.

@@ -1,4 +1,6 @@
 import XCTest
+import SwiftUI
+import AppKit
 @testable import Graph
 
 @MainActor
@@ -139,6 +141,153 @@ final class SidebarVirtualizationTests: XCTestCase {
         ])
     }
 
+    func testSidebarButtonsCollapseBranchesAndToggleThePreview() async throws {
+        let store = RepositoryStore(repo: GitRepository(url: URL(fileURLWithPath: "/tmp/sidebar-buttons-test")))
+        store.refs = (0..<7).map { makeRef(.localBranch, "branch-\($0)") }
+        let state = store.sessionState.sidebar
+        let attribute = NSAccessibility.Attribute(rawValue: "AXEnhancedUserInterface")
+        let previous = NSApp.accessibilityAttributeValue(attribute) as? Bool ?? false
+        NSApp.accessibilitySetValue(true, forAttribute: attribute)
+        defer { NSApp.accessibilitySetValue(previous, forAttribute: attribute) }
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 284, height: 900),
+                              styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        let hosting = NSHostingView(rootView: SidebarView(store: store))
+        window.contentView = hosting
+        window.orderBack(nil)
+        defer { window.close() }
+
+        func find(_ identifier: String, in element: AnyObject?) -> AnyObject? {
+            guard let element else { return nil }
+            if element.accessibilityIdentifier?() == identifier { return element }
+            for child in element.accessibilityChildren?() ?? [] {
+                if let found = find(identifier, in: child as AnyObject) { return found }
+            }
+            return nil
+        }
+        func press(_ identifier: String, until changed: () -> Bool) async throws {
+            let deadline = Date().addingTimeInterval(3)
+            var pressed = false
+            repeat {
+                window.contentView?.layoutSubtreeIfNeeded()
+                window.contentView?.displayIfNeeded()
+                if !pressed, let button = find(identifier, in: window.contentView) {
+                    XCTAssertTrue(button.accessibilityPerformPress?() ?? false)
+                    pressed = true
+                }
+                if pressed && changed() { return }
+                try await Task.sleep(for: .milliseconds(20))
+            } while Date() < deadline
+            XCTFail("Sidebar button did not update state: \(identifier)")
+        }
+        try await press("sidebar-section:Branches") { !state.expansion.branches }
+        XCTAssertFalse(state.rows(for: store).contains { $0.id.hasPrefix("local:") })
+        try await press("sidebar-section:Branches") { state.expansion.branches }
+        try await press("sidebar-list-toggle:section:branches") { state.expansion.unlimitedLists.contains(.section(.branches)) }
+        XCTAssertEqual(state.rows(for: store).compactMap(\.selectionItem).count, 7)
+        try await press("sidebar-list-toggle:section:branches") { !state.expansion.unlimitedLists.contains(.section(.branches)) }
+        XCTAssertEqual(state.rows(for: store).compactMap(\.selectionItem).count, 5)
+
+        // Reusing the sidebar for another tab must replace the header's action, even when its title
+        // and expansion state are identical. The old action must not keep toggling the previous repo.
+        let other = RepositoryStore(repo: GitRepository(url: URL(fileURLWithPath: "/tmp/sidebar-other-buttons-test")))
+        other.refs = store.refs
+        hosting.rootView = SidebarView(store: other)
+        for _ in 0..<3 {
+            window.contentView?.layoutSubtreeIfNeeded()
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        try await press("sidebar-section:Branches") { !other.sessionState.sidebar.expansion.branches }
+        XCTAssertTrue(state.expansion.branches)
+    }
+
+    func testEveryListStartsWithFiveItemsAndAnIndependentShowAllAction() {
+        let count = 7
+        let refs = (0..<count).flatMap { i in
+            [makeRef(.localBranch, "branch-\(i)", current: i == 6), makeRef(.tag, "v\(i)")]
+                + (0..<count).map { makeRef(.remoteBranch, "remote-\(i)/branch-\($0)") }
+        }
+        let worktrees = (0..<count).map { GitWorktree(path: "/repo-\($0)", branch: "branch-\($0)", isMain: $0 == 0) }
+        let modules = (0..<count).map {
+            GitSubmodule(name: "module-\($0)", path: "module-\($0)", absolutePath: "/repo/module-\($0)",
+                         headSHA: "abc", state: .clean)
+        }
+        var expansion = SidebarExpansionState()
+        expansion.tags = true
+        expansion.submodules = true
+        expansion.expandedRemotes = Set((0..<count).map { "remote-\($0)" })
+        let rows = SidebarRowsBuilder.build(index: .build(refs: refs), stashes: (0..<count).map { makeStash($0, message: "WIP") },
+                                            worktrees: worktrees, submodules: modules, filter: "", expansion: expansion)
+        for section in [SidebarSection.branches, .worktrees, .submodules, .remotes, .tags, .stashes] {
+            XCTAssertTrue(rows.contains(.listToggle(.section(section), totalCount: count, isShowingAll: false)))
+        }
+        XCTAssertEqual(rows.filter { if case .localBranch = $0 { true } else { false } }.count, 5)
+        XCTAssertEqual(rows.filter { if case .worktree = $0 { true } else { false } }.count, 5)
+        XCTAssertEqual(rows.filter { if case .submodule = $0 { true } else { false } }.count, 5)
+        XCTAssertEqual(rows.filter { if case .remoteGroup = $0 { true } else { false } }.count, 5)
+        XCTAssertEqual(rows.filter { if case .remoteBranch = $0 { true } else { false } }.count, 25)
+        XCTAssertEqual(rows.filter { if case .tag = $0 { true } else { false } }.count, 5)
+        XCTAssertEqual(rows.filter { if case .stash = $0 { true } else { false } }.count, 5)
+        XCTAssertEqual(rows.compactMap(\.selectionItem).first, .branch(refs.first { $0.isCurrent }!))
+        XCTAssertEqual(Set(rows.map(\.id)).count, rows.count)
+        for i in 0..<5 {
+            XCTAssertTrue(rows.contains(.listToggle(.remote("remote-\(i)"), totalCount: count, isShowingAll: false)))
+        }
+    }
+
+    func testShowAllShowLessAndCollapseRefreshCachedRowsIndependently() {
+        let store = RepositoryStore(repo: GitRepository(url: URL(fileURLWithPath: "/tmp/sidebar-test")))
+        store.refs = (0..<8).flatMap { i in
+            [makeRef(.localBranch, "branch-\(i)"), makeRef(.remoteBranch, "origin/branch-\(i)")]
+        }
+        let state = store.sessionState.sidebar
+        state.expansion.expandedRemotes = ["origin"]
+        let preview = state.rows(for: store)
+        let key = state.key(for: store)
+        state.expansion.toggleListLimit(.section(.branches))
+        XCTAssertNotEqual(state.key(for: store), key)
+        let all = state.rows(for: store)
+        XCTAssertEqual(all.count, preview.count + 3)
+        XCTAssertTrue(all.contains(.listToggle(.section(.branches), totalCount: 8, isShowingAll: true)))
+        XCTAssertTrue(all.contains(.listToggle(.remote("origin"), totalCount: 8, isShowingAll: false)))
+        state.expansion.toggle(.branches)
+        XCTAssertFalse(state.rows(for: store).contains { $0.id.hasPrefix("local:") || $0.id == "list-toggle:section:branches" })
+        state.expansion.toggle(.branches)
+        XCTAssertEqual(state.rows(for: store), all)
+        state.expansion.toggleListLimit(.section(.branches))
+        XCTAssertEqual(state.rows(for: store), preview)
+        let footer = SidebarRow.listToggle(.section(.branches), totalCount: 8, isShowingAll: false)
+        XCTAssertNil(footer.batchKey)
+        XCTAssertNil(footer.selectionItem)
+    }
+
+    func testFilterFindsItemsBeyondPreviewAndRestoresLimitWhenCleared() {
+        let refs = (0..<8).flatMap { i in
+            [makeRef(.localBranch, "match-\(i)"), makeRef(.tag, "match-\(i)"),
+             makeRef(.remoteBranch, "remote-\(i)/match-\(i)")]
+        }
+        let index = SidebarRefIndex.build(refs: refs)
+        var expansion = SidebarExpansionState()
+        expansion.tags = true
+        let filtered = SidebarRowsBuilder.build(index: index, stashes: [], filter: "match", expansion: expansion)
+        XCTAssertEqual(filtered.compactMap(\.selectionItem).count, 24)
+        XCTAssertFalse(filtered.contains { if case .listToggle = $0 { true } else { false } })
+        let last = SidebarRowsBuilder.build(index: index, stashes: [], filter: "match-7", expansion: expansion)
+        XCTAssertEqual(last.compactMap(\.selectionItem).count, 3)
+        let preview = SidebarRowsBuilder.build(index: index, stashes: [], filter: "", expansion: expansion)
+        XCTAssertEqual(preview.compactMap(\.selectionItem).count, 10)
+        XCTAssertTrue(expansion.unlimitedLists.isEmpty)
+    }
+
+    func testPreviewBoundaryDoesNotOfferShowAll() {
+        for count in [0, 1, SidebarList.previewCount] {
+            let refs = (0..<count).map { makeRef(.localBranch, "branch-\($0)") }
+            let rows = SidebarRowsBuilder.build(index: .build(refs: refs), stashes: [], filter: "", expansion: .init())
+            XCTAssertFalse(rows.contains { if case .listToggle = $0 { true } else { false } })
+            XCTAssertEqual(rows.compactMap(\.selectionItem).count, count)
+        }
+    }
+
     func testLargeDatasetFlatteningProducesUniqueIDsAndStoreKeepsIndexInSync() {
         let store = RepositoryStore(repo: GitRepository(url: URL(fileURLWithPath: "/tmp/sidebar-test")))
         XCTAssertEqual(store.sidebarRefsVersion, 0)
@@ -165,9 +314,15 @@ final class SidebarVirtualizationTests: XCTestCase {
         expansion.expandedRemotes = ["fork", "origin", "pr"]
 
         let rows = SidebarRowsBuilder.build(index: store.sidebarRefs, stashes: store.stashes, filter: "", expansion: expansion)
-        // 6 section headers + 1 worktree hint + 300 locals + 3 remote groups + 1500 remote branches + 600 tags + 50 stashes = 2460
-        XCTAssertEqual(rows.count, 2460)
+        XCTAssertEqual(rows.count, 46)
         XCTAssertEqual(Set(rows.map(\.id)).count, rows.count)
+
+        expansion.unlimitedLists = [.section(.branches), .section(.tags), .section(.stashes),
+                                    .remote("fork"), .remote("origin"), .remote("pr")]
+        let allRows = SidebarRowsBuilder.build(index: store.sidebarRefs, stashes: store.stashes, filter: "", expansion: expansion)
+        // 2460 original rows + 6 Show less actions.
+        XCTAssertEqual(allRows.count, 2466)
+        XCTAssertEqual(Set(allRows.map(\.id)).count, allRows.count)
     }
 
     func testConfiguredRemotesWithoutBranchesStillRenderAndFilter() {
