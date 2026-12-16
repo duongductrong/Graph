@@ -343,6 +343,7 @@ struct SidebarView: View {
         .safeAreaInset(edge: .bottom, spacing: 0) {
             VStack(spacing: 0) {
                 SidebarBatchBar(store: store, onRequest: { requestBatch($0) })
+                SidebarUpdateNotice()
                 filterField
             }
         }
@@ -714,12 +715,59 @@ struct PlaceholderSidebarView: View {
         }
         .scrollContentBackground(.hidden)
         .disabled(true)
+        .safeAreaInset(edge: .bottom, spacing: 0) {
+            SidebarUpdateNotice()
+        }
     }
 
     private func row(_ title: String, systemImage: String) -> some View {
         WorkspaceRow(title: title, systemImage: systemImage, iconTint: nil, badge: 0,
                      isSelected: false, isWindowActive: false, shortcutHint: nil)
             .opacity(0.5)
+    }
+}
+
+// MARK: - App update
+
+private struct SidebarUpdateNotice: View {
+    @AppStorage(UpdateChannel.storageKey) private var channel = UpdateChannel.stable
+
+    var body: some View {
+        let updater = AppUpdater.shared
+        if let version = updater.availableVersion(for: channel) {
+            HStack(spacing: Spacing.m) {
+                Image(systemName: "arrow.down.to.line")
+                    .appFont(.heading, .medium)
+                    .foregroundStyle(.secondary)
+                    .frame(width: 22)
+                    .accessibilityHidden(true)
+
+                VStack(alignment: .leading, spacing: Spacing.xxs) {
+                    Text("Update available")
+                        .appFont(.control, .semibold)
+                        .fixedSize(horizontal: false, vertical: true)
+
+                    Text("Version \(version)")
+                        .appFont(.caption)
+                        .lineLimit(1)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .accessibilityElement(children: .combine)
+
+                Button("Update…", action: updater.checkForUpdates)
+                    .buttonStyle(.bordered)
+                    .buttonBorderShape(.capsule)
+                    .controlSize(.small)
+                    .fixedSize()
+                    .disabled(!updater.canCheckForUpdates)
+                    .help("Open the updater for Graph \(version)")
+            }
+            .padding(Spacing.m)
+            .glassCard(cornerRadius: Radius.card)
+            .padding(.horizontal, Spacing.l)
+            .padding(.top, Spacing.m)
+            .padding(.bottom, Spacing.xs)
+        }
     }
 }
 
