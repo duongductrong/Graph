@@ -273,6 +273,7 @@ struct GraphCommands: Commands {
                 )
             }
             .keyboardShortcut("w")
+            .disabled(showsCloseTab && (workspace ?? sharedWorkspace).activeTab?.isPinned == true)
 
             Button("Close Window") {
                 dismissWindow(id: "workspace")
@@ -290,7 +291,8 @@ struct GraphCommands: Commands {
         return isWorkspaceFocused && target.activeTab != nil && target.activeSheet == nil
     }
 
-    /// Routes a ⌘W key press aimed at the workspace window (or its sheet): the active tab, or the window once no tab is left.
+    /// Routes a ⌘W key press aimed at the workspace window (or its sheet): the active unpinned tab, or the window once no tab is left.
+    /// A pinned tab still consumes the event so the system Close item cannot close the window instead.
     /// Returns `false` for any other event so it continues to the menu, which closes other windows as usual.
     @MainActor
     static func handleCloseShortcut(_ event: NSEvent, workspace: WorkspaceStore) -> Bool {
@@ -345,8 +347,9 @@ struct GraphCommands: Commands {
         }
 
         if isWorkspaceKey {
-            if let activeID = workspace.activeTab?.id {
-                workspace.closeTab(activeID)
+            if let activeTab = workspace.activeTab {
+                guard !activeTab.isPinned else { return .none }
+                workspace.closeTab(activeTab.id)
                 return .closedTab
             }
             dismissWorkspaceWindow()

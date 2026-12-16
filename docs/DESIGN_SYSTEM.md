@@ -93,6 +93,11 @@ Dragging a tab lifts it (slight scale, material and shadow) and it follows the p
 group while the tabs it passes slide aside; the order is committed on drop. Reduce Motion drops the scale and slides.
 (`Layout` is taken by SwiftUI's protocol.)
 
+Pinned tabs hide their close button and ignore ⌘W; File → Close Tab is disabled for the active pin.
+Close Other Tabs and Close Tabs to the Right skip pins. The context menu offers Unpin and Close Tab for
+explicit removal; reopening that tab restores it unpinned. Closing the window keeps pins in the saved session.
+Tabs for removed worktrees or submodules are still cleaned up even when pinned.
+
 Row actions: Changes rows reserve a leading `Sizing.rowButton` (24 pt) slot for a native staging
 checkbox. Its checkmark reflects the Git index. Keep the checkbox accessible and the file name,
 status badge, and counts aligned in both sections. The glass square remains available for icon
