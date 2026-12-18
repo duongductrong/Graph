@@ -267,11 +267,18 @@ enum DiffSource: Hashable, Sendable, Codable {
     case staged(path: String)               // HEAD → index
     case commit(sha: String, path: String)  // sha^ → sha
     case compare(a: String, b: String, path: String, oldPath: String? = nil)
+    case snapshots(a: DiffSide, b: DiffSide)
 
     var path: String {
         switch self {
         case .workingTree(let p), .staged(let p), .commit(_, let p), .compare(_, _, let p, _): p
+        case .snapshots(_, let b): b.path
         }
+    }
+
+    var isObjectSnapshot: Bool {
+        if case .snapshots = self { return true }
+        return false
     }
 }
 

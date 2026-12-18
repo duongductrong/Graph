@@ -10,13 +10,13 @@ final class TempRepo {
     let repo: GitRepository
     let git: GitRunner
 
-    init(initialFiles: [String: String] = ["a.txt": "one\n"]) async throws {
+    init(initialFiles: [String: String] = ["a.txt": "one\n"], objectFormat: String? = nil) async throws {
         root = FileManager.default.temporaryDirectory.appendingPathComponent("graph-tests-\(UUID().uuidString)")
         dir = root.appendingPathComponent("work")
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         git = GitRunner(workingDirectory: dir)
         repo = GitRepository(url: dir)
-        try await git.run(["init", "-q", "-b", "main"])
+        try await git.run(["init", "-q", "-b", "main"] + (objectFormat.map { ["--object-format=\($0)"] } ?? []))
         try await git.run(["config", "user.name", "Tester"])
         try await git.run(["config", "user.email", "tester@example.com"])
         try await git.run(["config", "commit.gpgsign", "false"])

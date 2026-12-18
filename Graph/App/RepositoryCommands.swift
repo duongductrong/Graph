@@ -166,6 +166,8 @@ struct RepositoryCommands: Commands {
             Divider()
             Button("Rebase Current Branch onto…") { store?.presentRebaseOnto() }
                 .disabled(store?.status.branch == nil || store?.status.operation != nil)
+            Button("Preview Merge…") { store?.presentMergePreview() }
+                .disabled(store?.headSHA == nil)
             Menu("Apply Patch") {
                 Button("From File…") { run { await $0.applyPatchFile() } }
                 Button("From Clipboard") { run { await $0.applyPatchFromClipboard() } }

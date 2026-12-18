@@ -7,10 +7,12 @@ struct GitRepository: Sendable {
 
     var name: String { url.lastPathComponent }
 
-    init(url: URL) {
+    init(url: URL, gitExecutable: String = GitRunner.gitPath) {
         self.url = url
-        self.git = GitRunner(workingDirectory: url)
+        self.git = GitRunner(workingDirectory: url, executable: gitExecutable)
     }
+
+    var gitExecutable: String { git.executable }
 
     /// Resolves the top-level working tree for any folder inside a repository.
     static func open(_ folder: URL) async throws -> GitRepository {
@@ -90,6 +92,13 @@ struct GitRepository: Sendable {
     @discardableResult
     func rawData(_ args: [String], stdin: Data? = nil, allowedExitCodes: Set<Int32> = [0]) async throws -> Data {
         try await git.runData(args, stdin: stdin, allowedExitCodes: allowedExitCodes)
+    }
+
+    func rawResult(_ args: [String], stdin: Data? = nil, timeout: TimeInterval? = 60,
+                   maxOutputBytes: Int? = 32 * 1_048_576,
+                   environment: [String: String] = ["GIT_NO_LAZY_FETCH": "1"]) async throws -> GitCommandResult {
+        try await git.runResult(args, stdin: stdin, environment: environment,
+                                timeout: timeout, maxOutputBytes: maxOutputBytes)
     }
 
     func rawCancellable(_ args: [String], environment: [String: String] = [:], timeout: TimeInterval? = nil,
@@ -839,6 +848,8 @@ struct GitRepository: Sendable {
             else { args = ["show", "--format=", "--no-color", "-U\(context)", sha, "--", path] }
         case .compare(let a, let b, let path, _):
             args += [a, b, "--", path]
+        case .snapshots(let a, let b):
+            return try await snapshotDiffText(a: a, b: b, context: context, ignoreWhitespace: ignoreWhitespace)
         }
         return try await git.run(args)
     }

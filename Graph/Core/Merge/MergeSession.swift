@@ -153,19 +153,20 @@ enum MergeLoader {
 
 // MARK: - Aligned three-pane layout
 
-enum MergeCellKind: Sendable {
+enum MergeCellKind: Equatable, Sendable {
     case plain, conflict, addition, deletion, modification, resolved, marker, placeholder
     case markerOurs, markerBase, markerSeparator, markerTheirs
     case conflictOurs, conflictBase, conflictTheirs
 }
 
-struct MergeCell: Sendable {
+struct MergeCell: Equatable, Sendable {
     var number: Int?
     var text: String
     var kind: MergeCellKind
+    var syntax: [SyntaxSpan]? = nil
 }
 
-struct MergeRow: Identifiable, Sendable {
+struct MergeRow: Identifiable, Equatable, Sendable {
     let id: Int
     var a: MergeCell?
     var r: MergeCell?
@@ -175,7 +176,67 @@ struct MergeRow: Identifiable, Sendable {
     var lastOfHunk = false
 }
 
-struct MergeLayout: Sendable {
+/// Precomputed syntax spans for the sides of a conflicted file, built off the main thread.
+struct MergeFileSyntax: Equatable, Sendable {
+    let ours: [[SyntaxSpan]]?
+    let theirs: [[SyntaxSpan]]?
+    let base: [[SyntaxSpan]]?
+
+    static func cached(for session: MergeFileSession) -> MergeFileSyntax? {
+        guard SyntaxSettings.isEnabled else { return nil }
+        let oursLines = session.parsed.lines(side: .ours)
+        let theirsLines = session.parsed.lines(side: .theirs)
+        let firstLine = oursLines.first ?? theirsLines.first
+        guard let language = SyntaxLanguage.detect(path: session.path, firstLine: firstLine) else { return nil }
+
+        let cache = SyntaxCache.shared
+        let oursEntry = oursLines.isEmpty ? SyntaxCache.Entry(spans: nil) : cache.entry(for: SyntaxCache.key(lines: oursLines, language: language))
+        let theirsEntry = theirsLines.isEmpty ? SyntaxCache.Entry(spans: nil) : cache.entry(for: SyntaxCache.key(lines: theirsLines, language: language))
+        guard let oursEntry, let theirsEntry else { return nil }
+
+        var baseSpans: [[SyntaxSpan]]? = nil
+        if session.parsed.hunks.contains(where: { $0.base != nil }) {
+            var baseLines: [String] = []
+            for seg in session.parsed.segments {
+                switch seg {
+                case .common(let lines): baseLines.append(contentsOf: lines)
+                case .conflict(let h): baseLines.append(contentsOf: h.base ?? h.ours)
+                }
+            }
+            guard let baseEntry = cache.entry(for: SyntaxCache.key(lines: baseLines, language: language)) else { return nil }
+            baseSpans = baseEntry.spans
+        }
+        guard oursEntry.spans != nil || theirsEntry.spans != nil || baseSpans != nil else { return nil }
+        return MergeFileSyntax(ours: oursEntry.spans, theirs: theirsEntry.spans, base: baseSpans)
+    }
+
+    static func compute(for session: MergeFileSession) -> MergeFileSyntax? {
+        guard SyntaxSettings.isEnabled else { return nil }
+        let oursLines = session.parsed.lines(side: .ours)
+        let theirsLines = session.parsed.lines(side: .theirs)
+        let firstLine = oursLines.first ?? theirsLines.first
+        guard SyntaxLanguage.detect(path: session.path, firstLine: firstLine) != nil else { return nil }
+
+        let oursSpans = InspectionDocument.highlightLines(oursLines, path: session.path)
+        let theirsSpans = InspectionDocument.highlightLines(theirsLines, path: session.path)
+
+        var baseSpans: [[SyntaxSpan]]? = nil
+        if session.parsed.hunks.contains(where: { $0.base != nil }) {
+            var baseLines: [String] = []
+            for seg in session.parsed.segments {
+                switch seg {
+                case .common(let lines): baseLines.append(contentsOf: lines)
+                case .conflict(let h): baseLines.append(contentsOf: h.base ?? h.ours)
+                }
+            }
+            baseSpans = InspectionDocument.highlightLines(baseLines, path: session.path)
+        }
+        guard oursSpans != nil || theirsSpans != nil || baseSpans != nil else { return nil }
+        return MergeFileSyntax(ours: oursSpans, theirs: theirsSpans, base: baseSpans)
+    }
+}
+
+struct MergeLayout: Equatable, Sendable {
     var rows: [MergeRow] = []
     var hunkFirstRow: [Int: Int] = [:]
     var additions = 0
@@ -185,25 +246,33 @@ struct MergeLayout: Sendable {
 
     static let empty = MergeLayout()
 
-    static func build(_ s: MergeFileSession) -> MergeLayout {
+    static func build(_ s: MergeFileSession, syntax: MergeFileSyntax? = nil) -> MergeLayout {
         var layout = MergeLayout()
         layout.rows.reserveCapacity(s.parsed.segments.reduce(0) {
             if case .common(let l) = $1 { $0 + l.count } else { $0 + 4 }
         })
-        var an = 0, rn = 0, bn = 0
+        func span(_ lines: [[SyntaxSpan]]?, _ idx: Int) -> [SyntaxSpan]? {
+            guard let lines, lines.indices.contains(idx) else { return nil }
+            let s = lines[idx]
+            return s.isEmpty ? nil : s
+        }
+        var an = 0, rn = 0, bn = 0, baseIdx = 0
         for seg in s.parsed.segments {
             switch seg {
             case .common(let lines):
                 for l in lines {
-                    an += 1; rn += 1; bn += 1
+                    let spA = span(syntax?.ours, an)
+                    let spB = span(syntax?.theirs, bn) ?? spA
+                    an += 1; rn += 1; bn += 1; baseIdx += 1
                     layout.rows.append(MergeRow(id: layout.rows.count,
-                                                a: MergeCell(number: an, text: l, kind: .plain),
-                                                r: MergeCell(number: rn, text: l, kind: .plain),
-                                                b: MergeCell(number: bn, text: l, kind: .plain)))
+                                                a: MergeCell(number: an, text: l, kind: .plain, syntax: spA),
+                                                r: MergeCell(number: rn, text: l, kind: .plain, syntax: spA ?? spB),
+                                                b: MergeCell(number: bn, text: l, kind: .plain, syntax: spB)))
                 }
             case .conflict(let h):
                 let res = s.resolution(h.id)
-                let result = resultCells(h, res, s.fileLevel)
+                let result = resultCells(h, res, s.fileLevel,
+                                         oursBase: an, theirsBase: bn, baseStart: baseIdx, syntax: syntax)
                 let count = max(h.ours.count, h.theirs.count, result.count, 1)
                 layout.hunkFirstRow[h.id] = layout.rows.count
                 for k in 0..<count {
@@ -212,7 +281,7 @@ struct MergeLayout: Sendable {
                     let theirs = k < h.theirs.count ? h.theirs[k] : nil
                     if let o = ours {
                         let kind: MergeCellKind = theirs == nil ? .deletion : (theirs == o ? .conflict : .modification)
-                        row.a = MergeCell(number: an + k + 1, text: o, kind: kind)
+                        row.a = MergeCell(number: an + k + 1, text: o, kind: kind, syntax: span(syntax?.ours, an + k))
                         switch kind {
                         case .deletion: layout.deletions += 1
                         case .modification: layout.modifications += 1
@@ -223,7 +292,7 @@ struct MergeLayout: Sendable {
                     }
                     if let t = theirs {
                         let kind: MergeCellKind = ours == nil ? .addition : (ours == t ? .conflict : .modification)
-                        row.b = MergeCell(number: bn + k + 1, text: t, kind: kind)
+                        row.b = MergeCell(number: bn + k + 1, text: t, kind: kind, syntax: span(syntax?.theirs, bn + k))
                         if kind == .addition { layout.additions += 1 }
                     } else if k == 0, h.theirs.isEmpty, s.fileLevel != nil {
                         row.b = MergeCell(number: nil, text: "File deleted", kind: .placeholder)
@@ -236,35 +305,60 @@ struct MergeLayout: Sendable {
                     layout.rows.append(row)
                 }
                 an += h.ours.count; bn += h.theirs.count
+                baseIdx += (h.base ?? h.ours).count
                 rn += result.filter { $0.number != nil }.count
             }
         }
         return layout
     }
 
-    private static func resultCells(_ h: ConflictHunk, _ res: ConflictResolution, _ fileLevel: FileLevelConflict?) -> [MergeCell] {
+    private static func resultCells(_ h: ConflictHunk, _ res: ConflictResolution, _ fileLevel: FileLevelConflict?,
+                                    oursBase: Int, theirsBase: Int, baseStart: Int, syntax: MergeFileSyntax?) -> [MergeCell] {
+        func span(_ lines: [[SyntaxSpan]]?, _ idx: Int) -> [SyntaxSpan]? {
+            guard let lines, lines.indices.contains(idx) else { return nil }
+            let s = lines[idx]
+            return s.isEmpty ? nil : s
+        }
         if let fl = fileLevel {
             switch res {
             case .ours where fl.oursMissing, .theirs where fl.theirsMissing:
                 return [MergeCell(number: nil, text: "File will be deleted", kind: .placeholder)]
-            case .ours, .theirs:
-                let lines = res == .ours ? h.ours : h.theirs
-                return lines.map { MergeCell(number: 0, text: $0, kind: .resolved) }
+            case .ours:
+                return h.ours.enumerated().map { MergeCell(number: 0, text: $1, kind: .resolved, syntax: span(syntax?.ours, oursBase + $0)) }
+            case .theirs:
+                return h.theirs.enumerated().map { MergeCell(number: 0, text: $1, kind: .resolved, syntax: span(syntax?.theirs, theirsBase + $0)) }
             default:
                 return [MergeCell(number: nil, text: "Unresolved: choose A or B", kind: .placeholder)]
             }
         }
-        if let lines = h.lines(for: res) {
-            return lines.map { MergeCell(number: 0, text: $0, kind: .resolved) }
+        switch res {
+        case .ours:
+            return h.ours.enumerated().map { MergeCell(number: 0, text: $1, kind: .resolved, syntax: span(syntax?.ours, oursBase + $0)) }
+        case .theirs:
+            return h.theirs.enumerated().map { MergeCell(number: 0, text: $1, kind: .resolved, syntax: span(syntax?.theirs, theirsBase + $0)) }
+        case .oursThenTheirs:
+            let a = h.ours.enumerated().map { MergeCell(number: 0, text: $1, kind: .resolved, syntax: span(syntax?.ours, oursBase + $0)) }
+            let b = h.theirs.enumerated().map { MergeCell(number: 0, text: $1, kind: .resolved, syntax: span(syntax?.theirs, theirsBase + $0)) }
+            return a + b
+        case .theirsThenOurs:
+            let b = h.theirs.enumerated().map { MergeCell(number: 0, text: $1, kind: .resolved, syntax: span(syntax?.theirs, theirsBase + $0)) }
+            let a = h.ours.enumerated().map { MergeCell(number: 0, text: $1, kind: .resolved, syntax: span(syntax?.ours, oursBase + $0)) }
+            return b + a
+        case .base:
+            if let base = h.base {
+                return base.enumerated().map { MergeCell(number: 0, text: $1, kind: .resolved, syntax: span(syntax?.base, baseStart + $0)) }
+            }
+        case .unresolved:
+            break
         }
         var cells: [MergeCell] = [MergeCell(number: 0, text: h.oursLabel, kind: .markerOurs)]
-        cells += h.ours.map { MergeCell(number: 0, text: $0, kind: .conflictOurs) }
+        cells += h.ours.enumerated().map { MergeCell(number: 0, text: $1, kind: .conflictOurs, syntax: span(syntax?.ours, oursBase + $0)) }
         if let base = h.base {
             cells.append(MergeCell(number: 0, text: h.baseLabel ?? "base", kind: .markerBase))
-            cells += base.map { MergeCell(number: 0, text: $0, kind: .conflictBase) }
+            cells += base.enumerated().map { MergeCell(number: 0, text: $1, kind: .conflictBase, syntax: span(syntax?.base, baseStart + $0)) }
         }
         cells.append(MergeCell(number: 0, text: "", kind: .markerSeparator))
-        cells += h.theirs.map { MergeCell(number: 0, text: $0, kind: .conflictTheirs) }
+        cells += h.theirs.enumerated().map { MergeCell(number: 0, text: $1, kind: .conflictTheirs, syntax: span(syntax?.theirs, theirsBase + $0)) }
         cells.append(MergeCell(number: 0, text: h.theirsLabel, kind: .markerTheirs))
         return cells
     }
