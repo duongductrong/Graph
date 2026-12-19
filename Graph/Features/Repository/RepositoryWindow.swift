@@ -247,16 +247,7 @@ struct RepositoryContentView: View {
     private var detailWithInspector: some View {
         if inspectorStyle == .rightPanel {
             // Attached to the whole detail column (tab strip included) so the panel runs up to the toolbar.
-            workspaceDetail.inspector(isPresented: inspectorBinding) {
-                if let store {
-                    CommitInspectorHost(store: store)
-                        .inspectorColumnWidth(
-                            min: Sizing.commitInspectorWidth.min,
-                            ideal: Sizing.commitInspectorWidth.ideal,
-                            max: Sizing.commitInspectorWidth.max
-                        )
-                }
-            }
+            workspaceDetail.modifier(RightPanelInspectorModifier(store: store))
         } else {
             // A closed inspector still leaves a native divider that AppKit can drag open from the window edge.
             // Inline details must omit the inspector entirely, rather than just binding its presentation to false.
@@ -295,19 +286,81 @@ struct RepositoryContentView: View {
     private func isOpenInWorkspace(_ candidate: RepositoryStore) -> Bool {
         workspace.tabs.contains { $0.store === candidate }
     }
+}
+
+/// Owns the SwiftUI presentation binding while the right panel is mounted so teardown or remount
+/// callbacks cannot overwrite `store.showCommitInspector` when switching inspector styles.
+private struct RightPanelInspectorModifier: ViewModifier {
+    let store: RepositoryStore?
+    @AppStorage(CommitInspectorStyle.storageKey) private var inspectorStyleRaw = CommitInspectorStyle.rightPanel.rawValue
+    @State private var isPresented = false
+    @State private var isMounted = false
+    @State private var hasSynced = false
+    @State private var mountToken = 0
+
+    private var shouldPresent: Bool {
+        guard let store else { return false }
+        return store.isShowingHistory
+            && store.showCommitInspector
+            && store.hasSelectedCommit
+    }
+
+    func body(content: Content) -> some View {
+        content
+            .inspector(isPresented: inspectorBinding) {
+                if let store {
+                    CommitInspectorHost(store: store)
+                        .inspectorColumnWidth(
+                            min: Sizing.commitInspectorWidth.min,
+                            ideal: Sizing.commitInspectorWidth.ideal,
+                            max: Sizing.commitInspectorWidth.max
+                        )
+                }
+            }
+            .onAppear {
+                isMounted = true
+                let token = mountToken &+ 1
+                mountToken = token
+                // Apply after AppKit installs the split view item so remounting produces a clean false -> true edge.
+                DispatchQueue.main.async {
+                    guard isMounted, mountToken == token else { return }
+                    hasSynced = true
+                    setPresentation(shouldPresent)
+                }
+            }
+            .onDisappear {
+                isMounted = false
+                hasSynced = false
+                mountToken = mountToken &+ 1
+            }
+            .onChange(of: shouldPresent) { _, newValue in
+                guard hasSynced else { return }
+                setPresentation(newValue)
+            }
+    }
+
+    private func setPresentation(_ value: Bool) {
+        guard isPresented != value else { return }
+        // Disabling animation avoids overlapping AppKit collapse/expand transitions that leave
+        // the split item collapsed and write false back into `showCommitInspector`.
+        var transaction = Transaction()
+        transaction.disablesAnimations = true
+        withTransaction(transaction) {
+            isPresented = value
+        }
+    }
 
     private var inspectorBinding: Binding<Bool> {
         Binding(
-            get: {
-                guard let store else { return false }
-                return inspectorStyle == .rightPanel
-                    && store.isShowingHistory
-                    && store.showCommitInspector
-                    && store.hasSelectedCommit
-            },
+            get: { isPresented },
             set: { newValue in
-                if inspectorStyle == .rightPanel {
-                    store?.showCommitInspector = newValue
+                isPresented = newValue
+                guard hasSynced,
+                      isMounted,
+                      (CommitInspectorStyle(rawValue: inspectorStyleRaw) ?? .rightPanel) == .rightPanel,
+                      let store else { return }
+                if newValue != shouldPresent && store.isShowingHistory && store.hasSelectedCommit {
+                    store.showCommitInspector = newValue
                 }
             }
         )
