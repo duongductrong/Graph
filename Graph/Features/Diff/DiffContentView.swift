@@ -9,6 +9,7 @@ struct DiffContentView: View {
     let source: DiffSource
     let refreshToken: String
     var findTriggerToken: Int = 0
+    var isFindPresented: Binding<Bool>? = nil
     var fileID: String? = nil
     var changesSession: ChangesSessionState? = nil
     let hunkActions: ((HunkAction, HunkEntry, String) -> Void)?
@@ -21,6 +22,7 @@ struct DiffContentView: View {
     ///   - refreshToken: changing it reloads the diff in place (scroll position is kept).
     init(repo: GitRepository, source: DiffSource, refreshToken: String = "",
          findTriggerToken: Int = 0,
+         isFindPresented: Binding<Bool>? = nil,
          fileID: String? = nil,
          changesSession: ChangesSessionState? = nil,
          hunkActions: ((HunkAction, HunkEntry, String) -> Void)? = nil,
@@ -29,6 +31,7 @@ struct DiffContentView: View {
         self.source = source
         self.refreshToken = refreshToken
         self.findTriggerToken = findTriggerToken
+        self.isFindPresented = isFindPresented
         self.fileID = fileID
         self.changesSession = changesSession
         self.hunkActions = hunkActions
@@ -60,9 +63,14 @@ struct DiffContentView: View {
         )
     }
 
+    private var isFindBarVisible: Bool {
+        model.isFindPresented && !model.isShowingVisualOrBinary
+    }
+
     var body: some View {
         DiffBody(model: model, embedded: true, loadsOnAppear: changesSession == nil)
             .onAppear {
+                isFindPresented?.wrappedValue = isFindBarVisible
                 if let changesSession {
                     model.bindSession(repo: repo, source: source, fileID: fileID, refreshToken: refreshToken, changesSession: changesSession)
                 }
@@ -79,7 +87,16 @@ struct DiffContentView: View {
                 }
             }
             .onChange(of: findTriggerToken) { _, _ in model.openFind() }
-            .onDisappear { model.saveCurrentSessionState() }
+            .onChange(of: isFindBarVisible) { _, visible in isFindPresented?.wrappedValue = visible }
+            .onChange(of: isFindPresented?.wrappedValue) { _, presented in
+                if presented == false, model.isFindPresented {
+                    model.closeFind()
+                }
+            }
+            .onDisappear {
+                isFindPresented?.wrappedValue = false
+                model.saveCurrentSessionState()
+            }
     }
 }
 

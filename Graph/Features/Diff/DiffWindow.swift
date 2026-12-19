@@ -59,7 +59,7 @@ struct DiffWindow: View {
                 }
             }
             .inspector(isPresented: $showHistory) {
-                FileHistoryPanel(model: model, focusFilterToken: focusFilterToken) { dismiss() }
+                FileHistoryPanel(model: model, focusFilterToken: focusFilterToken)
                     .inspectorColumnWidth(min: 260, ideal: 300, max: 440)
             }
             .focusedSceneValue(\.diffWindowActions, DiffWindowCommandActions(
@@ -74,6 +74,15 @@ struct DiffWindow: View {
             .onChange(of: request) { _, r in
                 model.setSource(r.source, repo: GitRepository(url: URL(fileURLWithPath: r.repoPath)))
                 if r.showBlame { model.showBlame = true }
+            }
+            .escapeToClose {
+                if showInfo {
+                    showInfo = false
+                } else if model.isFindPresented && !model.isShowingVisualOrBinary {
+                    model.closeFind()
+                } else {
+                    dismiss()
+                }
             }
     }
 }

@@ -41,7 +41,6 @@ struct GraphApp: App {
         WindowGroup("Diff", id: "diff", for: DiffWindowRequest.self) { $request in
             if let request {
                 DiffWindow(request: request)
-                    .modifier(CloseWindowOnEscape())
                     .environment(\.appearance, appearance.snapshot)
                     .overlay(alignment: .bottom) {
                         ZoomHUDOverlay(message: appearance.zoomHUDMessage)
@@ -57,7 +56,6 @@ struct GraphApp: App {
         WindowGroup("Compare", id: "compare", for: CompareRequest.self) { $request in
             if let request {
                 CompareWindow(request: request)
-                    .modifier(CloseWindowOnEscape())
                     .environment(\.appearance, appearance.snapshot)
                     .overlay(alignment: .bottom) {
                         ZoomHUDOverlay(message: appearance.zoomHUDMessage)
@@ -73,7 +71,6 @@ struct GraphApp: App {
         #if DEBUG
         Window("Design System", id: DesignSystemWindow.id) {
             DesignSystemView()
-                .modifier(CloseWindowOnEscape())
                 .environment(\.appearance, appearance.snapshot)
         }
             .defaultSize(width: 900, height: 700)
@@ -82,7 +79,7 @@ struct GraphApp: App {
 }
 
 extension View {
-    /// Register a window-scoped cancel key even when no SwiftUI control has focus.
+    /// Registers a window-scoped Escape / cancel shortcut even when no SwiftUI control has focus.
     func escapeToClose(_ close: @escaping () -> Void) -> some View {
         background {
             Button("Close", action: close)
@@ -91,14 +88,6 @@ extension View {
                 .opacity(0)
                 .accessibilityHidden(true)
         }
-    }
-}
-
-private struct CloseWindowOnEscape: ViewModifier {
-    @Environment(\.dismiss) private var dismiss
-
-    func body(content: Content) -> some View {
-        content.escapeToClose { dismiss() }
     }
 }
 
