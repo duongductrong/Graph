@@ -156,8 +156,9 @@ enum ConflictParser {
         let nextTheirsCursor: Int
     }
 
-    /// Walks `lines` in lockstep with `expectedOurs` and `expectedTheirs` so any literal marker line
-    /// appearing before or inside a hunk resolves to the exact hunk boundaries produced by Git.
+    /// Walks `lines` against `expectedOurs` and `expectedTheirs` so any literal marker line
+    /// appearing before or inside a hunk resolves to the exact hunk boundaries produced by Git,
+    /// including when the file also contains non-conflicting auto-merged edits from either side.
     private static func parseGuided(
         _ lines: [String],
         expectedOurs: [String],
@@ -165,6 +166,14 @@ enum ConflictParser {
         trailingNewline: Bool,
         usesCRLF: Bool
     ) -> ParsedConflictFile? {
+        func canResync(cursor: Int, sync: Int, in target: [String], nextLineIndex: Int) -> Bool {
+            if sync == cursor { return true }
+            guard sync - cursor <= 32 else { return false }
+            if nextLineIndex == lines.count { return true }
+            if sync + 1 < target.count && lines[nextLineIndex] == target[sync + 1] { return true }
+            return markerLength(lines[nextLineIndex], "<") != nil
+        }
+
         var segments: [MergeSegment] = []
         var common: [String] = []
         var nextID = 0
@@ -174,11 +183,12 @@ enum ConflictParser {
 
         while i < lines.count {
             if let openSize = markerLength(lines[i], "<") {
-                // First, try interpreting lines[i] as a real conflict hunk whose ours/theirs match the stage cursors.
+                // (a) Prefer interpreting lines[i] as a real conflict hunk at the exact stage cursors.
                 if let match = matchGuidedHunk(
                     lines, from: i, markerSize: openSize, id: nextID,
                     expectedOurs: expectedOurs, oCursor: oCursor,
-                    expectedTheirs: expectedTheirs, tCursor: tCursor
+                    expectedTheirs: expectedTheirs, tCursor: tCursor,
+                    exact: true
                 ) {
                     if !common.isEmpty { segments.append(.common(common)); common = [] }
                     segments.append(.conflict(match.hunk))
@@ -190,18 +200,65 @@ enum ConflictParser {
                 }
             }
 
-            // Otherwise lines[i] must be an ordinary common line present in both sides at the current cursors.
-            guard oCursor < expectedOurs.count, tCursor < expectedTheirs.count,
-                  lines[i] == expectedOurs[oCursor], lines[i] == expectedTheirs[tCursor] else {
-                return nil
+            // (b) Exact common line present in both sides at the current cursors.
+            if oCursor < expectedOurs.count, tCursor < expectedTheirs.count,
+               lines[i] == expectedOurs[oCursor], lines[i] == expectedTheirs[tCursor] {
+                common.append(lines[i])
+                i += 1
+                oCursor += 1
+                tCursor += 1
+                continue
             }
-            common.append(lines[i])
+
+            if let openSize = markerLength(lines[i], "<") {
+                // (c) Retry matching a real conflict hunk after an auto-merged region on either side.
+                if let match = matchGuidedHunk(
+                    lines, from: i, markerSize: openSize, id: nextID,
+                    expectedOurs: expectedOurs, oCursor: oCursor,
+                    expectedTheirs: expectedTheirs, tCursor: tCursor,
+                    exact: false
+                ) {
+                    if !common.isEmpty { segments.append(.common(common)); common = [] }
+                    segments.append(.conflict(match.hunk))
+                    nextID += 1
+                    i = match.nextIndex
+                    oCursor = match.nextOursCursor
+                    tCursor = match.nextTheirsCursor
+                    continue
+                }
+            }
+
+            // (d) Auto-merged line outside a hunk (came from one side or follows an auto-merged deletion).
+            let line = lines[i]
+            if oCursor < expectedOurs.count, line == expectedOurs[oCursor] {
+                oCursor += 1
+                if tCursor < expectedTheirs.count,
+                   let tSync = expectedTheirs[tCursor...].firstIndex(of: line),
+                   canResync(cursor: tCursor, sync: tSync, in: expectedTheirs, nextLineIndex: i + 1) {
+                    tCursor = tSync + 1
+                }
+            } else if tCursor < expectedTheirs.count, line == expectedTheirs[tCursor] {
+                tCursor += 1
+                if oCursor < expectedOurs.count,
+                   let oSync = expectedOurs[oCursor...].firstIndex(of: line),
+                   canResync(cursor: oCursor, sync: oSync, in: expectedOurs, nextLineIndex: i + 1) {
+                    oCursor = oSync + 1
+                }
+            } else {
+                let oSync = oCursor < expectedOurs.count ? expectedOurs[oCursor...].firstIndex(of: line) : nil
+                let tSync = tCursor < expectedTheirs.count ? expectedTheirs[tCursor...].firstIndex(of: line) : nil
+                guard oSync != nil || tSync != nil else {
+                    return nil
+                }
+                if let oSync { oCursor = oSync + 1 }
+                if let tSync { tCursor = tSync + 1 }
+            }
+
+            common.append(line)
             i += 1
-            oCursor += 1
-            tCursor += 1
         }
 
-        guard oCursor == expectedOurs.count, tCursor == expectedTheirs.count else { return nil }
+        guard oCursor <= expectedOurs.count, tCursor <= expectedTheirs.count else { return nil }
         if !common.isEmpty { segments.append(.common(common)) }
         return ParsedConflictFile(segments: segments, trailingNewline: trailingNewline, usesCRLF: usesCRLF)
     }
@@ -214,7 +271,8 @@ enum ConflictParser {
         expectedOurs: [String],
         oCursor: Int,
         expectedTheirs: [String],
-        tCursor: Int
+        tCursor: Int,
+        exact: Bool
     ) -> GuidedCandidate? {
         // Find all separator (`===`) positions with matching markerSize after `start`.
         var sepPositions: [Int] = []
@@ -229,60 +287,109 @@ enum ConflictParser {
             j += 1
         }
 
+        var best: (candidate: GuidedCandidate, priority: Int, closeIndex: Int, skipCost: Int)?
+
         for sepIdx in sepPositions {
             // Try matching ours either directly (`start+1 ..< sepIdx`) or with a diff3 `|||||||` base block.
             let candidateBases: [Int?] = basePositions.filter { $0 > start && $0 < sepIdx }.map { Optional($0) } + [nil]
             for baseIdx in candidateBases {
                 let oursEnd = baseIdx ?? sepIdx
                 let oursSlice = Array(lines[(start + 1)..<oursEnd])
-                guard matchesPrefix(oursSlice, in: expectedOurs, at: oCursor) else { continue }
+                let oMatch: Int?
+                if exact {
+                    oMatch = matchesPrefix(oursSlice, in: expectedOurs, at: oCursor) ? oCursor : nil
+                } else {
+                    oMatch = findSubsequence(oursSlice, in: expectedOurs, from: oCursor)
+                }
+                guard let oMatch else { continue }
 
-                // Find closing `>>>` after `sepIdx` whose `theirs` matches `expectedTheirs` at `tCursor`.
+                // Find closing `>>>` after `sepIdx` whose `theirs` matches `expectedTheirs` at/after `tCursor`.
                 var k = sepIdx + 1
                 while k < lines.count {
                     if isMarker(lines[k], ">", count: markerSize) {
                         let theirsSlice = Array(lines[(sepIdx + 1)..<k])
-                        if matchesPrefix(theirsSlice, in: expectedTheirs, at: tCursor) {
-                            let nextO = oCursor + oursSlice.count
-                            let nextT = tCursor + theirsSlice.count
-                            // Verify the very next line (if not another opening marker) aligns with both cursors,
-                            // preventing a premature match on a literal `>>>>>>>` inside theirs.
+                        let tMatch: Int?
+                        if exact {
+                            tMatch = matchesPrefix(theirsSlice, in: expectedTheirs, at: tCursor) ? tCursor : nil
+                        } else {
+                            tMatch = findSubsequence(theirsSlice, in: expectedTheirs, from: tCursor)
+                        }
+                        if let tMatch {
+                            let nextO = oMatch + oursSlice.count
+                            let nextT = tMatch + theirsSlice.count
                             let nextIdx = k + 1
-                            let nextAligns: Bool
+
+                            let strongAlign: Bool
                             if nextIdx == lines.count {
-                                nextAligns = (nextO == expectedOurs.count && nextT == expectedTheirs.count)
+                                strongAlign = (nextO == expectedOurs.count && nextT == expectedTheirs.count)
                             } else if markerLength(lines[nextIdx], "<") != nil {
-                                nextAligns = true
+                                strongAlign = true
                             } else {
-                                nextAligns = nextO < expectedOurs.count && nextT < expectedTheirs.count
+                                strongAlign = nextO < expectedOurs.count && nextT < expectedTheirs.count
                                     && lines[nextIdx] == expectedOurs[nextO]
                                     && lines[nextIdx] == expectedTheirs[nextT]
                             }
-                            if nextAligns {
-                                let baseLines = baseIdx.map { Array(lines[($0 + 1)..<sepIdx]) }
-                                let baseLabel = baseIdx.map { label(lines[$0], markerSize) }
-                                let hunk = ConflictHunk(
-                                    id: id,
-                                    ours: oursSlice,
-                                    base: baseLines,
-                                    theirs: theirsSlice,
-                                    oursLabel: label(lines[start], markerSize),
-                                    baseLabel: baseLabel,
-                                    theirsLabel: label(lines[k], markerSize),
-                                    markerSize: markerSize
-                                )
-                                return GuidedCandidate(
-                                    hunk: hunk,
-                                    nextIndex: nextIdx,
-                                    nextOursCursor: nextO,
-                                    nextTheirsCursor: nextT
-                                )
+
+                            let weakAlign: Bool
+                            if nextIdx == lines.count {
+                                weakAlign = (nextO == expectedOurs.count || nextT == expectedTheirs.count)
+                            } else {
+                                weakAlign = (nextO < expectedOurs.count && lines[nextIdx] == expectedOurs[nextO])
+                                    || (nextT < expectedTheirs.count && lines[nextIdx] == expectedTheirs[nextT])
+                            }
+
+                            let priority = strongAlign ? 2 : (weakAlign ? 1 : 0)
+                            if priority > 0 && (exact || !oursSlice.isEmpty || !theirsSlice.isEmpty || strongAlign) {
+                                let skipCost = (oMatch - oCursor) + (tMatch - tCursor)
+                                let isBetter: Bool
+                                if let current = best {
+                                    if priority != current.priority {
+                                        isBetter = priority > current.priority
+                                    } else if k != current.closeIndex {
+                                        isBetter = k > current.closeIndex
+                                    } else {
+                                        isBetter = skipCost < current.skipCost
+                                    }
+                                } else {
+                                    isBetter = true
+                                }
+
+                                if isBetter {
+                                    let baseLines = baseIdx.map { Array(lines[($0 + 1)..<sepIdx]) }
+                                    let baseLabel = baseIdx.map { label(lines[$0], markerSize) }
+                                    let hunk = ConflictHunk(
+                                        id: id,
+                                        ours: oursSlice,
+                                        base: baseLines,
+                                        theirs: theirsSlice,
+                                        oursLabel: label(lines[start], markerSize),
+                                        baseLabel: baseLabel,
+                                        theirsLabel: label(lines[k], markerSize),
+                                        markerSize: markerSize
+                                    )
+                                    let candidate = GuidedCandidate(
+                                        hunk: hunk,
+                                        nextIndex: nextIdx,
+                                        nextOursCursor: nextO,
+                                        nextTheirsCursor: nextT
+                                    )
+                                    best = (candidate, priority, k, skipCost)
+                                }
                             }
                         }
                     }
                     k += 1
                 }
             }
+        }
+        return best?.candidate
+    }
+
+    private static func findSubsequence(_ needle: [String], in target: [String], from start: Int) -> Int? {
+        if needle.isEmpty { return start }
+        guard start + needle.count <= target.count else { return nil }
+        for offset in start...(target.count - needle.count) where matchesPrefix(needle, in: target, at: offset) {
+            return offset
         }
         return nil
     }

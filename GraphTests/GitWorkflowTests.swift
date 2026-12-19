@@ -1408,6 +1408,29 @@ final class CommitFilesTests: XCTestCase {
         XCTAssertTrue(originHeads.contains("refs/heads/team/topic"))
         XCTAssertTrue(teamHeads.contains("refs/heads/topic"))
     }
+
+    func testDiscardHandlesStagedAddedAndRenamedFilesWithExistingHead() async throws {
+        let t = try await TempRepo(initialFiles: ["a.txt": "original a\n", "b.txt": "original b\n"])
+        try t.write("a.txt", "modified a\n")
+        try t.write("new.txt", "brand new\n")
+        try await t.repo.stage(["a.txt", "new.txt"])
+        try await t.g("mv", "b.txt", "b_renamed.txt")
+
+        let before = try await t.repo.status()
+        XCTAssertEqual(before.staged.count, 3)
+
+        try await t.repo.discard(before.staged)
+
+        let after = try await t.repo.status()
+        XCTAssertTrue(after.staged.isEmpty)
+        XCTAssertTrue(after.unstaged.isEmpty)
+
+        let fm = FileManager.default
+        XCTAssertFalse(fm.fileExists(atPath: t.dir.appendingPathComponent("new.txt").path))
+        XCTAssertFalse(fm.fileExists(atPath: t.dir.appendingPathComponent("b_renamed.txt").path))
+        XCTAssertEqual(try String(contentsOf: t.dir.appendingPathComponent("a.txt"), encoding: .utf8), "original a\n")
+        XCTAssertEqual(try String(contentsOf: t.dir.appendingPathComponent("b.txt"), encoding: .utf8), "original b\n")
+    }
 }
 
 // MARK: - Process runner concurrency

@@ -1103,18 +1103,49 @@ struct GitRepository: Sendable {
 
     func discard(_ changes: [FileChange]) async throws {
         let submodules = Array(Set(changes.filter(\.isSubmodule).map(\.path))).sorted()
-        let untracked = Array(Set(changes.filter { !$0.isSubmodule && $0.status == .untracked }.map(\.path))).sorted()
-        let stagedTracked = Array(Set(changes.filter { !$0.isSubmodule && $0.status != .untracked && $0.staged }.map(\.path))).sorted()
-        let unstagedTracked = Array(Set(changes.filter { !$0.isSubmodule && $0.status != .untracked && !$0.staged }.map(\.path))).sorted()
+        let untracked = changes.filter { !$0.isSubmodule && $0.status == .untracked }.map(\.path)
+        let stagedAddedOrCopied = changes.filter { !$0.isSubmodule && $0.staged && ($0.status == .added || $0.status == .copied) }
+        let stagedRenamed = changes.filter { !$0.isSubmodule && $0.staged && $0.status == .renamed }
+        let stagedTrackedInHead = changes.filter {
+            !$0.isSubmodule && $0.staged && $0.status != .untracked && $0.status != .added && $0.status != .copied && $0.status != .renamed
+        }
+        let unstagedTracked = Array(Set(changes.filter { !$0.isSubmodule && !$0.staged && $0.status != .untracked }.map(\.path))).sorted()
 
-        if !stagedTracked.isEmpty {
-            if try await headSHA() != nil {
-                try await git.run(["checkout", "HEAD", "--"] + stagedTracked)
-            } else {
-                try await git.run(["rm", "--cached", "-f", "--"] + stagedTracked)
+        let hasStaged = !stagedAddedOrCopied.isEmpty || !stagedRenamed.isEmpty || !stagedTrackedInHead.isEmpty
+        let hasHead = hasStaged ? (try await headSHA() != nil) : false
+
+        var pathsToTrash = Set(untracked)
+        var handledPaths = Set<String>()
+
+        let stagedNewPaths = Array(Set(stagedAddedOrCopied.map(\.path) + stagedRenamed.map(\.path))).sorted()
+        if !stagedNewPaths.isEmpty {
+            try await git.run(["rm", "--cached", "-f", "--"] + stagedNewPaths)
+            handledPaths.formUnion(stagedNewPaths)
+            for change in stagedAddedOrCopied {
+                pathsToTrash.insert(change.path)
+            }
+            for change in stagedRenamed where change.path != change.oldPath {
+                pathsToTrash.insert(change.path)
             }
         }
-        let remainingUnstaged = unstagedTracked.filter { !stagedTracked.contains($0) }
+
+        var restoreFromHead = Set(stagedTrackedInHead.map(\.path))
+        for change in stagedRenamed {
+            if let oldPath = change.oldPath, !oldPath.isEmpty {
+                restoreFromHead.insert(oldPath)
+            }
+        }
+        handledPaths.formUnion(restoreFromHead)
+
+        if !restoreFromHead.isEmpty {
+            if hasHead {
+                try await git.run(["checkout", "HEAD", "--"] + restoreFromHead.sorted())
+            } else {
+                try await git.run(["rm", "--cached", "-f", "--"] + restoreFromHead.sorted())
+            }
+        }
+
+        let remainingUnstaged = unstagedTracked.filter { !handledPaths.contains($0) }
         if !remainingUnstaged.isEmpty {
             try await git.run(["checkout", "--"] + remainingUnstaged)
         }
@@ -1131,7 +1162,7 @@ struct GitRepository: Sendable {
             }
         }
         let fm = FileManager.default
-        for p in untracked {
+        for p in pathsToTrash.sorted() {
             let target = url.appendingPathComponent(p)
             guard fm.fileExists(atPath: target.path) else { continue }
             do {

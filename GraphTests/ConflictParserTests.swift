@@ -278,6 +278,111 @@ final class ConflictParserTests: XCTestCase {
         XCTAssertEqual(saved, theirsDoc)
     }
 
+    func testMergeLoaderResolvesLiteralMarkersWithAutoMergedChangesElsewhere() async throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("graph-automerged-markers-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        _ = try git(["init", "-q", "-b", "main"], in: dir)
+        let baseDoc = """
+        header = base
+        ctx-1
+        ctx-2
+        <<<<<<< HEAD
+        pre-hunk doc note
+        target = base
+        ctx-3
+        ctx-4
+        footer = base
+        """ + "\n"
+        try baseDoc.write(to: dir.appendingPathComponent("guide.md"), atomically: true, encoding: .utf8)
+        _ = try git(["add", "guide.md"], in: dir)
+        _ = try git(["commit", "-qm", "base"], in: dir)
+
+        let theirsDoc = """
+        header = base
+        ctx-1
+        ctx-2
+        <<<<<<< HEAD
+        pre-hunk doc note
+        target = theirs
+        >>>>>>> example
+        ctx-3
+        ctx-4
+        footer = topic-auto-merged
+        """ + "\n"
+        _ = try git(["checkout", "-q", "-b", "topic"], in: dir)
+        try theirsDoc.write(to: dir.appendingPathComponent("guide.md"), atomically: true, encoding: .utf8)
+        _ = try git(["commit", "-qam", "topic"], in: dir)
+
+        let oursDoc = """
+        header = main-auto-merged
+        ctx-1
+        ctx-2
+        <<<<<<< HEAD
+        pre-hunk doc note
+        ours intro
+        <<<<<<< HEAD
+        ours example body
+        ctx-3
+        ctx-4
+        footer = base
+        """ + "\n"
+        _ = try git(["checkout", "-q", "main"], in: dir)
+        try oursDoc.write(to: dir.appendingPathComponent("guide.md"), atomically: true, encoding: .utf8)
+        _ = try git(["commit", "-qam", "main"], in: dir)
+
+        let (code, _) = try git(["merge", "topic"], in: dir)
+        XCTAssertNotEqual(code, 0)
+
+        let repo = GitRepository(url: dir)
+        var session = try await MergeLoader.load(repo: repo, path: "guide.md")
+        XCTAssertEqual(session.hunks.count, 1)
+
+        let expectedTheirs = """
+        header = main-auto-merged
+        ctx-1
+        ctx-2
+        <<<<<<< HEAD
+        pre-hunk doc note
+        target = theirs
+        >>>>>>> example
+        ctx-3
+        ctx-4
+        footer = topic-auto-merged
+        """ + "\n"
+        let expectedOurs = """
+        header = main-auto-merged
+        ctx-1
+        ctx-2
+        <<<<<<< HEAD
+        pre-hunk doc note
+        ours intro
+        <<<<<<< HEAD
+        ours example body
+        ctx-3
+        ctx-4
+        footer = topic-auto-merged
+        """ + "\n"
+
+        // Choosing Theirs must preserve both auto-merged edits and the pre-hunk literal marker,
+        // without leaving any real conflict marker or swallowing pre-hunk prose.
+        session.resolutions[0] = .theirs
+        XCTAssertEqual(session.parsed.compose(session.resolutions), expectedTheirs)
+
+        // Choosing Ours must preserve both auto-merged edits, the pre-hunk literal marker, and the in-hunk literal marker.
+        session.resolutions[0] = .ours
+        XCTAssertEqual(session.parsed.compose(session.resolutions), expectedOurs)
+
+        // Stage Theirs and verify disk matches verbatim with no remaining conflict.
+        session.resolutions[0] = .theirs
+        try await MergeLoader.finish(session, repo: repo)
+        let saved = try String(contentsOf: dir.appendingPathComponent("guide.md"), encoding: .utf8)
+        XCTAssertEqual(saved, expectedTheirs)
+        let status = try await repo.status()
+        XCTAssertTrue(status.conflicted.isEmpty)
+    }
+
     func testNonUTF8ConflictPreservesLatin1BytesAndRebaseMergeHeads() async throws {
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent("graph-latin1-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
