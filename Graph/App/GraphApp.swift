@@ -8,6 +8,10 @@ struct GraphApp: App {
     @State private var workspace = WorkspaceStore.shared
     @State private var appearance = AppearanceStore.shared
 
+    init() {
+        QuickLaunchStore.registerBundleResolver { NSWorkspace.shared.urlForApplication(withBundleIdentifier: $0) }
+    }
+
     var body: some Scene {
         // The first scene is the one opened at launch (and on a Dock click with no windows open): the tabbed
         // workspace, which restores the previous session or starts on a New Tab picker.

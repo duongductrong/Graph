@@ -13,6 +13,7 @@ struct DiffWindow: View {
         self.request = request
         let repo = GitRepository(url: URL(fileURLWithPath: request.repoPath))
         _model = State(initialValue: DiffViewModel(repo: repo, source: request.source, showBlame: request.showBlame))
+        _showHistory = State(initialValue: !request.source.isObjectSnapshot)
     }
 
     var body: some View {
@@ -42,6 +43,7 @@ struct DiffWindow: View {
                         }
                         .pointingHandCursor()
                         .help("Show Blame Annotations (⌥⌘B)")
+                        .disabled(model.source.isObjectSnapshot)
                     }
                     Button { showInfo.toggle() } label: {
                         Label("Info", systemImage: "info.circle")
@@ -56,6 +58,7 @@ struct DiffWindow: View {
                     }
                     .pointingHandCursor()
                     .help("Show File History (⇧⌘B)")
+                    .disabled(model.source.isObjectSnapshot)
                 }
             }
             .inspector(isPresented: $showHistory) {
@@ -65,14 +68,15 @@ struct DiffWindow: View {
             .focusedSceneValue(\.diffWindowActions, DiffWindowCommandActions(
                 currentMode: model.mode,
                 setMode: { model.mode = $0 },
-                toggleHistory: { showHistory.toggle() },
+                toggleHistory: { if !model.source.isObjectSnapshot { showHistory.toggle() } },
                 toggleInfo: { showInfo.toggle() },
-                toggleBlame: { model.showBlame.toggle() },
+                toggleBlame: { if !model.source.isObjectSnapshot { model.showBlame.toggle() } },
                 focusFind: { model.openFind() },
-                focusFilter: { showHistory = true; focusFilterToken += 1 }
+                focusFilter: { if !model.source.isObjectSnapshot { showHistory = true; focusFilterToken += 1 } }
             ))
             .onChange(of: request) { _, r in
                 model.setSource(r.source, repo: GitRepository(url: URL(fileURLWithPath: r.repoPath)))
+                if r.source.isObjectSnapshot { showHistory = false; model.showBlame = false }
                 if r.showBlame { model.showBlame = true }
             }
             .escapeToClose {
