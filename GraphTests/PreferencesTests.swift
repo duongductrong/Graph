@@ -245,6 +245,54 @@ final class PreferencesTests: XCTestCase {
         XCTAssertNotNil(Palette.findCurrentMatchNS.usingColorSpace(.sRGB))
     }
 
+    func testShortcutRecorderLeavesItsOwnClicksToTheButtonAndStopsMonitoringWhenDisabled() throws {
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 400, height: 200),
+                              styleMask: .borderless, backing: .buffered, defer: false)
+        let recorder = ShortcutHostWindowReader.ReaderView(frame: NSRect(x: 100, y: 80, width: 160, height: 30))
+        window.contentView?.addSubview(recorder)
+        var cancellations = 0
+        recorder.onClickOutside = { cancellations += 1 }
+        defer { recorder.setRecording(false) }
+        recorder.setRecording(true)
+        RunLoop.main.run(until: Date().addingTimeInterval(0.2))
+
+        for type: NSEvent.EventType in [.leftMouseDown, .rightMouseDown] {
+            let event = try recorderMouseEvent(type, in: window, at: NSPoint(x: 150, y: 90))
+            NSApp.sendEvent(event)
+        }
+        XCTAssertEqual(cancellations, 0, "The button must retain its recording state until its own action toggles it off")
+
+        cancellations = 0
+        recorder.setRecording(false)
+        NSApp.sendEvent(try recorderMouseEvent(.leftMouseDown, in: window, at: NSPoint(x: 20, y: 20)))
+        XCTAssertEqual(cancellations, 0, "Stopping recording must remove the mouse monitor")
+    }
+
+    func testShortcutRecorderCancelsForOutsideClicksAndClicksInAnotherWindow() throws {
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 400, height: 200),
+                              styleMask: .borderless, backing: .buffered, defer: false)
+        let otherWindow = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 400, height: 200),
+                                   styleMask: .borderless, backing: .buffered, defer: false)
+        let recorder = ShortcutHostWindowReader.ReaderView(frame: NSRect(x: 100, y: 80, width: 160, height: 30))
+        window.contentView?.addSubview(recorder)
+        var cancellations = 0
+        recorder.onClickOutside = { cancellations += 1 }
+        defer { recorder.setRecording(false) }
+        recorder.setRecording(true)
+        RunLoop.main.run(until: Date().addingTimeInterval(0.2))
+
+        NSApp.sendEvent(try recorderMouseEvent(.leftMouseDown, in: window, at: NSPoint(x: 20, y: 20)))
+        XCTAssertEqual(cancellations, 1)
+        NSApp.sendEvent(try recorderMouseEvent(.rightMouseDown, in: otherWindow, at: NSPoint(x: 150, y: 90)))
+        XCTAssertEqual(cancellations, 2, "Coordinates inside the recorder in a different window still count as outside")
+    }
+
+    private func recorderMouseEvent(_ type: NSEvent.EventType, in window: NSWindow, at point: NSPoint) throws -> NSEvent {
+        try XCTUnwrap(NSEvent.mouseEvent(with: type, location: point, modifierFlags: [],
+            timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
+            context: nil, eventNumber: 0, clickCount: 1, pressure: 1))
+    }
+
     func testSettingsWindowControllerConfiguresFrameAutosaveName() {
         let frameKey = "NSWindow Frame \(SettingsWindowController.frameAutosaveName)"
         let previousSavedFrame = UserDefaults.standard.string(forKey: frameKey)

@@ -9,7 +9,6 @@ struct ShortcutRecorderView: View {
     @State private var isRecording = false
     @State private var hostWindow: NSWindow?
     @State private var keyMonitor: Any?
-    @State private var mouseMonitor: Any?
     @State private var resignObserver: NSObjectProtocol?
 
     var body: some View {
@@ -37,7 +36,11 @@ struct ShortcutRecorderView: View {
             .help("Click, then press a key combination with ⌘, ⌥, or ⌃. Press Esc to cancel.")
             .accessibilityLabel("Quick Commit global shortcut")
             .accessibilityValue(isRecording ? "Recording shortcut" : shortcut.displayString)
-            .background(ShortcutHostWindowReader(window: $hostWindow))
+            .background(ShortcutHostWindowReader(
+                window: $hostWindow,
+                isRecording: isRecording,
+                onClickOutside: stopRecording
+            ))
 
             if shortcut != .defaultQuickCommit {
                 Button("Reset") {
@@ -80,15 +83,6 @@ struct ShortcutRecorderView: View {
             return nil
         }
 
-        // Clicking elsewhere cancels recording after a short grace window for the activation click itself.
-        let startedAt = ProcessInfo.processInfo.systemUptime
-        mouseMonitor = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown]) { event in
-            if ProcessInfo.processInfo.systemUptime - startedAt > 0.15 {
-                stopRecording()
-            }
-            return event
-        }
-
         if let activeWindow {
             resignObserver = NotificationCenter.default.addObserver(
                 forName: NSWindow.didResignKeyNotification,
@@ -108,10 +102,6 @@ struct ShortcutRecorderView: View {
             NSEvent.removeMonitor(keyMonitor)
             self.keyMonitor = nil
         }
-        if let mouseMonitor {
-            NSEvent.removeMonitor(mouseMonitor)
-            self.mouseMonitor = nil
-        }
         if let resignObserver {
             NotificationCenter.default.removeObserver(resignObserver)
             self.resignObserver = nil
@@ -119,8 +109,10 @@ struct ShortcutRecorderView: View {
     }
 }
 
-private struct ShortcutHostWindowReader: NSViewRepresentable {
+struct ShortcutHostWindowReader: NSViewRepresentable {
     @Binding var window: NSWindow?
+    var isRecording: Bool
+    var onClickOutside: () -> Void
 
     func makeNSView(context: Context) -> ReaderView {
         let view = ReaderView()
@@ -132,14 +124,48 @@ private struct ShortcutHostWindowReader: NSViewRepresentable {
         return view
     }
 
-    func updateNSView(_ nsView: ReaderView, context: Context) {}
+    func updateNSView(_ nsView: ReaderView, context: Context) {
+        nsView.onClickOutside = onClickOutside
+        nsView.setRecording(isRecording)
+    }
+
+    static func dismantleNSView(_ nsView: ReaderView, coordinator: ()) {
+        nsView.setRecording(false)
+        nsView.onClickOutside = nil
+    }
 
     final class ReaderView: NSView {
         var onWindowChange: ((NSWindow?) -> Void)?
+        var onClickOutside: (() -> Void)?
+        private var mouseMonitor: Any?
 
         override func viewDidMoveToWindow() {
             super.viewDidMoveToWindow()
             onWindowChange?(window)
+        }
+
+        func setRecording(_ recording: Bool) {
+            if !recording {
+                if let mouseMonitor { NSEvent.removeMonitor(mouseMonitor) }
+                mouseMonitor = nil
+                return
+            }
+            guard mouseMonitor == nil else { return }
+            let startedAt = ProcessInfo.processInfo.systemUptime
+            mouseMonitor = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown]) { [weak self] event in
+                guard let self, ProcessInfo.processInfo.systemUptime - startedAt > 0.15 else { return event }
+                // The button handles its own click; cancelling here would make its action start recording again.
+                if event.window === self.window,
+                   self.bounds.contains(self.convert(event.locationInWindow, from: nil)) {
+                    return event
+                }
+                self.onClickOutside?()
+                return event
+            }
+        }
+
+        deinit {
+            if let mouseMonitor { NSEvent.removeMonitor(mouseMonitor) }
         }
     }
 }

@@ -722,6 +722,13 @@ final class QuickCommitModel {
     @discardableResult
     func undoLastCommit(confirmedPublished: Bool = false) async -> Bool {
         guard let repo = activeRepo, canUndoLastCommit else { return false }
+        // Keep a second Undo from checking the same HEAD while this check is suspended.
+        isCommitting = true
+        committingLabel = "Undoing…"
+        defer {
+            isCommitting = false
+            committingLabel = ""
+        }
         if !confirmedPublished, (try? await repo.isHeadPublished()) == true {
             confirmUndoPublishedCommit = true
             return false
@@ -731,13 +738,6 @@ final class QuickCommitModel {
         errorMessage = nil
         statusBanner = nil
         lastActionWasCommit = false
-        isCommitting = true
-        committingLabel = "Undoing…"
-        defer {
-            isCommitting = false
-            committingLabel = ""
-        }
-
         do {
             let restored = try await repo.undoLastCommit()
             if hasDraftText && combinedMessage != amendPrefilledMessage {

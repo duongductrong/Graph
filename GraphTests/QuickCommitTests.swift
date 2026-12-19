@@ -323,6 +323,42 @@ final class QuickCommitModelTests: XCTestCase {
         XCTAssertEqual(headSubject, "initial")
     }
 
+    func testOverlappingUndoDoesNotUndoPublishedParent() async throws {
+        let temp = try await TempRepo(initialFiles: ["a.txt": "one\n"])
+        try temp.write("a.txt", "two\n")
+        try await temp.commitAll("published parent")
+        _ = try await temp.addRemote(push: true)
+        let publishedHead = try await temp.repo.headSHA()
+        try temp.write("a.txt", "three\n")
+        try await temp.commitAll("local commit")
+
+        let model = QuickCommitModel()
+        model.autoGenerateEnabled = { false }
+        model.closeAfterCommit = { false }
+        model.onDidMutateRepo = nil
+        model.load(explicitRepoURL: temp.dir, candidateURLs: [temp.dir])
+        try await waitUntil { model.headSHA != nil && !model.isLoadingStatus }
+
+        let first = Task { await model.undoLastCommit() }
+        let second = Task { await model.undoLastCommit() }
+        let results = await [first.value, second.value]
+
+        XCTAssertEqual(results.filter { $0 }.count, 1)
+        let head = try await temp.repo.headSHA()
+        XCTAssertEqual(head, publishedHead)
+        XCTAssertNil(model.errorMessage)
+        XCTAssertFalse(model.isCommitting)
+        XCTAssertTrue(model.canUndoLastCommit)
+
+        let blockedUndo = await model.undoLastCommit()
+        XCTAssertFalse(blockedUndo)
+        XCTAssertTrue(model.confirmUndoPublishedCommit)
+        let unchangedHead = try await temp.repo.headSHA()
+        XCTAssertEqual(unchangedHead, publishedHead)
+        XCTAssertFalse(model.isCommitting)
+        XCTAssertTrue(model.canUndoLastCommit)
+    }
+
     func testUndoPublishedCommitAndAmendForcePushRequireExplicitConfirmation() async throws {
         let temp = try await TempRepo(initialFiles: ["a.txt": "one\n"])
         _ = try await temp.addRemote(push: true)
