@@ -184,6 +184,23 @@ struct CommitGraphView: View {
         )
         let cols = columns(isSearching: projection.isSearching || isServerMode)
 
+        graphContent(projection: projection, cols: cols, isServerMode: isServerMode)
+            .modifier(BranchMoveConfirmation(pending: $pendingBranchMove, store: store))
+            .modifier(CommitGraphAlerts(
+                namePrompt: namePrompt,
+                showNamePrompt: $showNamePrompt,
+                nameInput: $nameInput,
+                onCommitNamePrompt: commitNamePrompt,
+                showDetachConfirm: $showDetachConfirm,
+                detachTarget: detachTarget,
+                showHardReset: $showHardReset,
+                hardResetTarget: hardResetTarget,
+                publishedResetTarget: $publishedResetTarget,
+                store: store
+            ))
+    }
+
+    private func graphContent(projection: CommitGraphProjection, cols: ColumnLayout, isServerMode: Bool) -> some View {
         VStack(spacing: 0) {
             headerBar(displayedCount: projection.commits.count, totalCount: rows.count, isSearching: projection.isSearching || isServerMode)
             if isServerMode || (!store.searchText.trimmingCharacters(in: .whitespaces).isEmpty && rows.count >= HistorySettings.limit()) {
@@ -248,46 +265,6 @@ struct CommitGraphView: View {
                 store.branchFilter = nil
             }
         }
-        .alert(namePrompt?.title ?? "", isPresented: $showNamePrompt) {
-            TextField("Name", text: $nameInput)
-            Button("Create") { commitNamePrompt() }
-            Button("Cancel", role: .cancel) {}
-        } message: {
-            Text(namePrompt?.message ?? "")
-        }
-        .alert("Check Out Commit?", isPresented: $showDetachConfirm) {
-            Button("Check Out") {
-                if let c = detachTarget { Task { await store.checkout(.detached(c.id)) } }
-            }
-            Button("Cancel", role: .cancel) {}
-        } message: {
-            Text("This detaches HEAD at \(detachTarget?.shortID ?? ""). Commits you make there belong to no branch until you create one.")
-        }
-        .alert("Hard Reset?", isPresented: $showHardReset) {
-            Button("Reset Hard", role: .destructive) {
-                if let c = hardResetTarget {
-                    Task { await store.reset(to: c.id, mode: "--hard") }
-                }
-            }
-            Button("Cancel", role: .cancel) {}
-        } message: {
-            Text("This moves the current branch to \(hardResetTarget?.shortID ?? "") and discards all uncommitted changes. You can recover the previous commit from Reflog.")
-        }
-        .alert("Reset Published Branch?", isPresented: Binding(
-            get: { publishedResetTarget != nil },
-            set: { if !$0 { publishedResetTarget = nil } }
-        )) {
-            Button("Reset Branch", role: .destructive) {
-                if let target = publishedResetTarget {
-                    Task { await store.reset(to: target.sha, mode: target.mode) }
-                }
-                publishedResetTarget = nil
-            }
-            Button("Cancel", role: .cancel) { publishedResetTarget = nil }
-        } message: {
-            Text("\(publishedResetTarget?.modeLabel ?? "Reset") reset moves the published branch to \(publishedResetTarget?.shortID ?? ""), rewriting pushed history. Pushing afterward will require a force push.")
-        }
-        .modifier(BranchMoveConfirmation(pending: $pendingBranchMove, store: store))
     }
 
     // MARK: Header bar
@@ -791,6 +768,7 @@ struct CommitGraphView: View {
                 showDetachConfirm = true
             },
             onCheckoutBadge: { checkout($0, on: $1) },
+            onBranchBadgeAction: { performBranchBadgeAction($0, on: $1) },
             onCreateBranch: { prompt(.branch, $0) },
             onCreateTag: { prompt(.tag, $0) },
             onCherryPick: { commit in
@@ -801,6 +779,7 @@ struct CommitGraphView: View {
                 let sha = commit.id
                 run("Reverting…", success: "Reverted \(commit.shortID)") { try await $0.revert(sha) }
             },
+            onReviewMerge: { store.presentMergeReview(.commit($0.id)) },
             onReset: { commit, mode in
                 requestNonHardReset(sha: commit.id, shortID: commit.shortID, mode: mode)
             },
@@ -950,6 +929,46 @@ struct CommitGraphView: View {
             showDetachConfirm = true
         case .head:
             break
+        }
+    }
+
+    private func performBranchBadgeAction(_ action: BranchBadgeAction, on branch: GitRef) {
+        guard let ref = store.refs.first(where: { $0.id == branch.id }) else { return }
+        let name = ref.name
+        switch action {
+        case .checkout:
+            if ref.kind == .remoteBranch {
+                Task { await store.checkoutRemoteBranch(ref) }
+            } else if !ref.isCurrent {
+                Task { await store.checkout(.local(name)) }
+            }
+        case .worktree:
+            if ref.kind == .remoteBranch {
+                store.reviewInNewWorktree(ref)
+            } else if ref.isCheckedOutElsewhere, let path = ref.worktreePath {
+                store.openWorktree(at: path)
+            } else if !ref.isCurrent {
+                store.presentNewWorktree(.branch(name))
+            }
+        case .merge:
+            guard !ref.isCurrent else { return }
+            Task { await store.merge(name) }
+        case .previewMerge:
+            store.presentMergePreview(source: ref.fullName)
+        case .rebase:
+            guard !ref.isCurrent else { return }
+            Task { await store.rebase(onto: name) }
+        case .compare:
+            guard let head = store.headSHA else { return }
+            store.openCompare(baseRef: ref.fullName, baseLabel: name, targetRef: "HEAD",
+                              targetLabel: store.status.branch ?? String(head.prefix(8)), mode: .threeDot)
+        case .rename:
+            store.presentRenameBranch(ref)
+        case .push:
+            Task { await store.push(setUpstream: name) }
+        case .delete:
+            guard !ref.isCurrent, !ref.isCheckedOutElsewhere else { return }
+            store.branchToDelete = ref
         }
     }
 
@@ -1194,11 +1213,13 @@ private struct SidebarSelectionWatcher: View {
 /// hundreds of SwiftUI `Button`s inside a `Menu` on every tab switch or ref reload.
 private struct BranchFilterMenu: View {
     let store: RepositoryStore
+    @State private var searching = false
 
     var body: some View {
         let isFiltered = store.branchFilter != nil
         Button {
-            presentMenu()
+            if store.sidebarRefs.locals.count > RefNameList.menuLimit { searching = true }
+            else { presentMenu() }
         } label: {
             HStack(spacing: Spacing.s) {
                 Image(systemName: "arrow.triangle.branch")
@@ -1223,6 +1244,13 @@ private struct BranchFilterMenu: View {
         .buttonStyle(.plain)
         .fixedSize(horizontal: false, vertical: true)
         .pointingHandCursor()
+        .popover(isPresented: $searching) {
+            RefNameList(names: store.sidebarRefs.locals.map(\.ref.name), selected: store.branchFilter,
+                        clearTitle: "All Branches") { name in
+                store.branchFilter = name
+                searching = false
+            }
+        }
         .help(store.branchFilter.map { "Filtered by branch “\($0)”" } ?? "Filter by branch")
     }
 
@@ -1427,5 +1455,61 @@ private struct RemoteBranchesButton: View {
               : (isOn ? "Hide Remote Branches" : "Show Remote Branches"))
         .accessibilityLabel("Show Remote Branches")
         .accessibilityValue(isOn ? "On" : "Off")
+    }
+}
+
+private struct CommitGraphAlerts: ViewModifier {
+    let namePrompt: NamePrompt?
+    @Binding var showNamePrompt: Bool
+    @Binding var nameInput: String
+    let onCommitNamePrompt: () -> Void
+    @Binding var showDetachConfirm: Bool
+    let detachTarget: Commit?
+    @Binding var showHardReset: Bool
+    let hardResetTarget: Commit?
+    @Binding var publishedResetTarget: PublishedResetPrompt?
+    let store: RepositoryStore
+
+    func body(content: Content) -> some View {
+        content
+            .alert(namePrompt?.title ?? "", isPresented: $showNamePrompt) {
+                TextField("Name", text: $nameInput)
+                Button("Create") { onCommitNamePrompt() }
+                Button("Cancel", role: .cancel) {}
+            } message: {
+                Text(namePrompt?.message ?? "")
+            }
+            .alert("Check Out Commit?", isPresented: $showDetachConfirm) {
+                Button("Check Out") {
+                    if let c = detachTarget { Task { await store.checkout(.detached(c.id)) } }
+                }
+                Button("Cancel", role: .cancel) {}
+            } message: {
+                Text("This detaches HEAD at \(detachTarget?.shortID ?? ""). Commits you make there belong to no branch until you create one.")
+            }
+            .alert("Hard Reset?", isPresented: $showHardReset) {
+                Button("Reset Hard", role: .destructive) {
+                    if let c = hardResetTarget {
+                        Task { await store.reset(to: c.id, mode: "--hard") }
+                    }
+                }
+                Button("Cancel", role: .cancel) {}
+            } message: {
+                Text("This moves the current branch to \(hardResetTarget?.shortID ?? "") and discards all uncommitted changes. You can recover the previous commit from Reflog.")
+            }
+            .alert("Reset Published Branch?", isPresented: Binding(
+                get: { publishedResetTarget != nil },
+                set: { if !$0 { publishedResetTarget = nil } }
+            )) {
+                Button("Reset Branch", role: .destructive) {
+                    if let target = publishedResetTarget {
+                        Task { await store.reset(to: target.sha, mode: target.mode) }
+                    }
+                    publishedResetTarget = nil
+                }
+                Button("Cancel", role: .cancel) { publishedResetTarget = nil }
+            } message: {
+                Text("\(publishedResetTarget?.modeLabel ?? "Reset") reset moves the published branch to \(publishedResetTarget?.shortID ?? ""), rewriting pushed history. Pushing afterward will require a force push.")
+            }
     }
 }

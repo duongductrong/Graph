@@ -1,0 +1,19 @@
+{
+  "name": "tree-sitter-objc",
+  "title": "Objective-C",
+  "module": "TreeSitterObjc",
+  "repository": "tree-sitter-grammars/tree-sitter-objc",
+  "ref": "v3.0.2",
+  "version": "3.0.2",
+  "license": "MIT",
+  "source_roots": [
+    "src"
+  ],
+  "query_roots": {
+    "queries": ""
+  },
+  "symbols": [
+    "tree_sitter_objc"
+  ],
+  "sha256": "186d03ecb9ae41cde85efbe283dcbe67c277fff766a946f7efd6d51fee72370d"
+}

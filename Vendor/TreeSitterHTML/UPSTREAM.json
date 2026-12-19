@@ -1,0 +1,19 @@
+{
+  "name": "tree-sitter-html",
+  "title": "HTML",
+  "module": "TreeSitterHTML",
+  "repository": "tree-sitter/tree-sitter-html",
+  "ref": "v0.23.2",
+  "version": "0.23.2",
+  "license": "MIT",
+  "source_roots": [
+    "src"
+  ],
+  "query_roots": {
+    "queries": ""
+  },
+  "symbols": [
+    "tree_sitter_html"
+  ],
+  "sha256": "21fa4f2d4dcb890ef12d09f4979a0007814f67f1c7294a9b17b0108a09e45ef7"
+}

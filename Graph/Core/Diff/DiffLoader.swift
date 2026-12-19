@@ -5,6 +5,8 @@ enum DiffRevision: Hashable, Sendable, Codable {
     case workingTree
     case index
     case commit(String)
+    case tree(String)
+    case blob(String)
     case empty
 
     var label: String {
@@ -12,13 +14,15 @@ enum DiffRevision: Hashable, Sendable, Codable {
         case .workingTree: "Working Copy"
         case .index: "Index"
         case .commit(let sha): String(sha.prefix(8))
+        case .tree(let oid): "Tree \(oid.prefix(8))"
+        case .blob(let oid): "Blob \(oid.prefix(8))"
         case .empty: "Empty"
         }
     }
     var commitID: String? { if case .commit(let s) = self { return s } else { return nil } }
 }
 
-struct DiffSide: Hashable, Sendable {
+struct DiffSide: Hashable, Sendable, Codable {
     var revision: DiffRevision
     var path: String
     var fileName: String { (path as NSString).lastPathComponent }
@@ -55,6 +59,8 @@ enum DiffLoader {
             return await previousSides(of: sha, path: p, repo: repo)
         case .compare(let a, let b, let p, let oldPath):
             return (DiffSide(revision: revision(a), path: oldPath ?? p), DiffSide(revision: revision(b), path: p))
+        case .snapshots(let a, let b):
+            return (a, b)
         }
     }
 
@@ -90,6 +96,13 @@ enum DiffLoader {
             return try await repo.fileBlob(path: side.path, revision: ":", maxBytes: maxBytes)
         case .commit(let sha):
             return try await repo.fileBlob(path: side.path, revision: sha, maxBytes: maxBytes)
+        case .tree(let oid):
+            guard let tree = GitObjectID(oid) else { throw GitInspectionError.invalidOutput("tree object") }
+            let entry = try await repo.snapshotTree(tree, path: GitPath(side.path)).first
+            return try await repo.snapshotBlob(entry?.object, mode: entry?.mode ?? "000000", maxBytes: maxBytes)
+        case .blob(let oid):
+            guard let object = GitObjectID(oid) else { throw GitInspectionError.invalidOutput("blob object") }
+            return try await repo.snapshotBlob(object, maxBytes: maxBytes)
         }
     }
 
@@ -144,17 +157,30 @@ enum DiffLoader {
             let newText: String? = blobB.exists ? blobB.data.map { String(decoding: $0, as: UTF8.self) } : nil
             let old = DiffDocument.splitLines(oldText ?? "", tabWidth: tabWidth)
             let new = DiffDocument.splitLines(newText ?? "", tabWidth: tabWidth)
+            var oldSource = SyntaxSource.lines(oldText ?? ""), newSource = SyntaxSource.lines(newText ?? "")
             try Task.checkCancellation()
 
             var oldLines = old, newLines = new
             var ops: [DiffOp]
-            if old.count + new.count > largeFileLineLimit,
-               let source = gitSource(a: a, b: b),
-               let text = try? await repo.diff(source, context: 100_000_000, ignoreWhitespace: ignoreWhitespace),
-               let file = DiffParser.parse(text).first, !file.isBinary, !file.hunks.isEmpty {
+            var largePatch: UnifiedDiffFile?
+            if old.count + new.count > largeFileLineLimit, let source = gitSource(a: a, b: b) {
+                do {
+                    let text = try await repo.diff(source, context: 100_000_000, ignoreWhitespace: ignoreWhitespace)
+                    largePatch = DiffParser.parse(text).first
+                    if source.isObjectSnapshot, !text.isEmpty, largePatch?.hunks.isEmpty != false {
+                        throw GitInspectionError.invalidOutput("large snapshot diff")
+                    }
+                } catch {
+                    // Snapshot inspection must not silently switch to an unbounded in-process diff.
+                    if source.isObjectSnapshot { throw error }
+                }
+            }
+            if let file = largePatch, !file.isBinary, !file.hunks.isEmpty {
                 let script = DiffParser.editScript(from: file)
                 oldLines = script.old.map { expandTabs($0, tabWidth: tabWidth) }
                 newLines = script.new.map { expandTabs($0, tabWidth: tabWidth) }
+                oldSource = script.old
+                newSource = script.new
                 ops = script.ops
             } else {
                 ops = LineDiff.diffLines(old, new, ignoreWhitespace: ignoreWhitespace)
@@ -164,7 +190,8 @@ enum DiffLoader {
             let wordDiff = oldLines.count + newLines.count <= largeFileLineLimit * 2
             func result(_ oldSyntax: [[SyntaxSpan]]?, _ newSyntax: [[SyntaxSpan]]?) -> DiffLoadResult {
                 let doc = DiffDocument.build(old: oldLines, new: newLines, ops: ops, wordDiff: wordDiff,
-                                             oldSyntax: oldSyntax, newSyntax: newSyntax)
+                                             oldSyntax: SyntaxSource.displaySpans(oldSyntax, lines: oldSource, tabWidth: tabWidth),
+                                             newSyntax: SyntaxSource.displaySpans(newSyntax, lines: newSource, tabWidth: tabWidth))
                 let infoA = DiffSideInfo(exists: oldText != nil, lineCount: oldLines.count)
                 let infoB = DiffSideInfo(exists: newText != nil, lineCount: newLines.count)
                 if let svgPayload {
@@ -173,21 +200,24 @@ enum DiffLoader {
                 return .document(doc, a: infoA, b: infoB)
             }
 
-            guard highlight, let language = SyntaxLanguage.detect(path: b.path) ?? SyntaxLanguage.detect(path: a.path) else {
-                return result(nil, nil)
-            }
+            guard highlight else { return result(nil, nil) }
+            let oldLanguage = SyntaxLanguage.detect(path: a.path, firstLine: oldSource.first)
+            let newLanguage = SyntaxLanguage.detect(path: b.path, firstLine: newSource.first)
+            guard oldLanguage != nil || newLanguage != nil else { return result(nil, nil) }
             let cache = SyntaxCache.shared
-            let oldKey = SyntaxCache.key(lines: oldLines, language: language)
-            let newKey = SyntaxCache.key(lines: newLines, language: language)
-            let cachedOld = cache.entry(for: oldKey), cachedNew = cache.entry(for: newKey)
-            if let cachedOld, let cachedNew { return result(cachedOld.spans, cachedNew.spans) }
+            let oldKey = oldLanguage.map { SyntaxCache.key(lines: oldSource, language: $0) }
+            let newKey = newLanguage.map { SyntaxCache.key(lines: newSource, language: $0) }
+            let cachedOld = oldKey.flatMap { cache.entry(for: $0) }, cachedNew = newKey.flatMap { cache.entry(for: $0) }
+            if (oldKey == nil || cachedOld != nil), (newKey == nil || cachedNew != nil) {
+                return result(cachedOld?.spans, cachedNew?.spans)
+            }
 
             if let preview {
                 await preview(result(cachedOld?.spans, cachedNew?.spans))
                 try Task.checkCancellation()
             }
-            async let o = Self.spans(oldLines, language, key: oldKey, cached: cachedOld)
-            async let n = Self.spans(newLines, language, key: newKey, cached: cachedNew)
+            async let o = Self.spans(oldSource, oldLanguage, key: oldKey, cached: cachedOld)
+            async let n = Self.spans(newSource, newLanguage, key: newKey, cached: cachedNew)
             let (oldSyntax, newSyntax) = await (o, n)
             try Task.checkCancellation()
             return result(oldSyntax, newSyntax)
@@ -199,14 +229,16 @@ enum DiffLoader {
     }
 
     /// Highlights off the caller's executor so both sides run in parallel (unless `cached` already has the answer).
-    private static func spans(_ lines: [String], _ language: SyntaxLanguage, key: SyntaxCache.Key,
+    private static func spans(_ lines: [String], _ language: SyntaxLanguage?, key: SyntaxCache.Key?,
                               cached: SyntaxCache.Entry?) async -> [[SyntaxSpan]]? {
         if let cached { return cached.spans }
-        return await Task.detached(priority: .userInitiated) {
+        guard let language, let key, !Task.isCancelled else { return nil }
+        let task = Task.detached(priority: .userInitiated) {
             let spans = TreeSitterHighlighter.shared.highlight(lines: lines, language: language)
-            SyntaxCache.shared.store(spans, for: key)
+            if !Task.isCancelled { SyntaxCache.shared.store(spans, for: key) }
             return spans
-        }.value
+        }
+        return await withTaskCancellationHandler(operation: { await task.value }, onCancel: { task.cancel() })
     }
 
     /// Pairs git's hunks for a working-copy file with the document's change blocks.
@@ -232,15 +264,23 @@ enum DiffLoader {
         return s.replacingOccurrences(of: "\t", with: String(repeating: " ", count: max(1, tabWidth)))
     }
 
-    /// Expresses a pair of sides as a git `DiffSource` when possible (for the large-file fallback).
+    /// Expresses a pair of sides as a git `DiffSource` when possible (for the large-file fallback, including renames).
     static func gitSource(a: DiffSide, b: DiffSide) -> DiffSource? {
-        guard a.path == b.path else { return nil }
         switch (a.revision, b.revision) {
-        case (.index, .workingTree): return .workingTree(path: b.path)
-        case (.commit, .index): return .staged(path: b.path)
-        case (.commit(let x), .commit(let y)): return .compare(a: x, b: y, path: b.path)
-        case (.empty, .commit(let y)): return .commit(sha: y, path: b.path)
-        default: return nil
+        case (.tree, _), (_, .tree), (.blob, _), (_, .blob): return .snapshots(a: a, b: b)
+        default: break
+        }
+        switch (a.revision, b.revision) {
+        case (.index, .workingTree) where a.path == b.path:
+            return .workingTree(path: b.path)
+        case (.commit, .index) where a.path == b.path:
+            return .staged(path: b.path)
+        case (.commit(let x), .commit(let y)):
+            return .compare(a: x, b: y, path: b.path, oldPath: a.path == b.path ? nil : a.path)
+        case (.empty, .commit(let y)) where a.path == b.path:
+            return .commit(sha: y, path: b.path)
+        default:
+            return nil
         }
     }
 
@@ -252,6 +292,12 @@ enum DiffLoader {
         case .workingTree: return try? await repo.gitlinkSHA(path: side.path, revision: nil)
         case .index: return try? await repo.gitlinkSHA(path: side.path, revision: ":")
         case .commit(let sha): return try? await repo.gitlinkSHA(path: side.path, revision: sha)
+        case .tree(let oid):
+            guard let tree = GitObjectID(oid),
+                  let entry = try? await repo.snapshotTree(tree, path: GitPath(side.path)).first,
+                  entry.mode == "160000" else { return nil }
+            return entry.object.value
+        case .blob: return nil
         }
     }
 

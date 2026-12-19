@@ -4,6 +4,68 @@ All notable changes to Graph are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [1.3.0] - 2026-12-16
+
+### New
+
+- Read colour-coded diffs for 31 languages and formats, including Go, Rust, C/C++, C#, Java, Kotlin, Dart, Ruby, PHP, shell scripts, SQL and common configuration files.
+- See syntax colours inside HTML scripts and styles, Markdown code fences, Make recipes and Dockerfile shell commands.
+
+### Improved
+
+- Use a shared light and dark code palette with clearer colours for parameters, builtins, escapes, headings and links.
+- Recognise extensionless scripts and familiar filenames such as Dockerfile, Makefile, CMakeLists.txt and Gemfile.
+
+### Fixed
+
+- Highlight JSX and TSX tags, attributes and parameters correctly.
+- Keep syntax colours aligned after tabs and emoji, and detect the language of each side independently when comparing files with different extensions.
+- Keep neighbouring lines highlighted when a generated or minified line is too long to colour.
+
+## [1.2.2] - 2026-12-16
+
+### Features
+- Protect pinned tabs from close shortcuts and bulk close actions (ade189b)
+
+## [1.2.1] - 2026-12-16
+
+### Features
+- Add preview limits with show all toggles in sidebar (625f6d3)
+- Show available app update in sidebar (09707b9)
+
+## [1.2.0] - 2026-12-16
+
+### Features
+- Switch staged and unstaged diffs in Quick Commit (704979f)
+- Add branch badge context menus in history (4378e75)
+- Add commit identity settings (0b14d00)
+
+### Bug Fixes
+- Harden process cancellation, askpass IPC, avatar privacy, and CLI resolution (#4) (b8d9e01)
+
+## [1.1.0] - 2026-12-15
+
+### Features
+- Added staging checkboxes to Changes (#12) (fe1a664)
+
+## [1.0.1] - 2026-12-14
+
+### Features
+- Add documentation section to the website (7e8d3cd)
+- Redesign website with single-column layout and brand morph (e5115bd)
+
+### Bug Fixes
+- Keep stash file list visible beside the diff (26a82a1)
+
+### Chore
+- docs: add community templates and security policy (#11) (e8848f7)
+- test: measure stash diff against the detail column (c1e3c43)
+- test: validate appcast with release download and feed URLs (25d3f91)
+- perf: Scale refs, history and worktree checks for large repos (c06a15b)
+
+### Other Changes
+- Update website release downloads (c6cf9ec)
+
 ## [1.0.0] - 2026-12-12
 
 ### New

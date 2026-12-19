@@ -6,6 +6,92 @@
     <description>Updates for Graph</description>
     <language>en</language>
     <item>
+      <title>Version 1.3.0</title>
+      <pubDate>Wed, 16 Dec 2026 12:56:24 +0000</pubDate>
+      <sparkle:version>8</sparkle:version>
+      <sparkle:shortVersionString>1.3.0</sparkle:shortVersionString>
+      <sparkle:minimumSystemVersion>14.0</sparkle:minimumSystemVersion>
+      <description><![CDATA[<style>:root { color-scheme: light dark; } body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif; font-size: 13px; line-height: 1.5; padding: 8px 16px; } h2 { font-size: 15px; margin: 14px 0 6px; } h3 { font-size: 14px; margin: 12px 0 6px; } h4 { font-size: 13px; margin: 10px 0 4px; } ul, ol { padding-left: 20px; margin: 4px 0; } li { margin: 3px 0; } code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; }</style>
+<h4>New</h4>
+<ul>
+<li>Read colour-coded diffs for 31 languages and formats, including Go, Rust, C/C++, C#, Java, Kotlin, Dart, Ruby, PHP, shell scripts, SQL and common configuration files.</li>
+<li>See syntax colours inside HTML scripts and styles, Markdown code fences, Make recipes and Dockerfile shell commands.</li>
+</ul>
+<h4>Improved</h4>
+<ul>
+<li>Use a shared light and dark code palette with clearer colours for parameters, builtins, escapes, headings and links.</li>
+<li>Recognise extensionless scripts and familiar filenames such as Dockerfile, Makefile, CMakeLists.txt and Gemfile.</li>
+</ul>
+<h4>Fixed</h4>
+<ul>
+<li>Highlight JSX and TSX tags, attributes and parameters correctly.</li>
+<li>Keep syntax colours aligned after tabs and emoji, and detect the language of each side independently when comparing files with different extensions.</li>
+<li>Keep neighbouring lines highlighted when a generated or minified line is too long to colour.</li>
+</ul>]]></description>
+      <enclosure url="https://github.com/duongductrong/Graph/releases/download/v1.3.0/Graph-1.3.0.dmg" length="21142875" type="application/octet-stream" sparkle:edSignature="oRpr4F3yuVWJ5cCdTsncF/1z0Jp7Xq7G5cy0rv4j/9h4qDkCa91P1SBGTDYvZNKPao/li7VHtsOxaLhhvUy8DQ==" />
+    </item>
+    <item>
+      <title>Version 1.2.2</title>
+      <pubDate>Wed, 16 Dec 2026 09:26:30 +0000</pubDate>
+      <sparkle:version>7</sparkle:version>
+      <sparkle:shortVersionString>1.2.2</sparkle:shortVersionString>
+      <sparkle:minimumSystemVersion>14.0</sparkle:minimumSystemVersion>
+      <description><![CDATA[<style>:root { color-scheme: light dark; } body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif; font-size: 13px; line-height: 1.5; padding: 8px 16px; } h2 { font-size: 15px; margin: 14px 0 6px; } h3 { font-size: 14px; margin: 12px 0 6px; } h4 { font-size: 13px; margin: 10px 0 4px; } ul, ol { padding-left: 20px; margin: 4px 0; } li { margin: 3px 0; } code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; }</style>
+<h3>New</h3>
+<ul><li>Protect pinned tabs from close shortcuts and bulk close actions</li></ul>]]></description>
+      <enclosure url="https://github.com/duongductrong/Graph/releases/download/v1.2.2/Graph-1.2.2.dmg" length="12849342" type="application/octet-stream" sparkle:edSignature="SWWtJbok17T69GytLDkg4/mBVZUOwSja1zmTGU49Ff5UPs5vj04BOODwx9UHaiZroDm6ew18VzC9aH+oO6S2CQ==" />
+    </item>
+    <item>
+      <title>Version 1.2.1</title>
+      <pubDate>Wed, 16 Dec 2026 08:21:56 +0000</pubDate>
+      <sparkle:version>6</sparkle:version>
+      <sparkle:shortVersionString>1.2.1</sparkle:shortVersionString>
+      <sparkle:minimumSystemVersion>14.0</sparkle:minimumSystemVersion>
+      <description><![CDATA[<style>:root { color-scheme: light dark; } body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif; font-size: 13px; line-height: 1.5; padding: 8px 16px; } h2 { font-size: 15px; margin: 14px 0 6px; } h3 { font-size: 14px; margin: 12px 0 6px; } h4 { font-size: 13px; margin: 10px 0 4px; } ul, ol { padding-left: 20px; margin: 4px 0; } li { margin: 3px 0; } code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; }</style>
+<h3>New</h3>
+<ul><li>Add preview limits with show all toggles in sidebar</li><li>Show available app update in sidebar</li></ul>]]></description>
+      <enclosure url="https://github.com/duongductrong/Graph/releases/download/v1.2.1/Graph-1.2.1.dmg" length="12840098" type="application/octet-stream" sparkle:edSignature="r7PtuM0NVIRdE70FpKdxMPGF3dMFYF24B2V8iij1nyimEIl5p0Io1yAZRReXQB/i3NHQfUFfyBcdvuUIUkpaDw==" />
+    </item>
+    <item>
+      <title>Version 1.2.0</title>
+      <pubDate>Wed, 16 Dec 2026 05:18:37 +0000</pubDate>
+      <sparkle:version>5</sparkle:version>
+      <sparkle:shortVersionString>1.2.0</sparkle:shortVersionString>
+      <sparkle:minimumSystemVersion>14.0</sparkle:minimumSystemVersion>
+      <description><![CDATA[<style>:root { color-scheme: light dark; } body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif; font-size: 13px; line-height: 1.5; padding: 8px 16px; } h2 { font-size: 15px; margin: 14px 0 6px; } h3 { font-size: 14px; margin: 12px 0 6px; } h4 { font-size: 13px; margin: 10px 0 4px; } ul, ol { padding-left: 20px; margin: 4px 0; } li { margin: 3px 0; } code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; }</style>
+<h3>New</h3>
+<ul><li>Switch staged and unstaged diffs in Quick Commit</li><li>Add branch badge context menus in history</li><li>Add commit identity settings</li></ul>
+<h3>Fixes</h3>
+<ul><li>Harden process cancellation, askpass IPC, avatar privacy, and CLI resolution (#4)</li></ul>]]></description>
+      <enclosure url="https://github.com/duongductrong/Graph/releases/download/v1.2.0/Graph-1.2.0.dmg" length="12805612" type="application/octet-stream" sparkle:edSignature="wHKmTgUgsITbPYmhhaSDtVDEHmmpXVZMerKD2FsvftxtdOb1CBhoKPDMYs5QeTxCeVeSKCX/sX+H+aoD3VWsDA==" />
+    </item>
+    <item>
+      <title>Version 1.1.0</title>
+      <pubDate>Tue, 15 Dec 2026 05:13:00 +0000</pubDate>
+      <sparkle:version>4</sparkle:version>
+      <sparkle:shortVersionString>1.1.0</sparkle:shortVersionString>
+      <sparkle:minimumSystemVersion>14.0</sparkle:minimumSystemVersion>
+      <description><![CDATA[<style>:root { color-scheme: light dark; } body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif; font-size: 13px; line-height: 1.5; padding: 8px 16px; } h2 { font-size: 15px; margin: 14px 0 6px; } h3 { font-size: 14px; margin: 12px 0 6px; } h4 { font-size: 13px; margin: 10px 0 4px; } ul, ol { padding-left: 20px; margin: 4px 0; } li { margin: 3px 0; } code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; }</style>
+<h3>New</h3>
+<ul><li>Added staging checkboxes to Changes (#12)</li></ul>]]></description>
+      <enclosure url="https://github.com/duongductrong/Graph/releases/download/v1.1.0/Graph-1.1.0.dmg" length="12673933" type="application/octet-stream" sparkle:edSignature="gmJvQ7isQOlxFR74h6wkmVBJPEzTXbXkV7HLUNIX+Fs21AhityMTpSU4udrGlj//2Xd7n3n6ZdwLc+jszG1SDQ==" />
+    </item>
+    <item>
+      <title>Version 1.0.1</title>
+      <pubDate>Mon, 14 Dec 2026 20:25:02 +0000</pubDate>
+      <sparkle:version>3</sparkle:version>
+      <sparkle:shortVersionString>1.0.1</sparkle:shortVersionString>
+      <sparkle:minimumSystemVersion>14.0</sparkle:minimumSystemVersion>
+      <description><![CDATA[<style>:root { color-scheme: light dark; } body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif; font-size: 13px; line-height: 1.5; padding: 8px 16px; } h2 { font-size: 15px; margin: 14px 0 6px; } h3 { font-size: 14px; margin: 12px 0 6px; } h4 { font-size: 13px; margin: 10px 0 4px; } ul, ol { padding-left: 20px; margin: 4px 0; } li { margin: 3px 0; } code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; }</style>
+<h3>New</h3>
+<ul><li>Add documentation section to the website</li><li>Redesign website with single-column layout and brand morph</li></ul>
+<h3>Fixes</h3>
+<ul><li>Keep stash file list visible beside the diff</li></ul>
+<h3>Improvements</h3>
+<ul><li>Add community templates and security policy (#11)</li><li>Measure stash diff against the detail column</li><li>Validate appcast with release download and feed URLs</li><li>Scale refs, history and worktree checks for large repos</li><li>Update website release downloads</li></ul>]]></description>
+      <enclosure url="https://github.com/duongductrong/Graph/releases/download/v1.0.1/Graph-1.0.1.dmg" length="12691182" type="application/octet-stream" sparkle:edSignature="wwq8k92DoU/jIO0OHSP8fjefpym6YgznTDfoBehHK8IVSxkGgCGgHh+bJ+4o6aYmJNJeAl/doHgT2yGt2v8+DQ==" />
+    </item>
+    <item>
       <title>Version 1.0.0</title>
       <pubDate>Sat, 12 Dec 2026 19:39:57 +0000</pubDate>
       <sparkle:version>2</sparkle:version>

@@ -1,0 +1,19 @@
+{
+  "name": "tree-sitter-cpp",
+  "title": "C++",
+  "module": "TreeSitterCPP",
+  "repository": "tree-sitter/tree-sitter-cpp",
+  "ref": "v0.23.4",
+  "version": "0.23.4",
+  "license": "MIT",
+  "source_roots": [
+    "src"
+  ],
+  "query_roots": {
+    "queries": ""
+  },
+  "symbols": [
+    "tree_sitter_cpp"
+  ],
+  "sha256": "7a2c55afe3028f4105f25762ea58cc16537d1f5a1dcd9cca90410b3cd5d46051"
+}

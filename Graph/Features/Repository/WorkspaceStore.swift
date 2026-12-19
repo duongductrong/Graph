@@ -418,7 +418,7 @@ final class WorkspaceStore {
         for tab in tabs where tab.store !== source {
             guard let url = tab.url else { continue }
             let path = GitRepository.canonicalPath(url.path)
-            if isRemoved(path) { closeTab(tab.id) }
+            if isRemoved(path) { removeTab(tab.id) }
         }
         closedTabs.removeAll { isRemoved(GitRepository.canonicalPath($0.url.path)) }
         if recordsRecents {
@@ -448,7 +448,7 @@ final class WorkspaceStore {
         for tab in tabs where tab.store !== source {
             guard let url = tab.url else { continue }
             let path = GitRepository.canonicalPath(url.path)
-            if gone.contains(path) { closeTab(tab.id) }
+            if gone.contains(path) { removeTab(tab.id) }
             else if siblings.contains(path) { tab.store?.needsRefresh = true }
         }
         closedTabs.removeAll { gone.contains(GitRepository.canonicalPath($0.url.path)) }
@@ -501,9 +501,24 @@ final class WorkspaceStore {
         selectTab(tabs[index].id)
     }
 
-    /// Closes the tab with `id`. Returns `true` if at least one tab remains open.
+    /// Closes an unpinned tab. Returns `true` if at least one tab remains open, including when a pin blocks closing.
     @discardableResult
     func closeTab(_ id: UUID) -> Bool {
+        guard let tab = tabs.first(where: { $0.id == id }), !tab.isPinned else { return !tabs.isEmpty }
+        return removeTab(id)
+    }
+
+    /// Explicit context-menu action: reopening this tab restores it without a pin.
+    @discardableResult
+    func unpinAndCloseTab(_ id: UUID) -> Bool {
+        guard let tab = tabs.first(where: { $0.id == id }) else { return !tabs.isEmpty }
+        tab.isPinned = false
+        return removeTab(id)
+    }
+
+    /// Also used for removed worktrees and submodules, whose tabs must go even when pinned.
+    @discardableResult
+    private func removeTab(_ id: UUID) -> Bool {
         guard let idx = tabs.firstIndex(where: { $0.id == id }) else { return !tabs.isEmpty }
         let wasActive = activeTabID == id
         let removed = tabs.remove(at: idx)
@@ -529,25 +544,26 @@ final class WorkspaceStore {
 
     func closeOtherTabs(keeping id: UUID) {
         guard let kept = tabs.first(where: { $0.id == id }) else { return }
-        for (idx, tab) in tabs.enumerated().reversed() where tab.id != id {
+        for (idx, tab) in tabs.enumerated().reversed() where tab.id != id && !tab.isPinned {
             tab.store?.stopWatching()
             recordClosedTab(tab, at: idx)
         }
-        tabs = [kept]
+        tabs.removeAll { $0.id != id && !$0.isPinned }
         activeTabID = kept.id
-        loadingTabIDs = loadingTabIDs.intersection([kept.id])
+        loadingTabIDs.formIntersection(tabs.map(\.id))
         persist()
         ensureLoaded(for: kept, refreshIfLoaded: false)
     }
 
     func closeTabsToTheRight(of id: UUID) {
         guard let idx = tabs.firstIndex(where: { $0.id == id }) else { return }
-        for i in stride(from: tabs.count - 1, through: idx + 1, by: -1) {
+        let removedIDs = Set(tabs.dropFirst(idx + 1).filter { !$0.isPinned }.map(\.id))
+        guard !removedIDs.isEmpty else { return }
+        for i in stride(from: tabs.count - 1, through: idx + 1, by: -1) where removedIDs.contains(tabs[i].id) {
             tabs[i].store?.stopWatching()
             recordClosedTab(tabs[i], at: i)
         }
-        let removedIDs = Set(tabs.dropFirst(idx + 1).map(\.id))
-        tabs.removeSubrange((idx + 1)...)
+        tabs.removeAll { removedIDs.contains($0.id) }
         loadingTabIDs.subtract(removedIDs)
         if let activeTabID, removedIDs.contains(activeTabID) {
             self.activeTabID = id
@@ -803,7 +819,7 @@ final class WorkspaceStore {
         }
     }
 
-    #if DEBUG
+    #if DEBUG || GRAPH_PERF
     /// Test seam: installs tabs that already have stores, bypassing `git rev-parse`.
     func adoptTabsForTesting(_ newTabs: [RepositoryTab], active: UUID?) {
         tabs = newTabs

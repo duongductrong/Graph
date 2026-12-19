@@ -24,6 +24,11 @@ struct CommitDetailView: View {
                 header
                 if !badges.isEmpty { refsRow }
                 message
+                if commit.parents.count == 2 {
+                    Button("Review Merge Resolution…", systemImage: "arrow.triangle.merge") {
+                        store.presentMergeReview(.commit(commit.id))
+                    }.glassButtonStyle()
+                }
                 fileSection
             }
             .padding(Spacing.xl)

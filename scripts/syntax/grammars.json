@@ -1,0 +1,523 @@
+[
+  {
+    "name": "tree-sitter-c",
+    "title": "C",
+    "module": "TreeSitterC",
+    "repository": "tree-sitter/tree-sitter-c",
+    "ref": "v0.24.2",
+    "version": "0.24.2",
+    "license": "MIT",
+    "source_roots": [
+      "src"
+    ],
+    "query_roots": {
+      "queries": ""
+    },
+    "symbols": [
+      "tree_sitter_c"
+    ],
+    "sha256": "2eeb4db31f8fa0865e45488503d13403923bcb485a1bdb637abff8c42dd97364"
+  },
+  {
+    "name": "tree-sitter-cpp",
+    "title": "C++",
+    "module": "TreeSitterCPP",
+    "repository": "tree-sitter/tree-sitter-cpp",
+    "ref": "v0.23.4",
+    "version": "0.23.4",
+    "license": "MIT",
+    "source_roots": [
+      "src"
+    ],
+    "query_roots": {
+      "queries": ""
+    },
+    "symbols": [
+      "tree_sitter_cpp"
+    ],
+    "sha256": "7a2c55afe3028f4105f25762ea58cc16537d1f5a1dcd9cca90410b3cd5d46051"
+  },
+  {
+    "name": "tree-sitter-c-sharp",
+    "title": "C#",
+    "module": "TreeSitterCSharp",
+    "repository": "tree-sitter/tree-sitter-c-sharp",
+    "ref": "v0.24.0",
+    "version": "0.24.0",
+    "license": "MIT",
+    "source_roots": [
+      "src"
+    ],
+    "query_roots": {
+      "queries": ""
+    },
+    "symbols": [
+      "tree_sitter_c_sharp"
+    ],
+    "sha256": "207d4fa4132dcb4503ba9efce808d3c42d60126910ef092a68eb41291fc1c9b2"
+  },
+  {
+    "name": "tree-sitter-go",
+    "title": "Go",
+    "module": "TreeSitterGo",
+    "repository": "tree-sitter/tree-sitter-go",
+    "ref": "v0.25.0",
+    "version": "0.25.0",
+    "license": "MIT",
+    "source_roots": [
+      "src"
+    ],
+    "query_roots": {
+      "queries": ""
+    },
+    "symbols": [
+      "tree_sitter_go"
+    ],
+    "sha256": "2dc241b97872c53195e01b86542b411a3c1a6201d9c946c78d5c60c063bba1ef"
+  },
+  {
+    "name": "tree-sitter-rust",
+    "title": "Rust",
+    "module": "TreeSitterRust",
+    "repository": "tree-sitter/tree-sitter-rust",
+    "ref": "v0.24.2",
+    "version": "0.24.2",
+    "license": "MIT",
+    "source_roots": [
+      "src"
+    ],
+    "query_roots": {
+      "queries": ""
+    },
+    "symbols": [
+      "tree_sitter_rust"
+    ],
+    "sha256": "061e90a539a55a6aa65dceb0ad6425c50ab1a6e3e6d4ba430e2795ed4550f10e"
+  },
+  {
+    "name": "tree-sitter-java",
+    "title": "Java",
+    "module": "TreeSitterJava",
+    "repository": "tree-sitter/tree-sitter-java",
+    "ref": "v0.23.5",
+    "version": "0.23.5",
+    "license": "MIT",
+    "source_roots": [
+      "src"
+    ],
+    "query_roots": {
+      "queries": ""
+    },
+    "symbols": [
+      "tree_sitter_java"
+    ],
+    "sha256": "cb199e0faae4b2c08425f88cbb51c1a9319612e7b96315a174a624db9bf3d9f0"
+  },
+  {
+    "name": "tree-sitter-kotlin",
+    "title": "Kotlin",
+    "module": "TreeSitterKotlin",
+    "repository": "fwcd/tree-sitter-kotlin",
+    "ref": "0.3.8",
+    "version": "0.3.8",
+    "license": "MIT and Apache-2.0",
+    "source_roots": [
+      "src"
+    ],
+    "query_roots": {
+      "queries": ""
+    },
+    "symbols": [
+      "tree_sitter_kotlin"
+    ],
+    "sha256": "7dd60975786bf9cb4be6a5176f5ccb5fed505f9929a012da30762505b1015669",
+    "additional_licenses": {
+      "LICENSE-QUERIES": "licenses/nvim-treesitter.txt"
+    }
+  },
+  {
+    "name": "tree-sitter-ruby",
+    "title": "Ruby",
+    "module": "TreeSitterRuby",
+    "repository": "tree-sitter/tree-sitter-ruby",
+    "ref": "v0.23.1",
+    "version": "0.23.1",
+    "license": "MIT",
+    "source_roots": [
+      "src"
+    ],
+    "query_roots": {
+      "queries": ""
+    },
+    "symbols": [
+      "tree_sitter_ruby"
+    ],
+    "sha256": "e7e49577ddc1f2de8e42d42353b477e338c15bbb95b2558e123ddc13d88789f0"
+  },
+  {
+    "name": "tree-sitter-php",
+    "title": "PHP",
+    "module": "TreeSitterPHP",
+    "repository": "tree-sitter/tree-sitter-php",
+    "ref": "v0.25.2",
+    "version": "0.25.2",
+    "license": "MIT",
+    "source_roots": [
+      "php/src",
+      "php_only/src",
+      "common"
+    ],
+    "query_roots": {
+      "queries": ""
+    },
+    "symbols": [
+      "tree_sitter_php",
+      "tree_sitter_php_only"
+    ],
+    "sha256": "3278e2454581261adea5c27bdbc41f7051deaf748a44d6436545b50ce5c70794"
+  },
+  {
+    "name": "tree-sitter-lua",
+    "title": "Lua",
+    "module": "TreeSitterLua",
+    "repository": "tree-sitter-grammars/tree-sitter-lua",
+    "ref": "v0.5.0",
+    "version": "0.5.0",
+    "license": "MIT",
+    "source_roots": [
+      "src"
+    ],
+    "query_roots": {
+      "queries": ""
+    },
+    "symbols": [
+      "tree_sitter_lua"
+    ],
+    "license_file": "LICENSE.md",
+    "sha256": "cf01b93f4b61b96a6d27942cf28eeda4cbce7d503c3bef773a8930b3d778a2d9"
+  },
+  {
+    "name": "tree-sitter-bash",
+    "title": "Bash",
+    "module": "TreeSitterBash",
+    "repository": "tree-sitter/tree-sitter-bash",
+    "ref": "v0.25.1",
+    "version": "0.25.1",
+    "license": "MIT",
+    "source_roots": [
+      "src"
+    ],
+    "query_roots": {
+      "queries": ""
+    },
+    "symbols": [
+      "tree_sitter_bash"
+    ],
+    "sha256": "2e785a761225b6c433410ef9c7b63cfb0a4e83a35a19e0f2aec140b42c06b52d"
+  },
+  {
+    "name": "tree-sitter-html",
+    "title": "HTML",
+    "module": "TreeSitterHTML",
+    "repository": "tree-sitter/tree-sitter-html",
+    "ref": "v0.23.2",
+    "version": "0.23.2",
+    "license": "MIT",
+    "source_roots": [
+      "src"
+    ],
+    "query_roots": {
+      "queries": ""
+    },
+    "symbols": [
+      "tree_sitter_html"
+    ],
+    "sha256": "21fa4f2d4dcb890ef12d09f4979a0007814f67f1c7294a9b17b0108a09e45ef7"
+  },
+  {
+    "name": "tree-sitter-css",
+    "title": "CSS",
+    "module": "TreeSitterCSS",
+    "repository": "tree-sitter/tree-sitter-css",
+    "ref": "v0.25.0",
+    "version": "0.25.0",
+    "license": "MIT",
+    "source_roots": [
+      "src"
+    ],
+    "query_roots": {
+      "queries": ""
+    },
+    "symbols": [
+      "tree_sitter_css"
+    ],
+    "sha256": "03965344d8c0435dc54fb45b281578420bb7db8b99df4d34e7e74105a274cb79"
+  },
+  {
+    "name": "tree-sitter-json",
+    "title": "JSON",
+    "module": "TreeSitterJSON",
+    "repository": "tree-sitter/tree-sitter-json",
+    "ref": "v0.24.8",
+    "version": "0.24.8",
+    "license": "MIT",
+    "source_roots": [
+      "src"
+    ],
+    "query_roots": {
+      "queries": ""
+    },
+    "symbols": [
+      "tree_sitter_json"
+    ],
+    "sha256": "acf6e8362457e819ed8b613f2ad9a0e1b621a77556c296f3abea58f7880a9213"
+  },
+  {
+    "name": "tree-sitter-yaml",
+    "title": "YAML",
+    "module": "TreeSitterYAML",
+    "repository": "tree-sitter-grammars/tree-sitter-yaml",
+    "ref": "v0.7.2",
+    "version": "0.7.2",
+    "license": "MIT",
+    "source_roots": [
+      "src"
+    ],
+    "query_roots": {
+      "queries": ""
+    },
+    "symbols": [
+      "tree_sitter_yaml"
+    ],
+    "sha256": "aeaff5731bb8b66c7054c8aed33cd5edea5f4cd2ac71654f3f6c2ba2073d8fac"
+  },
+  {
+    "name": "tree-sitter-toml",
+    "title": "TOML",
+    "module": "TreeSitterTOML",
+    "repository": "tree-sitter-grammars/tree-sitter-toml",
+    "ref": "v0.7.0",
+    "version": "0.7.0",
+    "license": "MIT",
+    "source_roots": [
+      "src"
+    ],
+    "query_roots": {
+      "queries": ""
+    },
+    "symbols": [
+      "tree_sitter_toml"
+    ],
+    "sha256": "7d52a7d4884f307aabc872867c69084d94456d8afcdc63b0a73031a8b29036dc"
+  },
+  {
+    "name": "tree-sitter-xml",
+    "title": "XML",
+    "module": "TreeSitterXML",
+    "repository": "tree-sitter-grammars/tree-sitter-xml",
+    "ref": "v0.7.0",
+    "version": "0.7.0",
+    "license": "MIT",
+    "source_roots": [
+      "xml/src",
+      "common"
+    ],
+    "query_roots": {
+      "queries/xml": ""
+    },
+    "symbols": [
+      "tree_sitter_xml"
+    ],
+    "sha256": "4330a6b3685c2f66d108e1df0448eb40c468518c3a66f2c1607a924c262a3eb9"
+  },
+  {
+    "name": "tree-sitter-sql",
+    "title": "SQL",
+    "module": "TreeSitterSql",
+    "repository": "DerekStride/tree-sitter-sql",
+    "ref": "v0.3.13",
+    "version": "0.3.13",
+    "license": "MIT",
+    "source_roots": [
+      "src"
+    ],
+    "query_roots": {
+      "queries": ""
+    },
+    "symbols": [
+      "tree_sitter_sql"
+    ],
+    "generate": "0.25.10",
+    "sha256": "591b4744bbb35a6e2b18c6530658c7eaf9e25ccef4d76f1198a96dc12453b748",
+    "generated_sha256": "57daca178ad21323b997f2fac134163b5740da86629f7f3045364d9483586f54"
+  },
+  {
+    "name": "tree-sitter-markdown",
+    "title": "Markdown",
+    "module": "TreeSitterMarkdown",
+    "repository": "tree-sitter-grammars/tree-sitter-markdown",
+    "ref": "v0.5.4",
+    "version": "0.5.4",
+    "license": "MIT and Apache-2.0",
+    "source_roots": [
+      "tree-sitter-markdown/src",
+      "tree-sitter-markdown-inline/src",
+      "common"
+    ],
+    "query_roots": {
+      "tree-sitter-markdown/queries": "block",
+      "tree-sitter-markdown-inline/queries": "inline"
+    },
+    "symbols": [
+      "tree_sitter_markdown",
+      "tree_sitter_markdown_inline"
+    ],
+    "sha256": "481ce2c1cce7b1130bc8455c186052bd0fa461f1ff488666994c6a3da7fca2ac",
+    "additional_licenses": {
+      "LICENSE-QUERIES": "licenses/nvim-treesitter.txt"
+    }
+  },
+  {
+    "name": "tree-sitter-dockerfile",
+    "title": "Dockerfile",
+    "module": "TreeSitterDockerfile",
+    "repository": "camdencheek/tree-sitter-dockerfile",
+    "ref": "v0.2.0",
+    "version": "0.2.0",
+    "license": "MIT",
+    "source_roots": [
+      "src"
+    ],
+    "query_roots": {
+      "queries": ""
+    },
+    "symbols": [
+      "tree_sitter_dockerfile"
+    ],
+    "sha256": "8cbdf50838cc55e841aa9585a1a09e5b8c41454ae30ce0a93a7bd71adb140818",
+    "query_overrides": {
+      "injections.scm": "queries/dockerfile-injections.scm"
+    }
+  },
+  {
+    "name": "tree-sitter-objc",
+    "title": "Objective-C",
+    "module": "TreeSitterObjc",
+    "repository": "tree-sitter-grammars/tree-sitter-objc",
+    "ref": "v3.0.2",
+    "version": "3.0.2",
+    "license": "MIT",
+    "source_roots": [
+      "src"
+    ],
+    "query_roots": {
+      "queries": ""
+    },
+    "symbols": [
+      "tree_sitter_objc"
+    ],
+    "sha256": "186d03ecb9ae41cde85efbe283dcbe67c277fff766a946f7efd6d51fee72370d"
+  },
+  {
+    "name": "tree-sitter-dart",
+    "title": "Dart",
+    "module": "TreeSitterDart",
+    "repository": "UserNobody14/tree-sitter-dart",
+    "ref": "0038280b774b65c1b89ba7fec50624d8baed9fe1",
+    "version": "1.0.0+0038280",
+    "license": "MIT",
+    "source_roots": [
+      "src"
+    ],
+    "query_roots": {
+      "queries": ""
+    },
+    "symbols": [
+      "tree_sitter_dart"
+    ],
+    "sha256": "7d9f51b4ff20756a21935ce69a2386e6db1e2fda325835d41790e745270e0db8"
+  },
+  {
+    "name": "tree-sitter-hcl",
+    "title": "HCL",
+    "module": "TreeSitterHCL",
+    "repository": "tree-sitter-grammars/tree-sitter-hcl",
+    "ref": "v1.2.0",
+    "version": "1.2.0",
+    "license": "Apache-2.0",
+    "source_roots": [
+      "src"
+    ],
+    "query_roots": {
+      "queries": ""
+    },
+    "symbols": [
+      "tree_sitter_hcl"
+    ],
+    "query_overrides": {
+      "highlights.scm": "queries/hcl.scm"
+    },
+    "sha256": "a95bc6b00271e08dee9e63b895b2563dac802db0015fdf5a24a1b0244f2cb560"
+  },
+  {
+    "name": "tree-sitter-make",
+    "title": "Make",
+    "module": "TreeSitterMake",
+    "repository": "tree-sitter-grammars/tree-sitter-make",
+    "ref": "v1.1.1",
+    "version": "1.1.1",
+    "license": "MIT",
+    "source_roots": [
+      "src"
+    ],
+    "query_roots": {
+      "queries": ""
+    },
+    "symbols": [
+      "tree_sitter_make"
+    ],
+    "sha256": "31affca06041623cfa5f6a728cb3f0f2a8eb7fd01607e1a2681ea1f318367211",
+    "query_overrides": {
+      "injections.scm": "queries/make-injections.scm"
+    }
+  },
+  {
+    "name": "tree-sitter-cmake",
+    "title": "CMake",
+    "module": "TreeSitterCmake",
+    "repository": "uyha/tree-sitter-cmake",
+    "ref": "v0.7.6",
+    "version": "0.7.6",
+    "license": "MIT",
+    "source_roots": [
+      "src"
+    ],
+    "query_roots": {
+      "queries": ""
+    },
+    "symbols": [
+      "tree_sitter_cmake"
+    ],
+    "sha256": "388129103b886be0f2191c9ddda6ddcee1e21c284838a0e86cc538431c6759c3"
+  },
+  {
+    "name": "tree-sitter-scala",
+    "title": "Scala",
+    "module": "TreeSitterScala",
+    "repository": "tree-sitter/tree-sitter-scala",
+    "ref": "v0.26.15",
+    "version": "0.26.15",
+    "license": "MIT",
+    "source_roots": [
+      "src"
+    ],
+    "query_roots": {
+      "queries": ""
+    },
+    "symbols": [
+      "tree_sitter_scala"
+    ],
+    "sha256": "40b2094d65a3e6244c68fbd2ceaac2b1692b76fa022f71d566aabb207b3295fe",
+    "disable_debug_logging": true
+  }
+]

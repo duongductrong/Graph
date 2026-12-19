@@ -85,20 +85,99 @@ extension RepositoryStore {
         workspace?.worktreesDidChange(from: self, removed: missing.filter { !left.contains($0) })
     }
 
-    /// Fills `worktreeDirty` for one linked worktree. Run by its sidebar row when it appears, so only
+    /// Updates the dirty flag for one linked worktree. Run by its sidebar row when it appears, so only
     /// worktrees on screen cost a `git status`. The open one uses this store's own status instead.
-    /// Checks run one at a time: each git process holds dispatch threads while it runs, and a long list of
-    /// worktrees must not take the whole pool.
-    func checkWorktreeChanges(_ worktree: GitWorktree) async {
-        guard worktree.canOpen else { return }
-        let previous = worktreeCheck
-        let check = Task { [weak self] in
-            await previous?.value
-            guard let dirty = try? await GitRepository(url: URL(fileURLWithPath: worktree.path)).hasUncommittedChanges(),
-                  let self else { return }
-            if self.worktreeDirty[worktree.path] != dirty { self.worktreeDirty[worktree.path] = dirty }
+    func checkWorktreeChanges(_ worktree: GitWorktree, reuseRecent: Bool = false) async {
+        guard worktree.canOpen, !Task.isCancelled else { return }
+        let version = worktreeCheckVersion
+        let path = worktree.path
+        if reuseRecent, let last = worktreeLastChecked[path], last.duration(to: .now) < .seconds(2) { return }
+        // Let transient rows disappear before consuming a worker. Each row owns its timer.
+        if reuseRecent, let moved = sessionState.sidebar.scroll.lastMovement,
+           moved.duration(to: .now) < .milliseconds(80), worktreeChecks.scrollDelay > .zero {
+            do { try await Task.sleep(for: worktreeChecks.scrollDelay) } catch { return }
+            guard version == worktreeCheckVersion else { return }
+            if let last = worktreeLastChecked[path], last.duration(to: .now) < .seconds(2) { return }
         }
-        worktreeCheck = check
-        await check.value
+        guard let dirty = await worktreeChecks.read(path: path, version: version),
+              !Task.isCancelled, version == worktreeCheckVersion else { return }
+        worktreeLastChecked[path] = .now
+        let flag = worktreeFlag(for: path)
+        if flag.dirty != dirty { flag.dirty = dirty }
+    }
+}
+
+/// Per-store FIFO. A recycled row can join an existing process. Cancelling one subscriber
+/// must neither cancel the others nor release a slot before the process actually exits.
+@MainActor
+final class WorktreeChecks {
+    private struct Key: Hashable {
+        let path: String
+        let version: Int
+    }
+    private let workers: Int
+    var scrollDelay: Duration = .milliseconds(80)
+    private let check: @MainActor (String) async throws -> Bool
+    private var waiting: [Key: [UUID: CheckedContinuation<Bool?, Never>]] = [:]
+    private var pending: [Key] = []
+    private var running: Set<Key> = []
+    private(set) var launches = 0
+    var isIdle: Bool { running.isEmpty && pending.isEmpty }
+
+    init(workers: Int, check: @escaping @MainActor (String) async throws -> Bool = { path in
+        try await GitRepository(url: URL(fileURLWithPath: path)).hasUncommittedChanges()
+    }) {
+        self.workers = min(2, max(1, workers))
+        self.check = check
+    }
+
+    func read(path: String, version: Int) async -> Bool? {
+        guard !Task.isCancelled else { return nil }
+        let key = Key(path: path, version: version)
+        let id = UUID()
+        return await withTaskCancellationHandler {
+            await withCheckedContinuation { continuation in
+                if waiting[key] == nil && !running.contains(key) { pending.append(key) }
+                waiting[key, default: [:]][id] = continuation
+                pump()
+            }
+        } onCancel: {
+            Task { @MainActor in
+                self.waiting[key]?.removeValue(forKey: id)?.resume(returning: nil)
+                if self.waiting[key]?.isEmpty == true {
+                    self.waiting[key] = nil
+                    self.pending.removeAll { $0 == key }
+                }
+            }
+        }
+    }
+
+    func invalidate() {
+        for subscribers in waiting.values {
+            for subscriber in subscribers.values { subscriber.resume(returning: nil) }
+        }
+        waiting.removeAll()
+        pending.removeAll()
+    }
+
+    private func pump() {
+        while running.count < workers, !pending.isEmpty {
+            let key = pending.removeFirst()
+            running.insert(key)
+            Task {
+                let result: Bool?
+                if waiting[key] != nil {
+                    launches += 1
+                    result = try? await check(key.path)
+                } else {
+                    result = nil
+                }
+                running.remove(key)
+                if let subscribers = waiting.removeValue(forKey: key) {
+                    for subscriber in subscribers.values { subscriber.resume(returning: result) }
+                }
+                pump()
+            }
+        }
     }
 }

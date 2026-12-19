@@ -152,9 +152,10 @@ final class DiffViewModel {
     init(repo: GitRepository, source: DiffSource, hunkEditing: Bool = false, showBlame: Bool = false, preferences: DiffPreferences = .load()) {
         mode = preferences.mode
         wrapLines = preferences.wrapLines
-        ignoreWhitespace = preferences.ignoreWhitespace && !hunkEditing
-        self.hunkEditing = hunkEditing
-        self.showBlame = showBlame
+        let editing = hunkEditing && !source.isObjectSnapshot
+        ignoreWhitespace = preferences.ignoreWhitespace && !editing
+        self.hunkEditing = editing
+        self.showBlame = showBlame && !source.isObjectSnapshot
         self.repo = repo
         self.source = source
         let p = source.path
@@ -164,6 +165,7 @@ final class DiffViewModel {
         case .staged: sideA = DiffSide(revision: .empty, path: p); sideB = DiffSide(revision: .index, path: p)
         case .commit(let sha, _): sideA = DiffSide(revision: .empty, path: p); sideB = DiffSide(revision: .commit(sha), path: p)
         case .compare(let a, let b, _, let oldPath): sideA = DiffSide(revision: .commit(a), path: oldPath ?? p); sideB = DiffSide(revision: .commit(b), path: p)
+        case .snapshots(let a, let b): sideA = a; sideB = b
         }
     }
 
@@ -632,7 +634,7 @@ final class DiffViewModel {
         case .index:
             revisionArg = "HEAD"
             cacheableRevKey = nil
-        case .empty:
+        case .empty, .tree, .blob:
             return
         }
 
@@ -730,7 +732,7 @@ final class DiffViewModel {
     /// hunks, so no buttons are offered then.
     private static func hunkEntries(for r: DiffLoadResult, source: DiffSource, repo: GitRepository,
                                     editing: Bool, ignoreWhitespace: Bool) async -> [Int: HunkEntry] {
-        guard editing, !ignoreWhitespace else { return [:] }
+        guard editing, !ignoreWhitespace, !source.isObjectSnapshot else { return [:] }
         switch r {
         case .document(let d, _, _), .svg(let d, _, _, _):
             return await DiffLoader.hunkEntries(source: source, repo: repo, document: d)

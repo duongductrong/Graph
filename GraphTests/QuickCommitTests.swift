@@ -205,6 +205,31 @@ final class QuickCommitModelTests: XCTestCase {
         XCTAssertEqual(lastSubject, "feat: update files")
     }
 
+    func testMissingIdentityPreservesBatchDraftAndSelectionUntilConfigured() async throws {
+        let temp = try await TempRepo()
+        try await temp.g("config", "user.useConfigOnly", "true")
+        try await temp.g("config", "user.name", "")
+        try temp.write("a.txt", "modified")
+        let model = QuickCommitModel()
+        model.autoGenerateEnabled = { false }
+        model.closeAfterCommit = { false }
+        model.load(explicitRepoURL: temp.dir, candidateURLs: [temp.dir])
+        try await waitUntil { model.selectedBatchPaths.contains("a.txt") }
+        model.summary = "Keep draft"
+        let first = await model.commit()
+        XCTAssertFalse(first)
+        XCTAssertEqual(model.summary, "Keep draft")
+        XCTAssertEqual(model.selectedBatchPaths, ["a.txt"])
+        let status = try await temp.repo.status()
+        XCTAssertTrue(status.staged.isEmpty)
+
+        try await CommitIdentitySettings(repository: temp.dir).set(.name, to: "Configured")
+        let retry = await model.commit()
+        XCTAssertTrue(retry)
+        let author = try await temp.g("show", "-s", "--format=format:%an", "HEAD")
+        XCTAssertEqual(author, "Configured")
+    }
+
     func testIndexModeRespectsExistingStagedFiles() async throws {
         let temp = try await TempRepo(initialFiles: ["a.txt": "one\n", "b.txt": "two\n"])
         try temp.write("a.txt", "one-staged\n")
@@ -231,16 +256,121 @@ final class QuickCommitModelTests: XCTestCase {
         XCTAssertEqual(after.unstaged.map(\.path), ["b.txt"])
     }
 
-    func testPanelPresentationAndLayoutDoesNotCrash() async throws {
+    func testPanelSwitchesDiffSourceForPartiallyStagedFile() async throws {
+        let path = "nested/App.swift"
+        let temp = try await TempRepo(initialFiles: ["App.swift": "original\n", path: "func run() {\n}\n"])
+        try temp.write("App.swift", "unrelated change\n")
+        try temp.write(path, "func run() {\n    fix()\n}\n")
+        try await temp.repo.stage([path])
+        let workingContents = "func run() {\n    fix()\n    print(\"DEBUG\")\n}\n"
+        try temp.write(path, workingContents)
+        let indexBefore = try await temp.g("ls-files", "--stage")
+
+        let model = QuickCommitModel()
+        model.autoGenerateEnabled = { false }
+        model.onDidMutateRepo = nil
+        model.load(explicitRepoURL: temp.dir, candidateURLs: [temp.dir])
+        try await waitUntil { model.activeRepo != nil && !model.isLoadingStatus && model.status.staged.count == 1 }
+
+        let host = NSHostingView(rootView: QuickCommitView(controller: .shared, model: model))
+        let panel = QuickCommitPanel(contentRect: NSRect(x: 0, y: 0, width: 720, height: 440))
+        panel.contentView = host
+        panel.orderFrontRegardless()
+        panel.makeKey()
+        defer { panel.orderOut(nil) }
+
+        func addedLines(in view: NSView) -> [String]? {
+            if let table = view as? DiffNSTableView, let coordinator = table.dataSource as? DiffTableView.Coordinator {
+                return coordinator.snapshot.document.sideBySide.rows.filter { $0.kind == .added }.compactMap { $0.right?.text }
+            }
+            return view.subviews.lazy.compactMap { addedLines(in: $0) }.first
+        }
+
+        func sendKey(_ keyCode: UInt16, _ text: String, modifiers: NSEvent.ModifierFlags = [], repeatKey: Bool = false) throws {
+            let event = try XCTUnwrap(NSEvent.keyEvent(
+                with: .keyDown, location: .zero, modifierFlags: modifiers,
+                timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: panel.windowNumber,
+                context: nil, characters: text, charactersIgnoringModifiers: text, isARepeat: repeatKey, keyCode: keyCode
+            ))
+            NSApp.sendEvent(event)
+        }
+
+        try await waitUntil { addedLines(in: host) == ["    fix()"] }
+        XCTAssertEqual(model.focusedFileID, "S:\(path)")
+        try sendKey(49, " ", modifiers: .shift)
+        try await waitUntil { addedLines(in: host) == ["    print(\"DEBUG\")"] }
+        XCTAssertEqual(model.focusedFileID, "W:\(path)")
+        try sendKey(49, " ", modifiers: .shift, repeatKey: true)
+        XCTAssertEqual(model.focusedFileID, "W:\(path)")
+
+        try sendKey(37, "l", modifiers: .command)
+        try await waitUntil { panel.firstResponder is NSTextView }
+        try sendKey(49, " ", modifiers: .shift)
+        try await waitUntil { model.summary == " " }
+        XCTAssertEqual(model.focusedFileID, "W:\(path)")
+
+        XCTAssertTrue(panel.makeFirstResponder(nil))
+        try sendKey(49, " ", modifiers: .shift)
+        try await waitUntil { addedLines(in: host) == ["    fix()"] }
+        XCTAssertEqual(model.focusedFileID, "S:\(path)")
+        let indexAfter = try await temp.g("ls-files", "--stage")
+        XCTAssertEqual(indexAfter, indexBefore)
+        XCTAssertEqual(try temp.read(path), workingContents)
+
+        // A commit outside the panel can change HEAD while the same staged row stays selected.
+        try await temp.g("commit", "-qm", "Apply the first fix")
+        try temp.write(path, "func run() {\n    fix()\n    followUp()\n}\n")
+        try await temp.repo.stage([path])
+        model.refresh()
+        try await waitUntil { addedLines(in: host) == ["    followUp()"] }
+        XCTAssertEqual(model.focusedFileID, "S:\(path)")
+
+        // Plain Space still unstages. The alternate row disappears and the same file stays in focus.
+        try sendKey(49, " ")
+        try await waitUntil { model.stagingMode == .batch && !model.isLoadingStatus }
+        XCTAssertEqual(model.focusedFileID, "W:\(path)")
+        XCTAssertFalse(model.switchFocusedDiff())
+    }
+
+    func testPanelPresentationTracksObservableKeyWindowFocus() async throws {
         let temp = try await TempRepo(initialFiles: ["a.txt": "one\n"])
         try temp.write("a.txt", "two\n")
 
         let controller = QuickCommitController.shared
+        let previousAutoGenerate = controller.model.autoGenerateEnabled
+        defer {
+            controller.dismiss(restoreFocus: false)
+            controller.model.autoGenerateEnabled = previousAutoGenerate
+        }
         controller.model.autoGenerateEnabled = { false }
         controller.present(repoURL: temp.dir)
         try await waitUntil { controller.model.activeRepo != nil && !controller.model.isLoadingStatus }
         try await Task.sleep(for: .milliseconds(200))
+        let panel = try XCTUnwrap(NSApp.windows.compactMap { $0 as? QuickCommitPanel }.first)
+        panel.becomeKey()
+        XCTAssertTrue(controller.isPanelKey)
+
+        var observedResign = false
+        withObservationTracking {
+            _ = controller.isPanelKey
+        } onChange: {
+            observedResign = true
+        }
+        panel.resignKey()
+        XCTAssertFalse(controller.isPanelKey)
+        XCTAssertTrue(observedResign, "Command menus must invalidate when Quick Commit loses focus")
+
+        var observedBecomeKey = false
+        withObservationTracking {
+            _ = controller.isPanelKey
+        } onChange: {
+            observedBecomeKey = true
+        }
+        panel.becomeKey()
+        XCTAssertTrue(controller.isPanelKey)
+        XCTAssertTrue(observedBecomeKey, "Command menus must invalidate when Quick Commit gains focus")
         controller.dismiss(restoreFocus: false)
+        XCTAssertFalse(controller.isPanelKey)
     }
 
     func testMenuBarPopoverLayoutFromSyncAppKitContextDoesNotCrash() {
@@ -319,6 +449,120 @@ final class QuickCommitModelTests: XCTestCase {
 
         let headSubject = try await temp.g("log", "-1", "--format=%s").trimmingCharacters(in: .whitespacesAndNewlines)
         XCTAssertEqual(headSubject, "initial")
+    }
+
+    func testOverlappingUndoDoesNotUndoPublishedParent() async throws {
+        let temp = try await TempRepo(initialFiles: ["a.txt": "one\n"])
+        try temp.write("a.txt", "two\n")
+        try await temp.commitAll("published parent")
+        _ = try await temp.addRemote(push: true)
+        let publishedHead = try await temp.repo.headSHA()
+        try temp.write("a.txt", "three\n")
+        try await temp.commitAll("local commit")
+
+        let model = QuickCommitModel()
+        model.autoGenerateEnabled = { false }
+        model.closeAfterCommit = { false }
+        model.onDidMutateRepo = nil
+        model.load(explicitRepoURL: temp.dir, candidateURLs: [temp.dir])
+        try await waitUntil { model.headSHA != nil && !model.isLoadingStatus }
+
+        let first = Task { await model.undoLastCommit() }
+        let second = Task { await model.undoLastCommit() }
+        let results = await [first.value, second.value]
+
+        XCTAssertEqual(results.filter { $0 }.count, 1)
+        let head = try await temp.repo.headSHA()
+        XCTAssertEqual(head, publishedHead)
+        XCTAssertNil(model.errorMessage)
+        XCTAssertFalse(model.isCommitting)
+        XCTAssertTrue(model.canUndoLastCommit)
+
+        let blockedUndo = await model.undoLastCommit()
+        XCTAssertFalse(blockedUndo)
+        XCTAssertTrue(model.confirmUndoPublishedCommit)
+        let unchangedHead = try await temp.repo.headSHA()
+        XCTAssertEqual(unchangedHead, publishedHead)
+        XCTAssertFalse(model.isCommitting)
+        XCTAssertTrue(model.canUndoLastCommit)
+    }
+
+    func testAmendPushPreflightBlocksOverlappingUndo() async throws {
+        let temp = try await TempRepo(initialFiles: ["a.txt": "one\n"])
+        _ = try await temp.addRemote(push: true)
+        try temp.write("a.txt", "two\n")
+        try await temp.commitAll("local commit")
+        let originalHead = try await temp.repo.headSHA()
+
+        let model = QuickCommitModel()
+        model.autoGenerateEnabled = { false }
+        model.closeAfterCommit = { false }
+        model.onDidMutateRepo = nil
+        model.load(explicitRepoURL: temp.dir, candidateURLs: [temp.dir])
+        try await waitUntil { model.headSHA != nil && !model.isLoadingStatus }
+        model.setAmend(true)
+        try await waitUntil { model.summary == "local commit" }
+
+        let commit = Task { await model.commit(push: true) }
+        let undo = Task { await model.undoLastCommit() }
+        let results = await (commit.value, undo.value)
+
+        XCTAssertFalse(results.0, "Amend & Push must wait for confirmation")
+        XCTAssertFalse(results.1, "Undo must be blocked throughout the commit preflight")
+        let head = try await temp.repo.headSHA()
+        XCTAssertEqual(head, originalHead)
+        XCTAssertTrue(model.confirmForcePushAmend)
+        XCTAssertFalse(model.isCommitting)
+        XCTAssertEqual(model.committingLabel, "")
+        XCTAssertTrue(model.canCommit)
+        XCTAssertTrue(model.canUndoLastCommit)
+    }
+
+    func testUndoPublishedCommitAndAmendForcePushRequireExplicitConfirmation() async throws {
+        let temp = try await TempRepo(initialFiles: ["a.txt": "one\n"])
+        _ = try await temp.addRemote(push: true)
+        try temp.write("a.txt", "two\n")
+        try await temp.commitAll("feat: published commit")
+        _ = try await temp.repo.push()
+
+        let model = QuickCommitModel()
+        model.autoGenerateEnabled = { false }
+        model.closeAfterCommit = { false }
+        model.onDidMutateRepo = nil
+
+        model.load(explicitRepoURL: temp.dir, candidateURLs: [temp.dir])
+        try await waitUntil { model.activeRepo != nil && model.headSHA != nil && !model.isLoadingStatus }
+
+        // Undoing an already-published commit requires explicit confirmation first.
+        let blockedUndo = await model.undoLastCommit()
+        XCTAssertFalse(blockedUndo)
+        XCTAssertTrue(model.confirmUndoPublishedCommit)
+        let subjectStillPublished = try await temp.g("log", "-1", "--format=%s").trimmingCharacters(in: .whitespacesAndNewlines)
+        XCTAssertEqual(subjectStillPublished, "feat: published commit")
+
+        let confirmedUndo = await model.undoLastCommit(confirmedPublished: true)
+        XCTAssertTrue(confirmedUndo)
+        XCTAssertFalse(model.confirmUndoPublishedCommit)
+        XCTAssertEqual(model.summary, "feat: published commit")
+
+        // Re-commit & push so HEAD is published again, then verify Amend & Push requires confirmation.
+        let recommitted = await model.commit(push: true)
+        XCTAssertTrue(recommitted)
+
+        model.setAmend(true)
+        try await waitUntil { model.summary == "feat: published commit" }
+        model.summary = "feat: amended and force pushed"
+
+        let blockedForcePush = await model.commit(push: true)
+        XCTAssertFalse(blockedForcePush)
+        XCTAssertTrue(model.confirmForcePushAmend)
+
+        let confirmedForcePush = await model.commit(push: true, confirmedForcePush: true)
+        XCTAssertTrue(confirmedForcePush)
+        XCTAssertFalse(model.confirmForcePushAmend)
+
+        let remoteSubject = try await temp.g("log", "-1", "--format=%s", "origin/main").trimmingCharacters(in: .whitespacesAndNewlines)
+        XCTAssertEqual(remoteSubject, "feat: amended and force pushed")
     }
 
     func testHunkStagingTransitionsBatchModeToIndexMode() async throws {

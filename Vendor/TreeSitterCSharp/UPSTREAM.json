@@ -1,0 +1,19 @@
+{
+  "name": "tree-sitter-c-sharp",
+  "title": "C#",
+  "module": "TreeSitterCSharp",
+  "repository": "tree-sitter/tree-sitter-c-sharp",
+  "ref": "v0.24.0",
+  "version": "0.24.0",
+  "license": "MIT",
+  "source_roots": [
+    "src"
+  ],
+  "query_roots": {
+    "queries": ""
+  },
+  "symbols": [
+    "tree_sitter_c_sharp"
+  ],
+  "sha256": "207d4fa4132dcb4503ba9efce808d3c42d60126910ef092a68eb41291fc1c9b2"
+}

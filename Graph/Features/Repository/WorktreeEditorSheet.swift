@@ -32,7 +32,7 @@ struct WorktreeEditorSheet: View {
     init(store: RepositoryStore, mode: WorktreeEditorMode) {
         self.store = store
         self.mode = mode
-        let free = Self.freeBranches(store)
+        let free = store.sidebarRefs.freeBranches
         var kind = Kind.new
         var existing = free.first ?? ""
         var new = ""
@@ -46,10 +46,10 @@ struct WorktreeEditorSheet: View {
         case .review(let ref):
             let local = RepositoryStore.localName(ofRemoteBranch: ref.name)
             start = ref.name
-            if free.contains(local) {
+            if store.sidebarRefs.isFree(local) {
                 kind = .existing
                 existing = local
-            } else if !store.localBranches.contains(where: { $0.name == local }) {
+            } else if store.sidebarRefs.local(named: local) == nil {
                 new = local
             }
             // Otherwise the local branch is checked out right here: leave the name for the user to choose.
@@ -60,11 +60,6 @@ struct WorktreeEditorSheet: View {
         _startPoint = State(initialValue: start)
         let main = URL(fileURLWithPath: store.mainWorktree?.path ?? store.repo.url.path)
         _parentDirectory = State(initialValue: main.deletingLastPathComponent())
-    }
-
-    private static func freeBranches(_ store: RepositoryStore) -> [String] {
-        store.localBranches.filter { $0.worktreePath == nil && !$0.isCurrent }
-            .map(\.name).sorted { $0.localizedStandardCompare($1) == .orderedAscending }
     }
 
     private var reviewedRef: GitRef? {
@@ -105,7 +100,10 @@ struct WorktreeEditorSheet: View {
     private var destination: URL { parentDirectory.appendingPathComponent(effectiveFolderName) }
 
     private var validationError: String? {
-        if kind == .new, store.localBranches.contains(where: { $0.name == trimmed(newBranch) }) {
+        if kind == .existing, !store.sidebarRefs.isFree(existingBranch) {
+            return "Choose a local branch that is still available."
+        }
+        if kind == .new, store.sidebarRefs.local(named: trimmed(newBranch)) != nil {
             return "A branch named “\(trimmed(newBranch))” already exists."
         }
         if !effectiveFolderName.isEmpty, existingFolderConflict {
@@ -136,17 +134,29 @@ struct WorktreeEditorSheet: View {
             switch kind {
             case .existing:
                 SheetField("Branch") {
-                    let branches = Self.freeBranches(store)
+                    let branches = store.sidebarRefs.freeBranches
                     if branches.isEmpty {
                         Text("Every local branch is already checked out in a worktree.")
                             .appFont(.detail)
                             .foregroundStyle(.secondary)
                     } else {
-                        Picker("Branch", selection: $existingBranch) {
-                            ForEach(branches, id: \.self) { Text($0).tag($0) }
+                        if branches.count > RefNameList.menuLimit {
+                            RefNameMenu(names: branches, selected: existingBranch, pick: { existingBranch = $0 }) {
+                                HStack {
+                                    Text(existingBranch.isEmpty ? "Select Branch…" : existingBranch)
+                                        .lineLimit(1).truncationMode(.middle)
+                                    Spacer()
+                                    Image(systemName: "chevron.up.chevron.down")
+                                }
+                                .appFont(.control)
+                            }
+                        } else {
+                            Picker("Branch", selection: $existingBranch) {
+                                ForEach(branches, id: \.self) { Text($0).tag($0) }
+                            }
+                            .labelsHidden()
+                            .fillsWidth()
                         }
-                        .labelsHidden()
-                        .fillsWidth()
                         if let note = existingBranchNote {
                             SheetHint(note)
                         }
@@ -212,7 +222,7 @@ struct WorktreeEditorSheet: View {
     private var existingBranchNote: String? {
         guard let ref = reviewedRef,
               existingBranch == RepositoryStore.localName(ofRemoteBranch: ref.name),
-              let local = store.localBranches.first(where: { $0.name == existingBranch }),
+              let local = store.sidebarRefs.local(named: existingBranch),
               local.target != ref.target else { return nil }
         return "Your local \(existingBranch) differs from \(ref.name) and is used as it is."
     }

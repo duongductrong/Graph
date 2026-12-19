@@ -249,13 +249,89 @@ final class CommitGraphVirtualizationTests: XCTestCase {
         XCTAssertEqual(checkedOut, ["HEAD"])
 
         // Context menu exists for commit rows and is nil for the uncommitted row.
-        XCTAssertNil(tableView.onBuildContextMenu?(0))
-        let headMenu = tableView.onBuildContextMenu?(1)
+        XCTAssertNil(tableView.onBuildContextMenu?(0, subjectPoint, rowWidth))
+        let headMenu = tableView.onBuildContextMenu?(1, subjectPoint, rowWidth)
         XCTAssertNotNil(headMenu)
         XCTAssertTrue(headMenu?.items.contains(where: { $0.title == "Undo Last Commit" }) == true)
-        let nonHeadMenu = tableView.onBuildContextMenu?(2)
+        let nonHeadMenu = tableView.onBuildContextMenu?(2, subjectPoint, rowWidth)
         XCTAssertNotNil(nonHeadMenu)
         XCTAssertFalse(nonHeadMenu?.items.contains(where: { $0.title == "Undo Last Commit" }) == true)
+    }
+
+    func testBranchBadgeContextMenuTargetsTheClickedRef() throws {
+        let sha = String(repeating: "a", count: 40)
+        let head = String(repeating: "b", count: 40)
+        let current = GitRef(fullName: "refs/heads/main", name: "main", kind: .localBranch, target: head, isCurrent: true)
+        let local = GitRef(fullName: "refs/heads/feature/ui", name: "feature/ui", kind: .localBranch, target: sha)
+        let remote = GitRef(fullName: "refs/remotes/origin/feature/ui", name: "origin/feature/ui", kind: .remoteBranch, target: sha)
+        let standalone = GitRef(fullName: "refs/remotes/fork/review", name: "fork/review", kind: .remoteBranch, target: sha)
+        let commits = [makeCommit(head, parents: [sha], refs: [current]), makeCommit(sha, refs: [local, remote, standalone])]
+        let history = HistoryModel.build(commits: commits, head: head, paletteSize: Palette.lanes.count)
+        let columns = ColumnLayout(showGraph: true, graphWidth: 70, showDate: true, showAuthor: true)
+        let snapshot = CommitGraphTableSnapshot(
+            commits: history.rows, commitsVersion: 1, indexByID: history.indexByID, uncommitted: nil,
+            columns: columns, selectedCommitID: sha, expandedCommitID: sha, headSHA: head,
+            scrollRequest: nil, focusListToken: 0
+        )
+        var copied: [String] = []
+        var checkouts: [GitRef] = []
+        let actions = CommitGraphTableActions(
+            onSelectUncommitted: {}, onClickCommit: { _ in XCTFail("Right-click selected a commit") }, onMoveSelection: { _ in },
+            onToggleInspectorOrSelectFirst: {}, onEscape: { false }, onCheckoutDetached: { _ in }, onCheckoutBadge: { _, _ in },
+            onBranchBadgeAction: { action, ref in if case .checkout = action { checkouts.append(ref) } },
+            onCreateBranch: { _ in }, onCreateTag: { _ in }, onCherryPick: { _ in }, onRevert: { _ in },
+            onReset: { _, _ in }, onHardReset: { _ in }, onUndoLastCommit: {}, onCopy: { copied.append($0) }
+        )
+        let host = NSHostingView(rootView: CommitGraphTableView(snapshot: snapshot, actions: actions))
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1000, height: 600),
+                              styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = host
+        window.orderBack(nil)
+        defer { window.close() }
+        RunLoop.main.run(mode: .default, before: Date().addingTimeInterval(0.004))
+        host.layoutSubtreeIfNeeded()
+        let table = try XCTUnwrap(findView(ofType: GraphTableView.self, in: host))
+
+        func menu(row: Int, x: CGFloat, y: CGFloat) throws -> NSMenu? {
+            let rect = table.rect(ofRow: row)
+            let point = table.convert(NSPoint(x: rect.minX + x, y: rect.minY + y), to: nil)
+            let event = try XCTUnwrap(NSEvent.mouseEvent(with: .rightMouseDown, location: point, modifierFlags: [],
+                                                         timestamp: 0, windowNumber: window.windowNumber, context: nil,
+                                                         eventNumber: 0, clickCount: 1, pressure: 1))
+            return table.menu(for: event)
+        }
+
+        let localBadge = try XCTUnwrap(history.rows[1].badges.first { $0.id == local.id })
+        let standaloneBadge = try XCTUnwrap(history.rows[1].badges.first { $0.id == standalone.id })
+        let targets: [(CommitGraphRowRenderer.BadgeHit, GitRef)] = [
+            (.badge(localBadge), local), (.remote("origin", of: localBadge), remote), (.badge(standaloneBadge), standalone),
+        ]
+        for (hit, ref) in targets {
+            let x = try XCTUnwrap((0..<Int(table.bounds.width)).first { x in
+                let point = CGPoint(x: CGFloat(x), y: 15)
+                return CommitGraphRowRenderer.badgeHit(at: point, row: history.rows[1], columns: columns,
+                                                        rowWidth: table.bounds.width) == hit
+            })
+            let branchMenu = try XCTUnwrap(try menu(row: 1, x: CGFloat(x), y: 15))
+            for title in ["Copy Branch Name", "Copy Commit SHA", "Check Out Branch"] {
+                let item = try XCTUnwrap(branchMenu.item(withTitle: title))
+                XCTAssertTrue(NSApp.sendAction(try XCTUnwrap(item.action), to: item.target, from: item))
+            }
+            XCTAssertEqual(branchMenu.item(withTitle: "Rename Branch…") != nil, ref.kind == .localBranch)
+        }
+        XCTAssertEqual(copied, [local.name, sha, remote.name, sha, standalone.name, sha])
+        XCTAssertEqual(checkouts, [local, remote, standalone])
+
+        let localBadgeX = columns.graphWidth + 8
+        let currentMenu = try XCTUnwrap(try menu(row: 0, x: localBadgeX, y: 13))
+        XCTAssertNotNil(currentMenu.item(withTitle: "Copy Branch Name"))
+        XCTAssertNil(currentMenu.item(withTitle: "Check Out Branch"))
+        XCTAssertNil(currentMenu.item(withTitle: "Delete Branch…"))
+        let rowMenu = try XCTUnwrap(try menu(row: 1, x: localBadgeX, y: 0))
+        XCTAssertNotNil(rowMenu.item(withTitle: "Copy SHA"))
+        XCTAssertNil(rowMenu.item(withTitle: "Copy Branch Name"))
+        XCTAssertNil(try menu(row: 1, x: localBadgeX, y: GraphMetrics.expandedHeaderHeight + 10))
     }
 
     func testSnapshotRowMappingWithInlineDetailRow() {

@@ -28,7 +28,8 @@ struct AskpassPrompt: Equatable, Sendable {
         if sshKind == "none" { return .notice }
         if let url = capture(text, #"^Username for '(.+)': ?$"#)?.first { return .username(url: url) }
         if let url = capture(text, #"^Password for '(.+)': ?$"#)?.first {
-            return .password(url: url, username: URLComponents(string: url)?.user)
+            let username = URLComponents(string: url)?.user ?? Self.extractUnencodedUser(from: url)?.user
+            return .password(url: url, username: username)
         }
         if text.contains("authenticity of host"),
            let host = capture(text, #"authenticity of host '([^' ]+)"#)?.first,
@@ -48,10 +49,51 @@ struct AskpassPrompt: Equatable, Sendable {
 
     /// A credential URL without its user name, so the two halves of a sign-in can be matched.
     static func target(of url: String) -> String {
-        guard var parts = URLComponents(string: url) else { return url }
-        parts.user = nil
-        parts.password = nil
-        return parts.string ?? url
+        if var parts = URLComponents(string: url), parts.host?.isEmpty == false {
+            parts.user = nil
+            parts.password = nil
+            return parts.string ?? url
+        }
+        if let split = extractUnencodedUser(from: url) {
+            return split.cleanURL
+        }
+        return url
+    }
+
+    /// Parses URLs whose authority contains an unencoded `@` inside the username (e.g. `https://alice@example.com@gitlab.example.com/o/r`),
+    /// where `URLComponents(string:)` returns `nil`. Splits the authority at the last `@` before the first `/`, `?`, or `#`.
+    static func extractUnencodedUser(from url: String) -> (user: String, password: String?, cleanURL: String)? {
+        guard let schemeRange = url.range(of: "://") else { return nil }
+        let scheme = String(url[..<schemeRange.lowerBound])
+        guard !scheme.isEmpty,
+              scheme.allSatisfy({ $0.isASCII && ($0.isLetter || $0.isNumber || "+-.".contains($0)) }) else {
+            return nil
+        }
+        let afterScheme = url[schemeRange.upperBound...]
+        let authorityEnd = afterScheme.firstIndex(where: { $0 == "/" || $0 == "?" || $0 == "#" }) ?? afterScheme.endIndex
+        let authority = afterScheme[..<authorityEnd]
+        let tail = afterScheme[authorityEnd...]
+        guard let lastAt = authority.lastIndex(of: "@") else { return nil }
+        let userInfo = authority[..<lastAt]
+        let hostPort = authority[authority.index(after: lastAt)...]
+        guard !userInfo.isEmpty, !hostPort.isEmpty else { return nil }
+
+        let cleanCandidate = "\(scheme)://\(hostPort)\(tail)"
+        guard let cleanParts = URLComponents(string: cleanCandidate),
+              let host = cleanParts.host, !host.isEmpty else { return nil }
+
+        let rawUser: String
+        let rawPassword: String?
+        if let colon = userInfo.firstIndex(of: ":") {
+            rawUser = String(userInfo[..<colon])
+            rawPassword = String(userInfo[userInfo.index(after: colon)...])
+        } else {
+            rawUser = String(userInfo)
+            rawPassword = nil
+        }
+        let user = rawUser.removingPercentEncoding ?? rawUser
+        let password = rawPassword.map { $0.removingPercentEncoding ?? $0 }
+        return (user: user, password: password, cleanURL: cleanParts.string ?? cleanCandidate)
     }
 }
 

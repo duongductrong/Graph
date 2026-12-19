@@ -23,14 +23,6 @@ struct ReflogView: View {
 
     private var session: ReflogSessionState { store.sessionState.reflog }
 
-    private var availableRefs: [String] {
-        var list = ["HEAD"]
-        for ref in store.localBranches.sorted(by: { $0.name < $1.name }) {
-            list.append(ref.name)
-        }
-        return list
-    }
-
     private var hasLoaded: Bool { session.loadedLimit > 0 }
     /// git returned as many as were asked for, and no bigger request is pending.
     private var hasOlderEntries: Bool { hasLoaded && session.limit == session.loadedLimit && session.entries.count >= session.loadedLimit }
@@ -145,18 +137,7 @@ struct ReflogView: View {
 
     private var headerBar: some View {
         HStack(spacing: Spacing.m) {
-            Menu {
-                ForEach(availableRefs, id: \.self) { ref in
-                    Button {
-                        select(ref: ref)
-                    } label: {
-                        HStack {
-                            Text(ref)
-                            if ref == session.selectedRef { Image(systemName: "checkmark") }
-                        }
-                    }
-                }
-            } label: {
+            RefNameMenu(names: store.sidebarRefs.reflogNames, selected: session.selectedRef, pick: select(ref:)) {
                 GlassMenuLabel {
                     HStack(spacing: Spacing.xs) {
                         Image(systemName: "clock.arrow.2.circlepath")
@@ -170,9 +151,7 @@ struct ReflogView: View {
                     }
                 }
             }
-            .menuStyle(.button)
             .buttonStyle(.plain)
-            .menuIndicator(.hidden)
             .fixedSize(horizontal: false, vertical: true)
             .pointingHandCursor()
             .help("Inspecting reflog for \(session.selectedRef)")

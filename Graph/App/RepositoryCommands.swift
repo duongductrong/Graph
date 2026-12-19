@@ -1,3 +1,4 @@
+import AppKit
 import SwiftUI
 
 private struct RepositoryStoreKey: FocusedValueKey {
@@ -44,13 +45,19 @@ extension FocusedValues {
 
 /// "Repository" menu: remote, branch, stash, staging, and refresh operations with their keyboard shortcuts.
 struct RepositoryCommands: Commands {
-    @FocusedValue(\.repositoryStore) private var store
+    @FocusedValue(\.repositoryStore) private var focusedStore
+    @State private var quickCommit = QuickCommitController.shared
+    private var store: RepositoryStore? {
+        quickCommit.isPanelKey ? nil : focusedStore
+    }
     private var launcher: QuickLaunchStore { QuickLaunchStore.shared }
 
     var body: some Commands {
         CommandMenu("Repository") {
             Button("Switch Repository…") { store?.showRepoSwitcher = true }
                 .keyboardShortcut("o", modifiers: [.command, .shift])
+                .disabled(store == nil)
+            Button("Commit Identity…") { store?.showCommitIdentity = true }
                 .disabled(store == nil)
             Menu("Open In") {
                 Button("Finder") {
@@ -149,10 +156,10 @@ struct RepositoryCommands: Commands {
             Divider()
             Button("Stage All") { run { await $0.stageAllChanges() } }
                 .keyboardShortcut("a", modifiers: [.command, .shift])
-                .disabled(store?.status.unstaged.isEmpty ?? true)
+                .disabled((store?.status.unstaged.isEmpty ?? true) || store?.hasPendingIndexUpdate == true)
             Button("Unstage All") { run { await $0.unstageAllChanges() } }
                 .keyboardShortcut("u", modifiers: [.command, .shift])
-                .disabled(store?.status.staged.isEmpty ?? true)
+                .disabled((store?.status.staged.isEmpty ?? true) || store?.hasPendingIndexUpdate == true)
             Button("Undo Last Commit") { run { await $0.undoLastCommit() } }
                 .keyboardShortcut("z", modifiers: [.command, .option])
                 .disabled(store?.headSHA == nil)
@@ -164,6 +171,8 @@ struct RepositoryCommands: Commands {
             Divider()
             Button("Rebase Current Branch onto…") { store?.presentRebaseOnto() }
                 .disabled(store?.status.branch == nil || store?.status.operation != nil)
+            Button("Preview Merge…") { store?.presentMergePreview() }
+                .disabled(store?.headSHA == nil)
             Menu("Apply Patch") {
                 Button("From File…") { run { await $0.applyPatchFile() } }
                 Button("From Clipboard") { run { await $0.applyPatchFromClipboard() } }
@@ -196,9 +205,14 @@ struct RepositoryCommands: Commands {
 
 /// "View" menu: sidebar, inspector, workspace/diff tabs, search, and navigation shortcuts.
 struct ViewCommands: Commands {
-    @FocusedValue(\.repositoryStore) private var store
-    @FocusedValue(\.workspaceStore) private var workspace
-    @FocusedValue(\.diffWindowActions) private var diffActions
+    @FocusedValue(\.repositoryStore) private var focusedStore
+    @FocusedValue(\.workspaceStore) private var focusedWorkspace
+    @FocusedValue(\.diffWindowActions) private var focusedDiffActions
+    @State private var quickCommit = QuickCommitController.shared
+    private var isQuickCommitKey: Bool { quickCommit.isPanelKey }
+    private var store: RepositoryStore? { isQuickCommitKey ? nil : focusedStore }
+    private var workspace: WorkspaceStore? { isQuickCommitKey ? nil : focusedWorkspace }
+    private var diffActions: DiffWindowCommandActions? { isQuickCommitKey ? nil : focusedDiffActions }
     @AppStorage(WorkspaceSettings.showTabBarKey) private var showTabBar = WorkspaceSettings.showTabBarDefault
     @AppStorage(CommitInspectorStyle.storageKey) private var inspectorStyleRaw = CommitInspectorStyle.rightPanel.rawValue
 

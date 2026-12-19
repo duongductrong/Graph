@@ -44,8 +44,11 @@ extension RepositoryStore {
     /// Whether a selected row still exists after a reload.
     func batchKeyExists(_ key: SidebarBatchKey) -> Bool {
         switch key.kind {
-        case .localBranch, .remoteBranch, .tag:
-            refs.contains { $0.fullName == key.value && Self.batchKind(of: $0) == key.kind }
+        case .localBranch, .remoteBranch:
+            sidebarRefs.switcher.positions[key.value].map {
+                Self.batchKind(of: sidebarRefs.switcher.refs[$0]) == key.kind
+            } ?? false
+        case .tag: sidebarRefs.tagIDs.contains(key.value)
         case .stash: stashes.contains { $0.sha == key.value }
         case .worktree: worktrees.contains { $0.path == key.value }
         }
@@ -64,6 +67,7 @@ extension RepositoryStore {
             return
         }
         sessionState.sidebar.expansion.branches = true
+        sessionState.sidebar.expansion.unlimitedLists.insert(.section(.branches))
         sidebarBatch.selectAll(picked.map { SidebarBatchKey(kind: .localBranch, value: $0.fullName) })
         info("Selected \(picked.count) \(SidebarBatchKind.localBranch.noun(picked.count)) merged into \(into). Default branches like main are left out.")
     }

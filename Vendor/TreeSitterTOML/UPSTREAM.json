@@ -1,0 +1,19 @@
+{
+  "name": "tree-sitter-toml",
+  "title": "TOML",
+  "module": "TreeSitterTOML",
+  "repository": "tree-sitter-grammars/tree-sitter-toml",
+  "ref": "v0.7.0",
+  "version": "0.7.0",
+  "license": "MIT",
+  "source_roots": [
+    "src"
+  ],
+  "query_roots": {
+    "queries": ""
+  },
+  "symbols": [
+    "tree_sitter_toml"
+  ],
+  "sha256": "7d52a7d4884f307aabc872867c69084d94456d8afcdc63b0a73031a8b29036dc"
+}

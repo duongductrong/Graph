@@ -49,6 +49,81 @@ final class RemoteAccessTests: XCTestCase {
         XCTAssertEqual(EmbeddedCredential("https://ghp_abc@github.com/o/r")?.secret, "ghp_abc")
         XCTAssertNil(EmbeddedCredential("https://me@host/o/r"))
         XCTAssertNil(EmbeddedCredential("git@host:o/r"))
+
+        // Email usernames containing an unencoded `@` must parse cleanly in RemoteURL and EmbeddedCredential.
+        let emailRemote = RemoteURL("https://alice@example.com@gitlab.example.com:8443/org/repo.git")
+        XCTAssertEqual(emailRemote?.transport, .http)
+        XCTAssertEqual(emailRemote?.user, "alice@example.com")
+        XCTAssertEqual(emailRemote?.host, "gitlab.example.com")
+        XCTAssertEqual(emailRemote?.port, 8443)
+        XCTAssertEqual(emailRemote?.path, "org/repo.git")
+
+        let emailCred = EmbeddedCredential("https://alice@example.com:glpat-secret@gitlab.example.com:8443/org/repo.git")
+        XCTAssertEqual(emailCred?.username, "alice@example.com")
+        XCTAssertEqual(emailCred?.secret, "glpat-secret")
+        XCTAssertEqual(emailCred?.host, "gitlab.example.com:8443")
+        XCTAssertEqual(emailCred?.cleanURL, "https://gitlab.example.com:8443/org/repo.git")
+
+        let readbackCred = EmbeddedCredential(
+            url: "https://alice@example.com@gitlab.example.com/org/repo.git",
+            username: "alice@example.com",
+            secret: "pw"
+        )
+        XCTAssertEqual(readbackCred?.host, "gitlab.example.com")
+        XCTAssertEqual(readbackCred?.path, "org/repo.git")
+        XCTAssertEqual(readbackCred?.cleanURL, "https://gitlab.example.com/org/repo.git")
+    }
+
+    func testGitRunnerRunDataSupportsTaskCancellationAndLargeStdinEarlyExitWithoutSIGPIPE() async throws {
+        let t = try await TempRepo()
+        // 512 KB stdin piped to `git version` (which exits immediately without reading stdin) must not crash with SIGPIPE.
+        let largeStdin = Data(repeating: 0x41, count: 512 * 1024)
+        let versionData = try await t.git.runData(["--version"], stdin: largeStdin)
+        let versionText = String(decoding: versionData, as: UTF8.self)
+        XCTAssertTrue(versionText.contains("git version"), versionText)
+
+        // Task cancellation on `GitRunner.run` / `runData` must terminate the spawned git child promptly.
+        let start = Date()
+        let task = Task {
+            try await t.git.run(["-c", "alias.hang=!sleep 30", "hang"])
+        }
+        try await Task.sleep(for: .milliseconds(300))
+        task.cancel()
+        do {
+            _ = try await task.value
+            XCTFail("Expected CancellationError from cancelled GitRunner.run")
+        } catch is CancellationError {}
+        XCTAssertLessThan(Date().timeIntervalSince(start), 5.0)
+    }
+
+    func testCancellingGitRunDoesNotWaitForInheritedOutputPipes() async throws {
+        let t = try await TempRepo()
+        let marker = t.git.workingDirectory.appendingPathComponent(".git/pipe-parent")
+        let task = Task {
+            try await t.git.run(["-c", #"alias.hold-pipe=!/bin/sleep 6 & echo "$PPID" > .git/pipe-parent"#, "hold-pipe"])
+        }
+        defer { task.cancel() }
+
+        // Wait for git to exit while the background child still has its output pipes.
+        var gitExited = false
+        for _ in 0..<100 {
+            if let text = try? String(contentsOf: marker, encoding: .utf8),
+               let pid = pid_t(text.trimmingCharacters(in: .whitespacesAndNewlines)), pid > 1,
+               kill(pid, 0) == -1, errno == ESRCH {
+                gitExited = true
+                break
+            }
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        XCTAssertTrue(gitExited, "Git should exit before the child releases its pipes")
+
+        let started = ContinuousClock.now
+        task.cancel()
+        do {
+            _ = try await task.value
+            XCTFail("Expected CancellationError")
+        } catch is CancellationError {}
+        XCTAssertLessThan(started.duration(to: .now), .seconds(2))
     }
 
     func testSSHCommandRoundTripsThroughTheShell() async throws {

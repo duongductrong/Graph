@@ -28,7 +28,7 @@ struct DiffSettingsView: View {
             Section("Code") {
                 Toggle(isOn: $syntaxEnabled) {
                     SettingLabel("Colour code by language",
-                                 detail: "Works with Swift, Python, TypeScript and JavaScript. Other files, and very large ones, stay plain.")
+                                 detail: "Highlights common programming languages, scripts, markup and configuration files. Unsupported files and very large content stay plain.")
                 }
             }
 

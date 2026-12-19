@@ -133,6 +133,104 @@ final class WorkspaceStoreTests: XCTestCase {
         XCTAssertEqual(store.activeTab?.url, repoB)
     }
 
+    func testCloseTabProtectsPinnedTabAndPersistedSession() throws {
+        let store = makeStore()
+        let repo = try makeRepoDir("pinned")
+        store.openRepository(repo)
+        let id = try XCTUnwrap(store.activeTabID)
+        store.togglePin(id)
+
+        XCTAssertTrue(store.closeTab(id))
+        XCTAssertEqual(store.tabs.map(\.id), [id])
+        XCTAssertEqual(store.activeTabID, id)
+        XCTAssertFalse(store.canReopenClosedTab)
+
+        let restored = makeStore()
+        XCTAssertEqual(restored.tabs.map(\.url), [repo])
+        XCTAssertTrue(restored.tabs[0].isPinned)
+    }
+
+    func testCloseOtherTabsKeepsPinsAndOnlyRecordsClosedUnpinnedTabs() throws {
+        let store = makeStore()
+        let pinA = try makeRepoDir("pinA")
+        let pinB = try makeRepoDir("pinB")
+        let kept = try makeRepoDir("kept")
+        let closed = try makeRepoDir("closed")
+        for url in [pinA, pinB, kept, closed] { store.openRepository(url) }
+        store.togglePin(store.tabs[0].id)
+        store.togglePin(store.tabs[1].id)
+        let keptID = store.tabs[2].id
+
+        store.closeOtherTabs(keeping: keptID)
+
+        XCTAssertEqual(store.tabs.map(\.url), [pinA, pinB, kept])
+        XCTAssertEqual(store.activeTabID, keptID)
+        XCTAssertEqual(store.closedTabs.map(\.url), [closed])
+        XCTAssertEqual(makeStore().tabs.map(\.url), [pinA, pinB, kept])
+
+        // The same rule applies when the context menu belongs to a pinned tab.
+        store.closeOtherTabs(keeping: store.tabs[0].id)
+        XCTAssertEqual(store.tabs.map(\.url), [pinA, pinB])
+        XCTAssertEqual(store.activeTab?.url, pinA)
+        XCTAssertEqual(store.closedTabs.map(\.url), [closed, kept])
+    }
+
+    func testCloseTabsToRightKeepsPinsAndUpdatesSelectionOnlyIfClosed() throws {
+        let store = makeStore()
+        let pinA = try makeRepoDir("pinA")
+        let pinB = try makeRepoDir("pinB")
+        let repo = try makeRepoDir("repo")
+        for url in [pinA, pinB, repo] { store.openRepository(url) }
+        store.togglePin(store.tabs[0].id)
+        store.togglePin(store.tabs[1].id)
+        let pinAID = store.tabs[0].id
+        let pinBID = store.tabs[1].id
+        store.selectTab(pinBID)
+
+        store.closeTabsToTheRight(of: pinAID)
+
+        XCTAssertEqual(store.tabs.map(\.url), [pinA, pinB])
+        XCTAssertEqual(store.activeTabID, pinBID)
+        XCTAssertEqual(store.closedTabs.map(\.url), [repo])
+        XCTAssertEqual(makeStore().tabs.map(\.url), [pinA, pinB])
+
+        XCTAssertTrue(store.reopenClosedTab())
+        store.closeTabsToTheRight(of: pinAID)
+        XCTAssertEqual(store.activeTabID, pinAID)
+        XCTAssertEqual(store.tabs.map(\.url), [pinA, pinB])
+
+        store.closeTabsToTheRight(of: pinAID)
+        XCTAssertEqual(store.closedTabs.map(\.url), [repo])
+    }
+
+    func testRemovedWorktreeClosesPinnedTab() throws {
+        let workspace = makeStore()
+        let source = try makeRepoStore("source")
+        let removed = try makeRepoDir("worktree")
+        workspace.openRepository(removed)
+        workspace.togglePin(try XCTUnwrap(workspace.activeTabID))
+
+        workspace.worktreesDidChange(from: source, removed: [removed.path])
+
+        XCTAssertTrue(workspace.tabs.isEmpty)
+        XCTAssertFalse(workspace.canReopenClosedTab)
+        XCTAssertTrue(makeStore().tabs.isEmpty)
+    }
+
+    func testRemovedSubmoduleClosesPinnedNestedTab() throws {
+        let workspace = makeStore()
+        let source = try makeRepoStore("source")
+        let removed = try makeRepoDir("source/submodule")
+        workspace.openRepository(try makeRepoDir("source/submodule/nested"))
+        workspace.togglePin(try XCTUnwrap(workspace.activeTabID))
+
+        workspace.submodulesDidChange(from: source, removed: [removed.path])
+
+        XCTAssertTrue(workspace.tabs.isEmpty)
+        XCTAssertFalse(workspace.canReopenClosedTab)
+        XCTAssertTrue(makeStore().tabs.isEmpty)
+    }
+
     func testTogglePinKeepsPinnedTabsAtLeadingEdge() throws {
         let store = makeStore()
         let repoA = try makeRepoDir("repoA")
@@ -310,7 +408,7 @@ final class WorkspaceStoreTests: XCTestCase {
         XCTAssertFalse(store.reopenClosedTab())
     }
 
-    func testReopenClosedTabPreservesPinnedStateAndOrdering() throws {
+    func testUnpinAndCloseTabReopensUnpinnedAndPreservesGroupOrdering() throws {
         let store = makeStore()
         let repoA = try makeRepoDir("repoA")
         let repoB = try makeRepoDir("repoB")
@@ -321,22 +419,38 @@ final class WorkspaceStoreTests: XCTestCase {
         store.openRepository(repoC)
 
         store.togglePin(store.tabs[0].id) // repoA is pinned at index 0
+        store.togglePin(store.tabs[1].id) // repoB is pinned at index 1
         let pinnedID = store.tabs[0].id
-        store.closeTab(pinnedID)
+        XCTAssertTrue(store.unpinAndCloseTab(pinnedID))
+        XCTAssertEqual(store.tabs.map(\.url), [repoB, repoC])
+        XCTAssertFalse(store.closedTabs[0].isPinned)
 
         XCTAssertTrue(store.reopenClosedTab())
-        XCTAssertEqual(store.tabs.map(\.url), [repoA, repoB, repoC])
+        XCTAssertEqual(store.tabs.map(\.url), [repoB, repoA, repoC])
         XCTAssertTrue(store.tabs[0].isPinned)
+        XCTAssertFalse(store.tabs[1].isPinned)
 
-        // Close unpinned repoB at index 1, then pin repoC (moves to index 1, pinnedCount becomes 2).
-        // Reopening repoB must place it after the pinned group, not inside it.
+        // Close unpinned repoA at index 1, then pin repoC (moves to index 1, pinnedCount becomes 2).
+        // Reopening repoA must place it after the pinned group, not inside it.
         store.closeTab(store.tabs[1].id)
         store.togglePin(store.tabs[1].id) // repoC is now pinned at index 1
-        XCTAssertEqual(store.tabs.map(\.url), [repoA, repoC])
+        XCTAssertEqual(store.tabs.map(\.url), [repoB, repoC])
 
         XCTAssertTrue(store.reopenClosedTab())
-        XCTAssertEqual(store.tabs.map(\.url), [repoA, repoC, repoB])
+        XCTAssertEqual(store.tabs.map(\.url), [repoB, repoC, repoA])
         XCTAssertFalse(store.tabs[2].isPinned)
+    }
+
+    func testUnpinAndCloseLastTabRemovesPinFromPersistedSession() throws {
+        let store = makeStore()
+        store.openRepository(try makeRepoDir("pinned"))
+        let id = try XCTUnwrap(store.activeTabID)
+        store.togglePin(id)
+
+        XCTAssertFalse(store.unpinAndCloseTab(id))
+        XCTAssertTrue(makeStore().tabs.isEmpty)
+        XCTAssertTrue(store.reopenClosedTab())
+        XCTAssertFalse(store.tabs[0].isPinned)
     }
 
     func testReopenClosedTabIgnoresNewTabAndSkipsDeletedOrManuallyReopened() throws {
@@ -477,6 +591,56 @@ final class WorkspaceStoreTests: XCTestCase {
             XCTAssertFalse(GraphCommands.handleCloseShortcut(event, workspace: workspace))
         }
         XCTAssertEqual(workspace.tabs.count, 1)
+    }
+
+    func testCloseShortcutConsumesPinnedTabEventWithoutClosingOrSwitching() throws {
+        let workspace = makeStore()
+        workspace.openRepository(try makeRepoDir("pinned"))
+        let pinnedID = try XCTUnwrap(workspace.activeTabID)
+        workspace.togglePin(pinnedID)
+        let window = makeWindow()
+        window.orderBack(nil)
+        defer { window.close() }
+        workspace.window = window
+
+        for hasOtherTab in [false, true] {
+            if hasOtherTab { workspace.openRepository(try makeRepoDir("other")) }
+            workspace.selectTab(pinnedID)
+            let ids = workspace.tabs.map(\.id)
+
+            XCTAssertTrue(GraphCommands.handleCloseShortcut(try keyDown("w", .command, in: window), workspace: workspace))
+            XCTAssertEqual(workspace.tabs.map(\.id), ids)
+            XCTAssertEqual(workspace.activeTabID, pinnedID)
+            XCTAssertTrue(window.isVisible)
+            XCTAssertFalse(workspace.canReopenClosedTab)
+
+            // Explicit window closing remains available through the menu shortcut.
+            XCTAssertFalse(GraphCommands.handleCloseShortcut(
+                try keyDown("w", [.command, .shift], in: window), workspace: workspace
+            ))
+        }
+    }
+
+    func testHandleCloseCommandProtectsPinnedTabWithoutWindowFallback() throws {
+        let workspace = makeStore()
+        workspace.openRepository(try makeRepoDir("pinned"))
+        let pinnedID = try XCTUnwrap(workspace.activeTabID)
+        workspace.togglePin(pinnedID)
+        let window = makeWindow()
+        defer { window.close() }
+        workspace.window = window
+
+        let outcome = GraphCommands.handleCloseCommand(
+            workspace: workspace,
+            focusedWorkspace: nil,
+            keyWindow: window,
+            dismissWorkspaceWindow: { XCTFail("A pinned tab must not fall through to closing the workspace") },
+            closeOtherWindow: { _ in XCTFail("No other window should close") }
+        )
+
+        XCTAssertEqual(outcome, .none)
+        XCTAssertEqual(workspace.tabs.map(\.id), [pinnedID])
+        XCTAssertFalse(workspace.canReopenClosedTab)
     }
 
     /// Rebuilding the File menu used to deadlock the main thread when menu items were edited from a notification.

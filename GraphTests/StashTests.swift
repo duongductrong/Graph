@@ -1,7 +1,79 @@
 import XCTest
+import SwiftUI
+import AppKit
 @testable import Graph
 
 final class StashTests: XCTestCase {
+    @MainActor
+    func testStashFileListStaysVisibleBesideDiff() async throws {
+        let path = "Sources/Features/Preferences/Views/PreferencesDetailView.swift"
+        let r = try await TempRepo(initialFiles: [path: "let added = false\n"])
+        try r.write(path, "let added = true\n")
+        try await r.repo.stashPush(.init(message: "stash layout"))
+        let stashes = try await r.repo.stashes()
+        let stash = try XCTUnwrap(stashes.first)
+        let store = RepositoryStore(repo: r.repo)
+        await store.reload()
+
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: "graph.test.stash.\(UUID())"))
+        let workspace = WorkspaceStore(defaults: defaults)
+        let tab = RepositoryTab(content: .repository(url: r.dir, store: store, error: nil))
+        workspace.adoptTabsForTesting([tab], active: tab.id)
+
+        let host = NSHostingView(rootView: RepositoryContentView(store: store, workspace: workspace)
+            .defaultAppStorage(defaults))
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1380, height: 820),
+                              styleMask: [.titled, .resizable], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.animationBehavior = .none
+        window.contentView = host
+        window.orderBack(nil)
+        defer { window.close() }
+
+        func tables(in view: NSView) -> [NSTableView] {
+            let table = (view as? NSTableView).map { [$0] } ?? []
+            return table + view.subviews.flatMap { tables(in: $0) }
+        }
+
+        store.sidebarSelection = .stash(stash)
+        let deadline = Date().addingTimeInterval(5)
+        var loadedDiff: DiffNSTableView?
+        repeat {
+            try await Task.sleep(for: .milliseconds(10))
+            host.layoutSubtreeIfNeeded()
+            host.displayIfNeeded()
+            loadedDiff = tables(in: host).compactMap { $0 as? DiffNSTableView }.first
+        } while (loadedDiff?.numberOfRows ?? 0) == 0 && Date() < deadline
+
+        let diff = try XCTUnwrap(loadedDiff)
+        XCTAssertGreaterThan(diff.numberOfRows, 0)
+        let fileList = try XCTUnwrap(tables(in: host).first {
+            $0 !== diff && !($0 is GraphTableView) && $0.numberOfRows == 1
+        })
+        let diffPane = try XCTUnwrap(diff.enclosingScrollView)
+        let splitView = try XCTUnwrap(sequence(first: diffPane as NSView, next: \.superview)
+            .lazy.compactMap { $0 as? NSSplitView }.first)
+        let detailColumn = try XCTUnwrap(splitView.arrangedSubviews.first {
+            fileList.isDescendant(of: $0) && diffPane.isDescendant(of: $0)
+        })
+
+        for width in [CGFloat(1380), 1040] {
+            window.setContentSize(NSSize(width: width, height: 820))
+            try await Task.sleep(for: .milliseconds(10))
+            host.layoutSubtreeIfNeeded()
+            host.displayIfNeeded()
+            XCTAssertEqual(host.bounds.width, width, accuracy: 1)
+            let listFrame = fileList.convert(fileList.bounds, to: host)
+            let diffFrame = diffPane.convert(diffPane.bounds, to: host)
+            let detailFrame = detailColumn.convert(detailColumn.bounds, to: host)
+            XCTAssertEqual(fileList.visibleRect.width, listFrame.width, accuracy: 1,
+                           "The sidebar must not cover the file list at width \(width)")
+            XCTAssertLessThanOrEqual(listFrame.maxX, diffFrame.minX)
+            XCTAssertEqual(diffFrame.maxX, detailFrame.maxX, accuracy: 1,
+                           "The diff pane must fill the detail column at width \(width)")
+        }
+    }
+
     func testStashOptionsArguments() {
         let basic = GitRepository.StashOptions(message: "  WIP auth  ", includeUntracked: true)
         XCTAssertEqual(basic.arguments, ["stash", "push", "-u", "-m", "WIP auth"])

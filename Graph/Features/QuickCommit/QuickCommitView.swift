@@ -11,11 +11,16 @@ struct QuickCommitView: View {
     @State private var dragStartWidth: CGFloat?
     @State private var hoveredFileID: String?
     @State private var isCloseHovered = false
+    @State private var identityEditor: IdentityTarget?
     @State private var pendingDiscardFiles: [FileChange] = []
     @State private var pendingHunkDiscard: PendingHunkDiscard?
     @State private var pendingLinesDiscard: PendingLinesDiscard?
 
     private enum Field { case summary, details }
+
+    private struct IdentityTarget: Identifiable {
+        let id: URL
+    }
 
     private struct PendingHunkDiscard: Identifiable {
         let id = UUID()
@@ -65,11 +70,13 @@ struct QuickCommitView: View {
             }
         }
         .background(Palette.surface)
+        .sheet(item: $identityEditor) { target in CommitIdentitySheet(repository: target.id) }
         .background(Color.clear.askpassPrompts(.quickCommit))
         .background(QuickCommitKeyHandler(
             onUp: { model.moveFocus(delta: -1) },
             onDown: { model.moveFocus(delta: 1) },
             onSpace: { model.toggleFocusedFile() },
+            onSwitchDiff: { model.switchFocusedDiff() },
             onFocusSummary: { focusedField = .summary },
             onToggleAmend: { model.toggleAmend() },
             onUndoCommit: { Task { await model.undoLastCommit() } },
@@ -121,6 +128,22 @@ struct QuickCommitView: View {
                 let n = p.lines.count
                 Text("\(n) selected line\(n == 1 ? "" : "s") in “\((p.path as NSString).lastPathComponent)” will be reverted. This cannot be undone.")
             }
+        }
+        .alert("Amend & force push?", isPresented: $model.confirmForcePushAmend) {
+            Button("Amend & Force Push", role: .destructive) {
+                Task { await model.commit(push: true, confirmedForcePush: true) }
+            }
+            Button("Cancel", role: .cancel) { model.confirmForcePushAmend = false }
+        } message: {
+            Text("Amending and pushing rewrites history on the remote branch using --force-with-lease.")
+        }
+        .alert("Undo published commit?", isPresented: $model.confirmUndoPublishedCommit) {
+            Button("Undo Commit", role: .destructive) {
+                Task { await model.undoLastCommit(confirmedPublished: true) }
+            }
+            Button("Cancel", role: .cancel) { model.confirmUndoPublishedCommit = false }
+        } message: {
+            Text("The last commit has already been pushed to a remote. Undoing it rewrites local history and will require a force push.")
         }
         .onAppear {
             model.onRequestClose = { [weak controller] in
@@ -198,6 +221,7 @@ struct QuickCommitView: View {
                     .controlSize(.small)
                     .keyboardShortcut("r", modifiers: .command)
                     .help("Refresh Status (⌘R)")
+                    .accessibilityLabel("Refresh Status")
                     .pointingHandCursor()
 
                     if let url = model.activeRepo?.url {
@@ -217,7 +241,8 @@ struct QuickCommitView: View {
             }
         }
         .padding(.horizontal, Spacing.xl)
-        .frame(height: 44)
+        .padding(.vertical, Spacing.xs)
+        .frame(minHeight: 44)
     }
 
     private var closeButton: some View {
@@ -234,6 +259,7 @@ struct QuickCommitView: View {
         .onHover { isCloseHovered = $0 }
         .pointingHandCursor()
         .help("Close Quick Commit (Esc)")
+        .accessibilityLabel("Close Quick Commit")
     }
 
     private var repoPicker: some View {
@@ -320,6 +346,7 @@ struct QuickCommitView: View {
                     }
                     .buttonStyle(.borderless)
                     .help("Hide summary")
+                    .accessibilityLabel("Hide AI summary")
                     .pointingHandCursor()
                 }
             }
@@ -442,9 +469,8 @@ struct QuickCommitView: View {
                 Button("Undo Commit") {
                     Task { await model.undoLastCommit() }
                 }
-                .buttonStyle(.borderless)
-                .appFont(.caption, .semibold)
-                .foregroundStyle(Palette.accent)
+                .glassButtonStyle()
+                .controlSize(.small)
                 .pointingHandCursor()
             }
             Button(action: onDismiss) {
@@ -453,6 +479,7 @@ struct QuickCommitView: View {
                     .foregroundStyle(.secondary)
             }
             .buttonStyle(.borderless)
+            .accessibilityLabel("Dismiss banner")
         }
         .padding(.horizontal, Spacing.l)
         .padding(.vertical, Spacing.s)
@@ -620,6 +647,7 @@ struct QuickCommitView: View {
         .menuIndicator(.hidden)
         .fixedSize()
         .help("Quick-select files by folder, status, or AI split")
+        .accessibilityLabel("Quick-select files")
         .pointingHandCursor()
     }
 
@@ -654,6 +682,7 @@ struct QuickCommitView: View {
                     .foregroundStyle(isChecked ? Palette.accent : Color.secondary)
             }
             .buttonStyle(.plain)
+            .accessibilityLabel(isChecked ? "Exclude \(file.fileName) from commit" : "Include \(file.fileName) in commit")
             .pointingHandCursor()
 
             FileStatusBadge(status: file.status)
@@ -685,7 +714,8 @@ struct QuickCommitView: View {
                         .background(Palette.critical.opacity(0.14), in: RoundedRectangle(cornerRadius: Radius.badge, style: .continuous))
                 }
                 .buttonStyle(.plain)
-                .help(file.status == .untracked ? "Delete untracked file (⌘⌫)" : "Discard changes (⌘⌫)")
+                .help(file.status == .untracked ? "Move untracked file to Trash (⌘⌫)" : "Discard changes (⌘⌫)")
+                .accessibilityLabel(file.status == .untracked ? "Move \(file.fileName) to Trash" : "Discard changes to \(file.fileName)")
                 .pointingHandCursor()
             } else if file.additions > 0 || file.deletions > 0 {
                 HStack(spacing: 3) {
@@ -758,7 +788,10 @@ struct QuickCommitView: View {
 
     private var discardConfirmButtonTitle: String {
         if pendingDiscardFiles.count == 1, pendingDiscardFiles[0].status == .untracked {
-            return "Delete File"
+            return "Move to Trash"
+        }
+        if !pendingDiscardFiles.isEmpty && pendingDiscardFiles.allSatisfy({ $0.status == .untracked }) {
+            return "Move to Trash"
         }
         return "Discard"
     }
@@ -767,11 +800,19 @@ struct QuickCommitView: View {
         guard let first = pendingDiscardFiles.first else { return "" }
         if pendingDiscardFiles.count == 1 {
             if first.status == .untracked {
-                return "“\(first.fileName)” is untracked and will be permanently deleted. This cannot be undone."
+                return "“\(first.fileName)” is untracked and will be moved to the Trash (or permanently deleted if Trash is unavailable)."
             }
             return "Changes to “\(first.fileName)” will be reverted. This cannot be undone."
         }
-        return "\(pendingDiscardFiles.count) files will be reverted or deleted. This cannot be undone."
+        let untrackedCount = pendingDiscardFiles.filter { $0.status == .untracked }.count
+        let trackedCount = pendingDiscardFiles.count - untrackedCount
+        if untrackedCount == pendingDiscardFiles.count {
+            return "\(untrackedCount) untracked files will be moved to the Trash (or permanently deleted if Trash is unavailable)."
+        }
+        if untrackedCount == 0 {
+            return "Changes to \(trackedCount) tracked files will be reverted. This cannot be undone."
+        }
+        return "Changes to \(trackedCount) tracked file\(trackedCount == 1 ? "" : "s") will be reverted (cannot be undone) and \(untrackedCount) untracked file\(untrackedCount == 1 ? "" : "s") will be moved to the Trash."
     }
 
     private var resizeDivider: some View {
@@ -782,6 +823,7 @@ struct QuickCommitView: View {
                 Color.clear
                     .frame(width: 9)
                     .contentShape(Rectangle())
+                    .columnResizeCursor()
                     .gesture(
                         DragGesture(minimumDistance: 1, coordinateSpace: .global)
                             .onChanged { drag in
@@ -797,26 +839,31 @@ struct QuickCommitView: View {
     @ViewBuilder
     private var diffColumn: some View {
         if let repo = model.activeRepo, let file = model.focusedFile {
-            DiffContentView(
-                repo: repo,
-                source: model.diffSource(for: file),
-                refreshToken: "\(file.id)|\(file.additions)|\(file.deletions)|\(model.diffRefresh)",
-                hunkActions: { action, entry, path in
-                    if action == .discard, let hunk = entry.hunk {
-                        pendingHunkDiscard = PendingHunkDiscard(path: path, hunk: hunk)
-                    } else {
-                        Task { await model.applyHunk(action, entry: entry, path: path) }
+            let stagedBase = file.staged ? model.headSHA ?? "" : ""
+            VStack(spacing: 0) {
+                diffSourceHeader(for: file)
+                Divider()
+                DiffContentView(
+                    repo: repo,
+                    source: model.diffSource(for: file),
+                    refreshToken: "\(file.id)|\(file.additions)|\(file.deletions)|\(model.diffRefresh)",
+                    hunkActions: { action, entry, path in
+                        if action == .discard, let hunk = entry.hunk {
+                            pendingHunkDiscard = PendingHunkDiscard(path: path, hunk: hunk)
+                        } else {
+                            Task { await model.applyHunk(action, entry: entry, path: path) }
+                        }
+                    },
+                    lineActions: { action, hunk, lines, path in
+                        if action == .discard {
+                            pendingLinesDiscard = PendingLinesDiscard(path: path, hunk: hunk, lines: lines)
+                        } else {
+                            Task { await model.applyLines(action, hunk: hunk, lines: lines, path: path) }
+                        }
                     }
-                },
-                lineActions: { action, hunk, lines, path in
-                    if action == .discard {
-                        pendingLinesDiscard = PendingLinesDiscard(path: path, hunk: hunk, lines: lines)
-                    } else {
-                        Task { await model.applyLines(action, hunk: hunk, lines: lines, path: path) }
-                    }
-                }
-            )
-            .id("\(repo.url.path)|\(file.id)")
+                )
+                .id("\(repo.url.path)|\(file.id)|\(stagedBase)")
+            }
         } else {
             ContentUnavailableView(
                 "Select a File",
@@ -824,6 +871,32 @@ struct QuickCommitView: View {
                 description: Text("Use ↑/↓ to browse changes and Space to include or skip files.")
             )
         }
+    }
+
+    private func diffSourceHeader(for file: FileChange) -> some View {
+        Group {
+            if let alternate = model.alternateDiffFile(for: file) {
+                let staged = file.staged ? file : alternate
+                let unstaged = file.staged ? alternate : file
+                Picker("Diff Source", selection: $model.focusedFileID) {
+                    Text("Staged").tag(Optional(staged.id))
+                    Text("Unstaged").tag(Optional(unstaged.id))
+                }
+                .pickerStyle(.segmented)
+                .labelsHidden()
+                .controlSize(.small)
+                .fixedSize()
+                .disabled(model.isLoadingStatus)
+                .help("Switch between staged and unstaged diffs (⇧Space)")
+            } else {
+                Text(file.staged ? "Staged Diff" : "Unstaged Diff")
+                    .appFont(.micro, .semibold)
+                    .foregroundStyle(.secondary)
+            }
+        }
+        .padding(.horizontal, Spacing.l)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .frame(height: 30)
     }
 
     // MARK: - Composer
@@ -868,11 +941,17 @@ struct QuickCommitView: View {
                 .help("Amend the previous commit (⌥⌘A)")
 
                 composerStatusNote
+                    .lineLimit(1)
                 Spacer(minLength: Spacing.m)
 
-                Text("Esc to close")
-                    .appFont(.micro)
-                    .foregroundStyle(.tertiary)
+                if let repo = model.activeRepo {
+                    CommitIdentityButton(repository: repo.url, branch: model.status.branch,
+                                         authorRef: model.status.commitAuthorRef(amending: model.amend, head: model.headSHA)) {
+                        identityEditor = IdentityTarget(id: repo.url)
+                    }
+                    .id(controller.isPresented)
+                    .layoutPriority(1)
+                }
 
                 GlassGroup(spacing: Spacing.s) {
                     HStack(spacing: Spacing.s) {
@@ -932,6 +1011,7 @@ struct QuickCommitView: View {
         .fixedSize()
         .pointingHandCursor()
         .help("More actions: Commit & Push (⇧⌘↩), Undo Last Commit (⌥⌘Z)")
+        .accessibilityLabel("More commit actions")
     }
 
     @ViewBuilder
@@ -1013,17 +1093,19 @@ struct QuickCommitView: View {
         .keyboardShortcut("g", modifiers: [.command, .shift])
         .disabled(!model.isGenerating && !model.canGenerateMessage)
         .help(model.isGenerating ? "Cancel AI generation (⌘⇧G)" : "Generate commit message with AI (⌘⇧G)")
+        .accessibilityLabel(model.isGenerating ? "Cancel AI generation" : "Generate commit message with AI")
         .pointingHandCursor(model.isGenerating || model.canGenerateMessage)
     }
 }
 
 // MARK: - Panel key navigation
 
-/// Handles ↑/↓/Space file navigation and ⌘L/Esc inside the Quick Commit panel without stealing typing from text fields.
+/// Routes Quick Commit shortcuts while letting text editors handle ordinary typing.
 private struct QuickCommitKeyHandler: NSViewRepresentable {
     let onUp: () -> Void
     let onDown: () -> Void
     let onSpace: () -> Void
+    let onSwitchDiff: () -> Bool
     let onFocusSummary: () -> Void
     let onToggleAmend: () -> Void
     let onUndoCommit: () -> Void
@@ -1035,6 +1117,7 @@ private struct QuickCommitKeyHandler: NSViewRepresentable {
             onUp: onUp,
             onDown: onDown,
             onSpace: onSpace,
+            onSwitchDiff: onSwitchDiff,
             onFocusSummary: onFocusSummary,
             onToggleAmend: onToggleAmend,
             onUndoCommit: onUndoCommit,
@@ -1047,6 +1130,7 @@ private struct QuickCommitKeyHandler: NSViewRepresentable {
         nsView.onUp = onUp
         nsView.onDown = onDown
         nsView.onSpace = onSpace
+        nsView.onSwitchDiff = onSwitchDiff
         nsView.onFocusSummary = onFocusSummary
         nsView.onToggleAmend = onToggleAmend
         nsView.onUndoCommit = onUndoCommit
@@ -1062,6 +1146,7 @@ private struct QuickCommitKeyHandler: NSViewRepresentable {
         var onUp: () -> Void
         var onDown: () -> Void
         var onSpace: () -> Void
+        var onSwitchDiff: () -> Bool
         var onFocusSummary: () -> Void
         var onToggleAmend: () -> Void
         var onUndoCommit: () -> Void
@@ -1070,12 +1155,14 @@ private struct QuickCommitKeyHandler: NSViewRepresentable {
         private var monitor: Any?
 
         init(onUp: @escaping () -> Void, onDown: @escaping () -> Void, onSpace: @escaping () -> Void,
+             onSwitchDiff: @escaping () -> Bool,
              onFocusSummary: @escaping () -> Void, onToggleAmend: @escaping () -> Void,
              onUndoCommit: @escaping () -> Void, onDiscardFocused: @escaping () -> Void,
              onEscape: @escaping () -> Void) {
             self.onUp = onUp
             self.onDown = onDown
             self.onSpace = onSpace
+            self.onSwitchDiff = onSwitchDiff
             self.onFocusSummary = onFocusSummary
             self.onToggleAmend = onToggleAmend
             self.onUndoCommit = onUndoCommit
@@ -1130,9 +1217,13 @@ private struct QuickCommitKeyHandler: NSViewRepresentable {
                 }
             }
 
-            // Do not hijack arrow keys, Space, or ⌘⌫ while editing text.
+            // Do not hijack arrow keys, Space, ⇧Space, or ⌘⌫ while editing text.
             let isEditingText = window?.firstResponder is NSTextView
             guard !isEditingText else { return event }
+
+            if mods == .shift && event.keyCode == 49 && !event.isARepeat && window?.attachedSheet == nil && onSwitchDiff() {
+                return nil
+            }
 
             // ⌘⌫ discards the currently focused unstaged file.
             if mods == .command && (event.keyCode == 51 || event.keyCode == 117) {

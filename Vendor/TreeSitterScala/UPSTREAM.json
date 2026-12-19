@@ -1,0 +1,20 @@
+{
+  "name": "tree-sitter-scala",
+  "title": "Scala",
+  "module": "TreeSitterScala",
+  "repository": "tree-sitter/tree-sitter-scala",
+  "ref": "v0.26.15",
+  "version": "0.26.15",
+  "license": "MIT",
+  "source_roots": [
+    "src"
+  ],
+  "query_roots": {
+    "queries": ""
+  },
+  "symbols": [
+    "tree_sitter_scala"
+  ],
+  "sha256": "40b2094d65a3e6244c68fbd2ceaac2b1692b76fa022f71d566aabb207b3295fe",
+  "disable_debug_logging": true
+}

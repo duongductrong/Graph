@@ -1,0 +1,19 @@
+{
+  "name": "tree-sitter-rust",
+  "title": "Rust",
+  "module": "TreeSitterRust",
+  "repository": "tree-sitter/tree-sitter-rust",
+  "ref": "v0.24.2",
+  "version": "0.24.2",
+  "license": "MIT",
+  "source_roots": [
+    "src"
+  ],
+  "query_roots": {
+    "queries": ""
+  },
+  "symbols": [
+    "tree_sitter_rust"
+  ],
+  "sha256": "061e90a539a55a6aa65dceb0ad6425c50ab1a6e3e6d4ba430e2795ed4550f10e"
+}

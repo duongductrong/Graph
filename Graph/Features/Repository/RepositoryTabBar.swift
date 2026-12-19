@@ -333,14 +333,19 @@ struct RepositoryTabBar: View {
 
         Divider()
 
-        Button("Close Tab") {
-            workspace.closeTab(tab.id)
+        Button(tab.isPinned ? "Unpin and Close Tab" : "Close Tab") {
+            if tab.isPinned {
+                workspace.unpinAndCloseTab(tab.id)
+            } else {
+                workspace.closeTab(tab.id)
+            }
         }
 
         if workspace.tabs.count > 1 {
             Button("Close Other Tabs") {
                 workspace.closeOtherTabs(keeping: tab.id)
             }
+            .disabled(!workspace.tabs.contains { $0.id != tab.id && !$0.isPinned })
         }
 
         if let idx = workspace.tabs.firstIndex(where: { $0.id == tab.id }),
@@ -348,6 +353,7 @@ struct RepositoryTabBar: View {
             Button("Close Tabs to the Right") {
                 workspace.closeTabsToTheRight(of: tab.id)
             }
+            .disabled(!workspace.tabs.dropFirst(idx + 1).contains { !$0.isPinned })
         }
 
         if workspace.canReopenClosedTab {

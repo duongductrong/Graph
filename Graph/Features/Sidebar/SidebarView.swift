@@ -7,80 +7,26 @@ enum SidebarSection: String, Hashable, Sendable {
     case branches, worktrees, submodules, remotes, tags, stashes
 }
 
-/// Pre-sorted & grouped snapshot of `RepositoryStore.refs`, built once per ref reload (off the main thread in
-/// `RepositoryStore.reload()`) so filtering, expanding, selection and status changes never re-sort refs.
-struct SidebarRefIndex: Equatable, Sendable {
-    struct BranchEntry: Equatable, Sendable {
-        let ref: GitRef
-        let searchKey: String
+enum SidebarList: Hashable, Sendable {
+    case section(SidebarSection)
+    case remote(String)
+
+    static let previewCount = 5
+
+    var isRemote: Bool {
+        if case .remote = self { return true }
+        return false
     }
 
-    struct RemoteBranchEntry: Equatable, Sendable {
-        let ref: GitRef
-        let shortName: String
-        let searchKey: String
-    }
-
-    struct RemoteGroupEntry: Equatable, Sendable {
-        let name: String
-        let remote: GitRemote
-        let entries: [RemoteBranchEntry]
-    }
-
-    struct TagEntry: Equatable, Sendable {
-        let ref: GitRef
-        let searchKey: String
-    }
-
-    let locals: [BranchEntry]
-    let remoteGroups: [RemoteGroupEntry]
-    let tags: [TagEntry]
-
-    static let empty = SidebarRefIndex(locals: [], remoteGroups: [], tags: [])
-
-    static func build(refs: [GitRef], remotes: [GitRemote] = []) -> SidebarRefIndex {
-        var locals: [BranchEntry] = []
-        var remotesByName: [String: [GitRef]] = [:]
-        var rawTags: [GitRef] = []
-
-        for ref in refs {
-            switch ref.kind {
-            case .localBranch:
-                locals.append(BranchEntry(ref: ref, searchKey: ref.name.lowercased()))
-            case .remoteBranch where !ref.name.hasSuffix("/HEAD"):
-                remotesByName[ref.remoteName ?? "origin", default: []].append(ref)
-            case .tag:
-                rawTags.append(ref)
-            default:
-                break
-            }
+    var id: String {
+        switch self {
+        case .section(let section): "section:\(section.rawValue)"
+        case .remote(let name): "remote:\(name)"
         }
-
-        locals.sort { ($0.ref.isCurrent ? 0 : 1, $0.searchKey) < ($1.ref.isCurrent ? 0 : 1, $1.searchKey) }
-
-        var remoteInfoByName: [String: GitRemote] = [:]
-        for remote in remotes { remoteInfoByName[remote.name] = remote }
-        let allRemoteNames = Set(remotesByName.keys).union(remoteInfoByName.keys).sorted()
-
-        let remoteGroups: [RemoteGroupEntry] = allRemoteNames.map { remoteName in
-            let prefix = remoteName + "/"
-            let sorted = (remotesByName[remoteName] ?? []).sorted { $0.name < $1.name }
-            let entries = sorted.map { ref in
-                let short = ref.name.hasPrefix(prefix) ? String(ref.name.dropFirst(prefix.count)) : ref.name
-                return RemoteBranchEntry(ref: ref, shortName: short, searchKey: ref.name.lowercased())
-            }
-            let info = remoteInfoByName[remoteName] ?? GitRemote(name: remoteName, fetchURL: "", pushURL: "")
-            return RemoteGroupEntry(name: remoteName, remote: info, entries: entries)
-        }
-
-        rawTags.sort { $0.name.localizedStandardCompare($1.name) == .orderedDescending }
-        let tags = rawTags.map { TagEntry(ref: $0, searchKey: $0.name.lowercased()) }
-
-        return SidebarRefIndex(locals: locals, remoteGroups: remoteGroups, tags: tags)
     }
 }
 
-struct SidebarExpansionState: Equatable, Sendable {
+struct SidebarExpansionState: Hashable, Sendable {
     var branches = true
     var worktrees = true
     var submodules = false
@@ -88,6 +34,12 @@ struct SidebarExpansionState: Equatable, Sendable {
     var tags = false
     var stashes = true
     var expandedRemotes: Set<String> = []
+    var unlimitedLists: Set<SidebarList> = []
+
+    mutating func toggleListLimit(_ list: SidebarList) {
+        if unlimitedLists.contains(list) { unlimitedLists.remove(list) }
+        else { unlimitedLists.insert(list) }
+    }
 
     func isExpanded(_ section: SidebarSection) -> Bool {
         switch section {
@@ -137,6 +89,7 @@ enum SidebarRow: Identifiable, Equatable, Sendable {
     case tag(GitRef)
     case stash(Stash)
     case emptyHint(SidebarSection, String)
+    case listToggle(SidebarList, totalCount: Int, isShowingAll: Bool)
 
     var id: String {
         switch self {
@@ -150,6 +103,7 @@ enum SidebarRow: Identifiable, Equatable, Sendable {
         case .tag(let ref): "tag:\(ref.id)"
         case .stash(let stash): "stash:\(stash.id)"
         case .emptyHint(let section, _): "empty:\(section.rawValue)"
+        case .listToggle(let list, _, _): "list-toggle:\(list.id)"
         }
     }
 
@@ -158,13 +112,13 @@ enum SidebarRow: Identifiable, Equatable, Sendable {
         case .localBranch(let ref), .remoteBranch(let ref, _): .branch(ref)
         case .tag(let ref): .tag(ref)
         case .stash(let stash): .stash(stash)
-        case .sectionHeader, .worktree, .submodule, .remoteGroup, .remoteEmptyHint, .emptyHint: nil
+        case .sectionHeader, .worktree, .submodule, .remoteGroup, .remoteEmptyHint, .emptyHint, .listToggle: nil
         }
     }
 
     var isKeyboardNavigable: Bool {
         switch self {
-        case .sectionHeader, .localBranch, .worktree, .submodule, .remoteGroup, .remoteBranch, .tag, .stash:
+        case .sectionHeader, .localBranch, .worktree, .submodule, .remoteGroup, .remoteBranch, .tag, .stash, .listToggle:
             true
         case .remoteEmptyHint, .emptyHint:
             false
@@ -183,6 +137,11 @@ enum SidebarRow: Identifiable, Equatable, Sendable {
         case .tag: "section:tags"
         case .stash: "section:stashes"
         case .emptyHint(let section, _): "section:\(section.rawValue)"
+        case .listToggle(let list, _, _):
+            switch list {
+            case .section(let section): "section:\(section.rawValue)"
+            case .remote(let name): "remote-group:\(name)"
+            }
         }
     }
 }
@@ -194,113 +153,118 @@ enum SidebarRowsBuilder {
         worktrees: [GitWorktree] = [],
         submodules: [GitSubmodule] = [],
         filter: String,
-        expansion: SidebarExpansionState
+        expansion: SidebarExpansionState,
+        cancellable: Bool = false
     ) -> [SidebarRow] {
         let query = filter.trimmingCharacters(in: .whitespaces).lowercased()
         let isFiltering = !query.isEmpty
+        let refQuery = RefNameQuery(query)
 
         var rows: [SidebarRow] = []
-        rows.reserveCapacity(
-            6
-            + (expansion.branches ? index.locals.count : 0)
-            + (expansion.worktrees ? worktrees.count : 0)
-            + (expansion.submodules ? submodules.count : 0)
-            + (expansion.remotes ? index.remoteGroups.count : 0)
-            + (expansion.stashes ? stashes.count : 0)
-        )
+
+        func visibleCount(_ list: SidebarList, total: Int) -> Int {
+            isFiltering || expansion.unlimitedLists.contains(list) ? total : min(total, SidebarList.previewCount)
+        }
+
+        func appendToggle(_ list: SidebarList, total: Int) {
+            guard !isFiltering, total > SidebarList.previewCount else { return }
+            rows.append(.listToggle(list, totalCount: total, isShowingAll: expansion.unlimitedLists.contains(list)))
+        }
+
+        // Filtering searches the full collection; ordinary browsing only materializes the preview.
+        func appendList<Items: Collection>(
+            _ items: Items,
+            list: SidebarList,
+            empty: SidebarRow,
+            matches: (Items.Element) -> Bool = { _ in true },
+            row: (Items.Element) -> SidebarRow
+        ) -> Bool {
+            let start = rows.count
+            for (offset, item) in items.prefix(visibleCount(list, total: items.count)).enumerated() {
+                if cancellable, offset.isMultiple(of: 256), Task.isCancelled { return false }
+                guard !isFiltering || matches(item) else { continue }
+                rows.append(row(item))
+            }
+            if rows.count == start { rows.append(empty) }
+            appendToggle(list, total: items.count)
+            return true
+        }
 
         // Branches
         rows.append(.sectionHeader(.branches, title: "Branches", isExpanded: expansion.branches))
         if expansion.branches {
-            var count = 0
-            for entry in index.locals where !isFiltering || entry.searchKey.contains(query) {
-                rows.append(.localBranch(entry.ref))
-                count += 1
-            }
-            if count == 0 { rows.append(.emptyHint(.branches, "No branches")) }
+            guard appendList(index.locals, list: .section(.branches), empty: .emptyHint(.branches, "No branches"),
+                             matches: { refQuery.matches($0.searchKey) }, row: { .localBranch($0.ref) }) else { return [] }
         }
 
         // Worktrees. The main one alone is just the repository, so it only shows next to linked ones.
         rows.append(.sectionHeader(.worktrees, title: "Worktrees", isExpanded: expansion.worktrees))
         if expansion.worktrees {
             let listed = worktrees.contains { !$0.isMain } ? worktrees.filter { !$0.isBare } : []
-            let matches = listed.filter {
-                !isFiltering || $0.name.lowercased().contains(query) || $0.refLabel.lowercased().contains(query)
-            }
-            rows.append(contentsOf: matches.map(SidebarRow.worktree))
-            if matches.isEmpty { rows.append(.emptyHint(.worktrees, "No linked worktrees")) }
+            guard appendList(listed, list: .section(.worktrees), empty: .emptyHint(.worktrees, "No linked worktrees"),
+                             matches: { $0.name.lowercased().contains(query) || $0.refLabel.lowercased().contains(query) },
+                             row: SidebarRow.worktree) else { return [] }
         }
 
         // Submodules
         rows.append(.sectionHeader(.submodules, title: "Submodules", isExpanded: expansion.submodules))
         if expansion.submodules {
-            let matches = submodules.filter {
-                !isFiltering
-                    || $0.path.lowercased().contains(query)
-                    || $0.name.lowercased().contains(query)
-                    || $0.refLabel.lowercased().contains(query)
-            }
-            rows.append(contentsOf: matches.map(SidebarRow.submodule))
-            if matches.isEmpty { rows.append(.emptyHint(.submodules, "No submodules")) }
+            guard appendList(submodules, list: .section(.submodules), empty: .emptyHint(.submodules, "No submodules"),
+                             matches: {
+                                 $0.path.lowercased().contains(query)
+                                     || $0.name.lowercased().contains(query)
+                                     || $0.refLabel.lowercased().contains(query)
+                             }, row: SidebarRow.submodule) else { return [] }
         }
 
-        // Remotes
+        // Remotes: the remote list and each remote's branches have independent previews.
         rows.append(.sectionHeader(.remotes, title: "Remotes", isExpanded: expansion.remotes))
         if expansion.remotes {
             var emittedGroup = false
-            for group in index.remoteGroups {
+            for group in index.remoteGroups.prefix(visibleCount(.section(.remotes), total: index.remoteGroups.count)) {
                 if isFiltering {
-                    let matches = group.entries.filter { $0.searchKey.contains(query) }
-                    if matches.isEmpty {
+                    var found = false
+                    for (offset, entry) in group.entries.enumerated() {
+                        if cancellable, offset.isMultiple(of: 256), Task.isCancelled { return [] }
+                        guard refQuery.matches(entry.searchKey) else { continue }
+                        if !found {
+                            rows.append(.remoteGroup(remote: group.remote, isExpanded: true))
+                            found = true
+                            emittedGroup = true
+                        }
+                        rows.append(.remoteBranch(ref: entry.ref, shortName: entry.shortName))
+                    }
+                    if !found {
                         guard group.entries.isEmpty && group.name.lowercased().contains(query) else { continue }
                         emittedGroup = true
                         rows.append(.remoteGroup(remote: group.remote, isExpanded: false))
-                    } else {
-                        emittedGroup = true
-                        rows.append(.remoteGroup(remote: group.remote, isExpanded: true))
-                        for entry in matches {
-                            rows.append(.remoteBranch(ref: entry.ref, shortName: entry.shortName))
-                        }
                     }
                 } else {
                     emittedGroup = true
                     let isOpen = expansion.expandedRemotes.contains(group.name)
                     rows.append(.remoteGroup(remote: group.remote, isExpanded: isOpen))
                     if isOpen {
-                        if group.entries.isEmpty {
-                            rows.append(.remoteEmptyHint(remoteName: group.name))
-                        } else {
-                            for entry in group.entries {
-                                rows.append(.remoteBranch(ref: entry.ref, shortName: entry.shortName))
-                            }
-                        }
+                        guard appendList(group.entries, list: .remote(group.name), empty: .remoteEmptyHint(remoteName: group.name),
+                                         row: { .remoteBranch(ref: $0.ref, shortName: $0.shortName) }) else { return [] }
                     }
                 }
             }
             if !emittedGroup { rows.append(.emptyHint(.remotes, "No remotes")) }
+            appendToggle(.section(.remotes), total: index.remoteGroups.count)
         }
 
         // Tags
         rows.append(.sectionHeader(.tags, title: "Tags", isExpanded: expansion.tags))
         if expansion.tags {
-            var count = 0
-            for entry in index.tags where !isFiltering || entry.searchKey.contains(query) {
-                rows.append(.tag(entry.ref))
-                count += 1
-            }
-            if count == 0 { rows.append(.emptyHint(.tags, "No tags")) }
+            guard appendList(index.tags, list: .section(.tags), empty: .emptyHint(.tags, "No tags"),
+                             matches: { refQuery.matches($0.searchKey) }, row: { .tag($0.ref) }) else { return [] }
         }
 
-        // Stashes
+        // Stashes retain their existing behavior while filtering branches and tags.
         rows.append(.sectionHeader(.stashes, title: "Stashes", isExpanded: expansion.stashes))
         if expansion.stashes {
-            if stashes.isEmpty {
-                rows.append(.emptyHint(.stashes, "No stashes"))
-            } else {
-                for stash in stashes {
-                    rows.append(.stash(stash))
-                }
-            }
+            guard appendList(stashes, list: .section(.stashes), empty: .emptyHint(.stashes, "No stashes"),
+                             row: SidebarRow.stash) else { return [] }
         }
 
         return rows
@@ -326,13 +290,9 @@ private enum SidebarMetrics {
 struct SidebarView: View {
     @Bindable var store: RepositoryStore
 
-    @State private var branchToDelete: GitRef?
     @State private var stashAction: StashAction?
     @State private var createFrom: GitRef?
     @State private var newBranchName = ""
-    @State private var renaming: GitRef?
-    @State private var renameInput = ""
-    @State private var remoteBranchToDelete: GitRef?
     @State private var remoteToRemove: GitRemote?
     @State private var tagToDelete: GitRef?
     @State private var worktreeToRemove: GitWorktree?
@@ -367,10 +327,10 @@ struct SidebarView: View {
                 state.expansion.toggle(section)
             },
             toggleRemote: { state.expansion.toggleRemote($0) },
+            toggleListLimit: { state.expansion.toggleListLimit($0) },
             createBranchFrom: { newBranchName = ""; createFrom = $0 },
-            renameBranch: { renameInput = $0.name; renaming = $0 },
-            deleteBranch: { branchToDelete = $0 },
-            deleteRemoteBranch: { remoteBranchToDelete = $0 },
+            renameBranch: { store.presentRenameBranch($0) },
+            deleteBranch: { store.branchToDelete = $0 },
             removeRemote: { remoteToRemove = $0 },
             deleteTag: { tagToDelete = $0 },
             removeWorktree: { worktreeToRemove = $0 },
@@ -393,7 +353,11 @@ struct SidebarView: View {
     }
 
     private var sidebarList: some View {
-        let rows = currentRows
+        let key = sidebarState.key(for: store)
+        let pending = sidebarState.needsPreparation(key, for: store)
+        let rows = pending ? [] : currentRows
+        // Build the action closures once per list update, not for every newly visible row.
+        let rowActions = actions
         return ScrollViewReader { proxy in
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: SidebarMetrics.rowSpacing) {
@@ -403,12 +367,13 @@ struct SidebarView: View {
                         sidebarState.batch.clear()
                     })
 
+                    if pending { ProgressView().controlSize(.small) }
                     ForEach(rows) { row in
                         SidebarRowHost(
                             row: row,
                             isKeyboardFocused: listFocused && focusedRowID == row.id,
                             store: store,
-                            actions: actions
+                            actions: rowActions
                         )
                     }
                 }
@@ -439,9 +404,13 @@ struct SidebarView: View {
                 return .handled
             }
         }
+        .task(id: key) {
+            if pending { await sidebarState.prepare(key, for: store) }
+        }
         .safeAreaInset(edge: .bottom, spacing: 0) {
             VStack(spacing: 0) {
                 SidebarBatchBar(store: store, onRequest: { requestBatch($0) })
+                SidebarUpdateNotice()
                 filterField
             }
         }
@@ -460,25 +429,6 @@ struct SidebarView: View {
 
     private var sidebarListWithWorktreeDialogs: some View {
         sidebarList
-            .confirmationDialog("Delete branch “\(branchToDelete?.name ?? "")”?",
-                            isPresented: Binding(get: { branchToDelete != nil }, set: { if !$0 { branchToDelete = nil } }),
-                            titleVisibility: .visible) {
-            Button("Delete", role: .destructive) {
-                if let b = branchToDelete {
-                    Task { await store.deleteBranch(b, force: false) }
-                }
-                branchToDelete = nil
-            }
-            Button("Force Delete", role: .destructive) {
-                if let b = branchToDelete {
-                    Task { await store.deleteBranch(b, force: true) }
-                }
-                branchToDelete = nil
-            }
-            Button("Cancel", role: .cancel) { branchToDelete = nil }
-        } message: {
-            Text("Force delete removes the branch even if it has unmerged commits.")
-        }
         .confirmationDialog("Drop \(stashAction?.stash.ref ?? "stash")?",
                             isPresented: Binding(get: { stashAction != nil }, set: { if !$0 { stashAction = nil } }),
                             titleVisibility: .visible) {
@@ -491,20 +441,6 @@ struct SidebarView: View {
             Button("Cancel", role: .cancel) { stashAction = nil }
         } message: {
             Text("You can restore dropped stashes during this session from the toast or Reflog.")
-        }
-        .confirmationDialog("Delete “\(remoteBranchToDelete?.name ?? "")” from the remote?",
-                            isPresented: Binding(get: { remoteBranchToDelete != nil }, set: { if !$0 { remoteBranchToDelete = nil } }),
-                            titleVisibility: .visible) {
-            Button("Delete Remote Branch", role: .destructive) {
-                if let b = remoteBranchToDelete {
-                    let name = b.name
-                    run("Deleting remote branch…", success: "Deleted \(name)") { try await $0.deleteRemoteBranch(name) }
-                }
-                remoteBranchToDelete = nil
-            }
-            Button("Cancel", role: .cancel) { remoteBranchToDelete = nil }
-        } message: {
-            Text("The branch is removed from the server for everyone. Local branches are not affected.")
         }
         .confirmationDialog("Remove remote “\(remoteToRemove?.name ?? "")”?",
                             isPresented: Binding(get: { remoteToRemove != nil }, set: { if !$0 { remoteToRemove = nil } }),
@@ -594,20 +530,6 @@ struct SidebarView: View {
         } message: {
             Text(removeSubmoduleMessage)
         }
-        .alert("Rename Branch", isPresented: Binding(get: { renaming != nil }, set: { if !$0 { renaming = nil } })) {
-            TextField("New name", text: $renameInput)
-            Button("Rename") {
-                let old = renaming?.name
-                let new = renameInput.trimmingCharacters(in: .whitespaces).replacingOccurrences(of: " ", with: "-")
-                if let old, !new.isEmpty, new != old {
-                    run("Renaming branch…", success: "Renamed \(old) to \(new)") { try await $0.renameBranch(old, to: new) }
-                }
-                renaming = nil
-            }
-            Button("Cancel", role: .cancel) { renaming = nil }
-        } message: {
-            Text("Renames the local branch “\(renaming?.name ?? "")”. Its remote branch is not renamed.")
-        }
         .alert("Create Branch", isPresented: Binding(get: { createFrom != nil }, set: { if !$0 { createFrom = nil } })) {
             TextField("Branch name", text: $newBranchName)
             Button("Create & Checkout") {
@@ -643,7 +565,7 @@ struct SidebarView: View {
 
     private var removeWorktreeMessage: String {
         guard let worktree = worktreeToRemove else { return "" }
-        let changes = store.worktreeDirty[worktree.path] == true ? "It has uncommitted changes. " : ""
+        let changes = store.worktreeFlag(for: worktree.path).dirty == true ? "It has uncommitted changes. " : ""
         return "\(changes)Deletes the folder \(worktree.path). Its branch is kept. Force Remove also discards uncommitted and untracked files, which cannot be undone."
     }
 
@@ -716,14 +638,24 @@ struct SidebarView: View {
     private func selectAll(_ kind: SidebarBatchKind, remote: String?) {
         let state = sidebarState
         switch kind {
-        case .localBranch: state.expansion.branches = true
-        case .worktree: state.expansion.worktrees = true
-        case .tag: state.expansion.tags = true
-        case .stash: state.expansion.stashes = true
+        case .localBranch:
+            state.expansion.branches = true
+            state.expansion.unlimitedLists.insert(.section(.branches))
+        case .worktree:
+            state.expansion.worktrees = true
+            state.expansion.unlimitedLists.insert(.section(.worktrees))
+        case .tag:
+            state.expansion.tags = true
+            state.expansion.unlimitedLists.insert(.section(.tags))
+        case .stash:
+            state.expansion.stashes = true
+            state.expansion.unlimitedLists.insert(.section(.stashes))
         case .remoteBranch:
             state.expansion.remotes = true
-            if let remote { state.expansion.expandedRemotes.insert(remote) }
-            else { state.expansion.expandedRemotes.formUnion(store.remotes.map(\.name)) }
+            state.expansion.unlimitedLists.insert(.section(.remotes))
+            let names = remote.map { [$0] } ?? store.sidebarRefs.remoteGroups.map(\.name)
+            state.expansion.expandedRemotes.formUnion(names)
+            state.expansion.unlimitedLists.formUnion(names.map { .remote($0) })
         }
         var keys = state.rows(for: store).compactMap(\.batchKey).filter { $0.kind == kind }
         if let remote { keys = keys.filter { $0.value.hasPrefix("refs/remotes/\(remote)/") } }
@@ -778,7 +710,7 @@ struct SidebarView: View {
                 return
             }
             let n = plan.eligible.count
-            let dirty = plan.eligible.filter { store.worktreeDirty[$0.path] == true }.count
+            let dirty = plan.eligible.filter { store.worktreeFlag(for: $0.path).dirty == true }.count
             let dirtyNote = dirty == 0 ? nil
                 : "\(dirty) \(dirty == 1 ? "has" : "have") uncommitted changes and need Force Remove."
             batchRequest = SidebarBatchRequest(
@@ -937,6 +869,9 @@ struct SidebarView: View {
         case .localBranch(let ref) where !ref.isCurrent && !ref.isCheckedOutElsewhere:
             Task { await store.checkout(.local(ref.name)) }
             return .handled
+        case .listToggle(let list, _, _):
+            sidebarState.expansion.toggleListLimit(list)
+            return .handled
         default:
             return .ignored
         }
@@ -984,12 +919,59 @@ struct PlaceholderSidebarView: View {
         }
         .scrollContentBackground(.hidden)
         .disabled(true)
+        .safeAreaInset(edge: .bottom, spacing: 0) {
+            SidebarUpdateNotice()
+        }
     }
 
     private func row(_ title: String, systemImage: String) -> some View {
         WorkspaceRow(title: title, systemImage: systemImage, iconTint: nil, badge: 0,
                      isSelected: false, isWindowActive: false, shortcutHint: nil)
             .opacity(0.5)
+    }
+}
+
+// MARK: - App update
+
+private struct SidebarUpdateNotice: View {
+    @AppStorage(UpdateChannel.storageKey) private var channel = UpdateChannel.stable
+
+    var body: some View {
+        let updater = AppUpdater.shared
+        if let version = updater.availableVersion(for: channel) {
+            HStack(spacing: Spacing.m) {
+                Image(systemName: "arrow.down.to.line")
+                    .appFont(.heading, .medium)
+                    .foregroundStyle(.secondary)
+                    .frame(width: 22)
+                    .accessibilityHidden(true)
+
+                VStack(alignment: .leading, spacing: Spacing.xxs) {
+                    Text("Update available")
+                        .appFont(.control, .semibold)
+                        .fixedSize(horizontal: false, vertical: true)
+
+                    Text("Version \(version)")
+                        .appFont(.caption)
+                        .lineLimit(1)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .accessibilityElement(children: .combine)
+
+                Button("Update…", action: updater.checkForUpdates)
+                    .buttonStyle(.bordered)
+                    .buttonBorderShape(.capsule)
+                    .controlSize(.small)
+                    .fixedSize()
+                    .disabled(!updater.canCheckForUpdates)
+                    .help("Open the updater for Graph \(version)")
+            }
+            .padding(Spacing.m)
+            .glassCard(cornerRadius: Radius.card)
+            .padding(.horizontal, Spacing.l)
+            .padding(.top, Spacing.m)
+            .padding(.bottom, Spacing.xs)
+        }
     }
 }
 
@@ -1161,10 +1143,10 @@ private struct SidebarRowActions {
     let focusList: () -> Void
     let toggleSection: (SidebarSection) -> Void
     let toggleRemote: (String) -> Void
+    let toggleListLimit: (SidebarList) -> Void
     let createBranchFrom: (GitRef) -> Void
     let renameBranch: (GitRef) -> Void
     let deleteBranch: (GitRef) -> Void
-    let deleteRemoteBranch: (GitRef) -> Void
     let removeRemote: (GitRemote) -> Void
     let deleteTag: (GitRef) -> Void
     let removeWorktree: (GitWorktree) -> Void
@@ -1188,7 +1170,7 @@ private struct SidebarRowActions {
 private struct SidebarRowHost: View {
     let row: SidebarRow
     var isKeyboardFocused = false
-    @Bindable var store: RepositoryStore
+    let store: RepositoryStore
     let actions: SidebarRowActions
     @Environment(\.controlActiveState) private var activeState
 
@@ -1231,15 +1213,14 @@ private struct SidebarRowHost: View {
                     : isSubmodules ? { store.presentAddSubmodule() }
                     : nil
             )
-            .equatable()
             .contextMenu {
                 if section == .branches {
                     Button("Select All Branches") { actions.selectAll(.localBranch, nil) }
-                        .disabled(store.localBranches.isEmpty)
+                        .disabled(store.sidebarRefs.locals.isEmpty)
                     Button("Select Branches Merged into \(store.status.branch ?? "HEAD")") {
                         Task { await store.selectMergedBranches() }
                     }
-                    .disabled(store.localBranches.count < 2)
+                    .disabled(store.sidebarRefs.locals.count < 2)
                 }
                 if section == .tags {
                     Button("Select All Tags") { actions.selectAll(.tag, nil) }
@@ -1288,7 +1269,7 @@ private struct SidebarRowHost: View {
         case .worktree(let worktree):
             let key = SidebarBatchKey(kind: .worktree, value: worktree.path)
             WorktreeRow(worktree: worktree,
-                        isDirty: worktree.isCurrent ? !store.status.isClean : store.worktreeDirty[worktree.path] == true,
+                        isDirty: worktree.isCurrent ? !store.status.isClean : store.worktreeFlag(for: worktree.path).dirty == true,
                         isSelected: batch.contains(key),
                         isWindowActive: isWindowActive)
                 .equatable()
@@ -1301,7 +1282,7 @@ private struct SidebarRowHost: View {
                     if inBatch(key) { batchMenu(.worktree) } else { worktreeMenu(worktree) }
                 }
                 // Re-checked only when the worktree list changes or on explicit manual refresh.
-                .task(id: store.worktreeCheckVersion) { await store.checkWorktreeChanges(worktree) }
+                .task(id: store.worktreeCheckVersion) { await store.checkWorktreeChanges(worktree, reuseRecent: true) }
 
         case .submodule(let submodule):
             SubmoduleRow(submodule: submodule)
@@ -1374,6 +1355,21 @@ private struct SidebarRowHost: View {
             .contextMenu {
                 if inBatch(key) { batchMenu(.stash) } else { stashMenu(stash) }
             }
+
+        case .listToggle(let list, let totalCount, let isShowingAll):
+            Button { actions.toggleListLimit(list) } label: {
+                Text(isShowingAll ? "Show less" : "Show all (\(totalCount))")
+                    .appFont(.caption)
+                    .foregroundStyle(.secondary)
+                    .padding(.leading, list.isRemote ? SidebarMetrics.remoteChildIndent : Spacing.m)
+                    .padding(.trailing, Spacing.m)
+                    .frame(height: SidebarMetrics.itemRowHeight)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .pointingHandCursor()
+            .accessibilityIdentifier("sidebar-list-toggle:\(list.id)")
 
         case .emptyHint(let section, let text):
             if section == .remotes && store.remotes.isEmpty {
@@ -1531,6 +1527,8 @@ private struct SidebarRowHost: View {
         }
         Button("Merge into Current") { actions.run("Merging…", "Merged \(name)") { try await $0.merge(name) } }
             .disabled(ref.isCurrent)
+        Button("Preview Merge into Current…") { store.presentMergePreview(source: ref.fullName) }
+            .disabled(ref.isCurrent)
         Button("Rebase Current onto This…") { actions.requestRebaseOnto(name) }
             .disabled(ref.isCurrent)
         Button("Rebase Current onto This (--onto)…") { store.presentRebaseOnto(newBase: name) }
@@ -1569,7 +1567,7 @@ private struct SidebarRowHost: View {
         }
         Divider()
         Button("Select All Branches in \(remote.name)") { actions.selectAll(.remoteBranch, remote.name) }
-            .disabled(!store.refs.contains { $0.kind == .remoteBranch && $0.remoteName == remote.name && !$0.name.hasSuffix("/HEAD") })
+            .disabled(!store.refs.contains { $0.kind == .remoteBranch && $0.remoteName == remote.name })
         Divider()
         Button("Remove Remote…", role: .destructive) { actions.removeRemote(remote) }
     }
@@ -1627,6 +1625,7 @@ private struct SidebarRowHost: View {
         Button("Checkout as Local Tracking Branch") { Task { await store.checkoutRemoteBranch(ref) } }
         Button("Review in New Worktree…") { store.reviewInNewWorktree(ref) }
         Button("Merge into Current") { actions.run("Merging…", "Merged \(name)") { try await $0.merge(name) } }
+        Button("Preview Merge into Current…") { store.presentMergePreview(source: ref.fullName) }
         Button("Rebase Current onto This…") { actions.requestRebaseOnto(name) }
         Button("Rebase Current onto This (--onto)…") { store.presentRebaseOnto(newBase: name) }
         if let current = store.status.branch ?? store.headSHA.map({ String($0.prefix(8)) }) {
@@ -1638,7 +1637,7 @@ private struct SidebarRowHost: View {
         Divider()
         Button("Copy Name") { actions.copy(name) }
         Divider()
-        Button("Delete Remote Branch…", role: .destructive) { actions.deleteRemoteBranch(ref) }
+        Button("Delete Remote Branch…", role: .destructive) { actions.deleteBranch(ref) }
     }
 
     @ViewBuilder
@@ -1750,7 +1749,7 @@ private struct SidebarBatchBar: View {
     }
 }
 
-private struct SidebarSectionHeaderRow: View, Equatable {
+private struct SidebarSectionHeaderRow: View {
     let title: String
     let isExpanded: Bool
     let addHelp: String?
@@ -1759,24 +1758,28 @@ private struct SidebarSectionHeaderRow: View, Equatable {
     let onAdd: (() -> Void)?
     @State private var hovering = false
 
-    static func == (a: SidebarSectionHeaderRow, b: SidebarSectionHeaderRow) -> Bool {
-        a.title == b.title
-            && a.isExpanded == b.isExpanded
-            && a.addHelp == b.addHelp
-            && a.alwaysShowAdd == b.alwaysShowAdd
-            && (a.onAdd != nil) == (b.onAdd != nil)
-    }
-
     var body: some View {
         HStack(spacing: Spacing.xs) {
-            HStack(spacing: Spacing.xs) {
-                Text(title)
-                    .appFont(.caption, .semibold)
-                    .foregroundStyle(.secondary)
-                Spacer(minLength: Spacing.xs)
+            Button(action: onToggle) {
+                HStack(spacing: Spacing.xs) {
+                    Image(systemName: "chevron.right")
+                        .appFont(.mini, .semibold)
+                        .rotationEffect(.degrees(isExpanded ? 90 : 0))
+                        .frame(width: SidebarMetrics.chevronSlot)
+                    Text(title)
+                        .appFont(.caption, .semibold)
+                    Spacer(minLength: Spacing.xs)
+                }
+                .foregroundStyle(.secondary)
+                .frame(maxWidth: .infinity, minHeight: SidebarMetrics.itemRowHeight, alignment: .leading)
+                .contentShape(Rectangle())
             }
-            .contentShape(Rectangle())
-            .onTapGesture(perform: onToggle)
+            .buttonStyle(.plain)
+            .pointingHandCursor()
+            .help("\(isExpanded ? "Collapse" : "Expand") \(title)")
+            .accessibilityLabel(title)
+            .accessibilityValue(isExpanded ? "Expanded" : "Collapsed")
+            .accessibilityIdentifier("sidebar-section:\(title)")
 
             if let onAdd {
                 Button(action: onAdd) {
@@ -1792,14 +1795,6 @@ private struct SidebarSectionHeaderRow: View, Equatable {
                 .accessibilityLabel(addHelp ?? "Add to \(title)")
                 .pointingHandCursor()
             }
-
-            Image(systemName: "chevron.right")
-                .appFont(.mini, .semibold)
-                .foregroundStyle(hovering ? .secondary : .tertiary)
-                .rotationEffect(.degrees(isExpanded ? 90 : 0))
-                .opacity(hovering || !isExpanded ? 1 : 0)
-                .contentShape(Rectangle())
-                .onTapGesture(perform: onToggle)
         }
         .padding(.horizontal, Spacing.m)
         .padding(.top, Spacing.l)
@@ -1886,8 +1881,7 @@ private struct LocalBranchRow: View, Equatable {
                 .appFont(.row, ref.isCurrent ? .semibold : .regular)
                 .foregroundStyle(emphasized ? Palette.onFill : .primary)
                 .lineLimit(1)
-                .truncationMode(.tail)
-            Spacer(minLength: Spacing.xs)
+                .frame(maxWidth: .infinity, alignment: .leading)
             if ref.isCheckedOutElsewhere {
                 Image(systemName: "square.on.square")
                     .appFont(.micro)
@@ -2129,8 +2123,10 @@ private struct SidebarRowBackground: View {
     let hovering: Bool
 
     var body: some View {
-        RoundedRectangle(cornerRadius: Radius.row, style: .continuous)
-            .fill(fillColor)
+        if isSelected || hovering {
+            RoundedRectangle(cornerRadius: Radius.row, style: .continuous)
+                .fill(fillColor)
+        }
     }
 
     private var fillColor: Color {
@@ -2235,7 +2231,11 @@ private struct SidebarScrollBridge: NSViewRepresentable {
 
         private func recordScroll() {
             guard !isRestoring, let clipView = scrollView?.contentView else { return }
-            scroll.y = max(0, clipView.bounds.origin.y)
+            let y = max(0, clipView.bounds.origin.y)
+            if scroll.y != y {
+                scroll.lastMovement = .now
+                scroll.y = y
+            }
         }
 
         private func restoreScroll() {
