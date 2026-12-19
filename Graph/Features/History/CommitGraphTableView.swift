@@ -2295,7 +2295,7 @@ enum CommitGraphRowRenderer {
         switch badge.kind {
         case .local, .head: laneColor
         case .remote: laneColor.withAlphaComponent(0.62)
-        case .tag: NSColor.systemYellow.withAlphaComponent(0.28)
+        case .tag: NSColor(Palette.tagTint)
         }
     }
 
@@ -2303,7 +2303,7 @@ enum CommitGraphRowRenderer {
         switch badge.kind {
         case .local, .head: NSColor.white.withAlphaComponent(0.18)
         case .remote: laneColor.withAlphaComponent(0.9)
-        case .tag: NSColor.systemYellow.withAlphaComponent(0.55)
+        case .tag: NSColor(Palette.tagBorder)
         }
     }
 

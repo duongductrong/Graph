@@ -332,18 +332,45 @@ final class QuickCommitModelTests: XCTestCase {
         XCTAssertFalse(model.switchFocusedDiff())
     }
 
-    func testPanelPresentationAndLayoutDoesNotCrash() async throws {
+    func testPanelPresentationTracksObservableKeyWindowFocus() async throws {
         let temp = try await TempRepo(initialFiles: ["a.txt": "one\n"])
         try temp.write("a.txt", "two\n")
 
         let controller = QuickCommitController.shared
         let previousAutoGenerate = controller.model.autoGenerateEnabled
-        defer { controller.model.autoGenerateEnabled = previousAutoGenerate }
+        defer {
+            controller.dismiss(restoreFocus: false)
+            controller.model.autoGenerateEnabled = previousAutoGenerate
+        }
         controller.model.autoGenerateEnabled = { false }
         controller.present(repoURL: temp.dir)
         try await waitUntil { controller.model.activeRepo != nil && !controller.model.isLoadingStatus }
         try await Task.sleep(for: .milliseconds(200))
+        let panel = try XCTUnwrap(NSApp.windows.compactMap { $0 as? QuickCommitPanel }.first)
+        panel.becomeKey()
+        XCTAssertTrue(controller.isPanelKey)
+
+        var observedResign = false
+        withObservationTracking {
+            _ = controller.isPanelKey
+        } onChange: {
+            observedResign = true
+        }
+        panel.resignKey()
+        XCTAssertFalse(controller.isPanelKey)
+        XCTAssertTrue(observedResign, "Command menus must invalidate when Quick Commit loses focus")
+
+        var observedBecomeKey = false
+        withObservationTracking {
+            _ = controller.isPanelKey
+        } onChange: {
+            observedBecomeKey = true
+        }
+        panel.becomeKey()
+        XCTAssertTrue(controller.isPanelKey)
+        XCTAssertTrue(observedBecomeKey, "Command menus must invalidate when Quick Commit gains focus")
         controller.dismiss(restoreFocus: false)
+        XCTAssertFalse(controller.isPanelKey)
     }
 
     func testMenuBarPopoverLayoutFromSyncAppKitContextDoesNotCrash() {
@@ -457,6 +484,37 @@ final class QuickCommitModelTests: XCTestCase {
         let unchangedHead = try await temp.repo.headSHA()
         XCTAssertEqual(unchangedHead, publishedHead)
         XCTAssertFalse(model.isCommitting)
+        XCTAssertTrue(model.canUndoLastCommit)
+    }
+
+    func testAmendPushPreflightBlocksOverlappingUndo() async throws {
+        let temp = try await TempRepo(initialFiles: ["a.txt": "one\n"])
+        _ = try await temp.addRemote(push: true)
+        try temp.write("a.txt", "two\n")
+        try await temp.commitAll("local commit")
+        let originalHead = try await temp.repo.headSHA()
+
+        let model = QuickCommitModel()
+        model.autoGenerateEnabled = { false }
+        model.closeAfterCommit = { false }
+        model.onDidMutateRepo = nil
+        model.load(explicitRepoURL: temp.dir, candidateURLs: [temp.dir])
+        try await waitUntil { model.headSHA != nil && !model.isLoadingStatus }
+        model.setAmend(true)
+        try await waitUntil { model.summary == "local commit" }
+
+        let commit = Task { await model.commit(push: true) }
+        let undo = Task { await model.undoLastCommit() }
+        let results = await (commit.value, undo.value)
+
+        XCTAssertFalse(results.0, "Amend & Push must wait for confirmation")
+        XCTAssertFalse(results.1, "Undo must be blocked throughout the commit preflight")
+        let head = try await temp.repo.headSHA()
+        XCTAssertEqual(head, originalHead)
+        XCTAssertTrue(model.confirmForcePushAmend)
+        XCTAssertFalse(model.isCommitting)
+        XCTAssertEqual(model.committingLabel, "")
+        XCTAssertTrue(model.canCommit)
         XCTAssertTrue(model.canUndoLastCommit)
     }
 

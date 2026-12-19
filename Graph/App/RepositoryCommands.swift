@@ -46,8 +46,9 @@ extension FocusedValues {
 /// "Repository" menu: remote, branch, stash, staging, and refresh operations with their keyboard shortcuts.
 struct RepositoryCommands: Commands {
     @FocusedValue(\.repositoryStore) private var focusedStore
+    @State private var quickCommit = QuickCommitController.shared
     private var store: RepositoryStore? {
-        NSApp?.keyWindow is QuickCommitPanel ? nil : focusedStore
+        quickCommit.isPanelKey ? nil : focusedStore
     }
     private var launcher: QuickLaunchStore { QuickLaunchStore.shared }
 
@@ -207,7 +208,8 @@ struct ViewCommands: Commands {
     @FocusedValue(\.repositoryStore) private var focusedStore
     @FocusedValue(\.workspaceStore) private var focusedWorkspace
     @FocusedValue(\.diffWindowActions) private var focusedDiffActions
-    private var isQuickCommitKey: Bool { NSApp?.keyWindow is QuickCommitPanel }
+    @State private var quickCommit = QuickCommitController.shared
+    private var isQuickCommitKey: Bool { quickCommit.isPanelKey }
     private var store: RepositoryStore? { isQuickCommitKey ? nil : focusedStore }
     private var workspace: WorkspaceStore? { isQuickCommitKey ? nil : focusedWorkspace }
     private var diffActions: DiffWindowCommandActions? { isQuickCommitKey ? nil : focusedDiffActions }

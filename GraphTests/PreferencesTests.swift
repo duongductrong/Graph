@@ -245,6 +245,34 @@ final class PreferencesTests: XCTestCase {
         XCTAssertNotNil(Palette.findCurrentMatchNS.usingColorSpace(.sRGB))
     }
 
+    func testShortcutRecorderPublishesWindowChangesAsynchronously() async {
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 400, height: 200),
+                              styleMask: .borderless, backing: .buffered, defer: false)
+        let recorder = ShortcutHostWindowReader.ReaderView(frame: .zero)
+        defer { recorder.onWindowChange = nil }
+        let attached = expectation(description: "Window binding updates after attachment")
+        var published = false
+        recorder.onWindowChange = { next in
+            published = true
+            XCTAssertTrue(next === window)
+            attached.fulfill()
+        }
+        window.contentView?.addSubview(recorder)
+        XCTAssertFalse(published, "Attaching a representable must not synchronously mutate SwiftUI state")
+        await fulfillment(of: [attached], timeout: 1)
+
+        let detached = expectation(description: "Window binding clears after detachment")
+        published = false
+        recorder.onWindowChange = { next in
+            published = true
+            XCTAssertNil(next)
+            detached.fulfill()
+        }
+        recorder.removeFromSuperview()
+        XCTAssertFalse(published, "Detaching must also defer the binding update")
+        await fulfillment(of: [detached], timeout: 1)
+    }
+
     func testShortcutRecorderLeavesItsOwnClicksToTheButtonAndStopsMonitoringWhenDisabled() throws {
         let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 400, height: 200),
                               styleMask: .borderless, backing: .buffered, defer: false)

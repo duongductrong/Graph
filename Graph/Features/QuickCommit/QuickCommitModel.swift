@@ -849,7 +849,14 @@ final class QuickCommitModel {
     @discardableResult
     func commit(push: Bool = false, confirmedForcePush: Bool = false) async -> Bool {
         guard let repo = activeRepo, canCommit else { return false }
-        if push && amend && !confirmedForcePush {
+        let isAmend = amend
+        isCommitting = true
+        committingLabel = isAmend ? "Amending…" : "Committing…"
+        defer {
+            isCommitting = false
+            committingLabel = ""
+        }
+        if push && isAmend && !confirmedForcePush {
             let published = (try? await repo.isHeadPublished()) == true
             if published || status.upstream != nil {
                 confirmForcePushAmend = true
@@ -862,14 +869,6 @@ final class QuickCommitModel {
         errorMessage = nil
         statusBanner = nil
         lastActionWasCommit = false
-        let isAmend = amend
-        isCommitting = true
-        committingLabel = isAmend ? "Amending…" : "Committing…"
-        defer {
-            isCommitting = false
-            committingLabel = ""
-        }
-
         let message = combinedMessage
         let pathsToStage: [String]
         if stagingMode == .batch {

@@ -131,6 +131,7 @@ struct ShortcutHostWindowReader: NSViewRepresentable {
 
     static func dismantleNSView(_ nsView: ReaderView, coordinator: ()) {
         nsView.setRecording(false)
+        nsView.onWindowChange = nil
         nsView.onClickOutside = nil
     }
 
@@ -141,7 +142,10 @@ struct ShortcutHostWindowReader: NSViewRepresentable {
 
         override func viewDidMoveToWindow() {
             super.viewDidMoveToWindow()
-            onWindowChange?(window)
+            DispatchQueue.main.async { [weak self] in
+                guard let self else { return }
+                self.onWindowChange?(self.window)
+            }
         }
 
         func setRecording(_ recording: Bool) {

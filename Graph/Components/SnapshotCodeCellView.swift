@@ -178,7 +178,7 @@ final class SnapshotCodeCellView: NSTableCellView {
         guard !layout.lines.isEmpty else { return }
 
         if !layout.searchMatches.isEmpty {
-            context.setFillColor(NSColor.systemYellow.withAlphaComponent(isDark ? 0.07 : 0.10).cgColor)
+            context.setFillColor(Palette.findMatchNS.withAlphaComponent(isDark ? 0.07 : 0.10).cgColor)
             context.fill(bounds)
         }
 
@@ -415,7 +415,7 @@ final class SnapshotCodeCellView: NSTableCellView {
     private func drawSearchHighlights(_ matches: [Range<Int>], lineRange: Range<Int>, ctLine: CTLine,
                                       originX: CGFloat, baseline: CGFloat, font: NSFont, in context: CGContext) {
         guard !matches.isEmpty else { return }
-        context.setFillColor(NSColor.systemYellow.withAlphaComponent(0.36).cgColor)
+        context.setFillColor(Palette.findMatchNS.cgColor)
         for match in matches {
             let lo = max(match.lowerBound, lineRange.lowerBound)
             let hi = min(match.upperBound, lineRange.upperBound)
