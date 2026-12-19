@@ -212,30 +212,7 @@ struct RepositoryContentView: View {
             }
             .navigationSplitViewColumnWidth(min: Sizing.sidebarWidth.min, ideal: Sizing.sidebarWidth.ideal, max: Sizing.sidebarWidth.max)
         } detail: {
-            VStack(spacing: 0) {
-                WorkspaceTabBar(workspace: workspace)
-                Group {
-                    if let store {
-                        DetailPaneHost(store: store, isStoreLive: isOpenInWorkspace)
-                    } else {
-                        placeholderDetail
-                    }
-                }
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-            }
-            // Attached to the whole detail column (tab strip included) so the panel runs up to the toolbar
-            // and the tab strip only spans the content beside it.
-            .inspector(isPresented: inspectorBinding) {
-                if let store {
-                    // Reads the selection itself, so moving it re-evaluates this panel and not the whole split view.
-                    CommitInspectorHost(store: store)
-                        .inspectorColumnWidth(
-                            min: Sizing.commitInspectorWidth.min,
-                            ideal: Sizing.commitInspectorWidth.ideal,
-                            max: Sizing.commitInspectorWidth.max
-                        )
-                }
-            }
+            detailWithInspector
             // The minimum goes on the column *including* the inspector. Put before `.inspector`, it would apply to
             // the content beside the panel only, so the window minimum became sidebar + 780 + inspector width: a
             // wide sidebar and inspector pushed the window past the screen edge and it could not be shrunk back.
@@ -263,6 +240,41 @@ struct RepositoryContentView: View {
         // On a layer of their own, so the split view keeps its identity when a repository comes or goes.
         .overlay {
             if let store { RepositoryPrompts(store: store) }
+        }
+    }
+
+    @ViewBuilder
+    private var detailWithInspector: some View {
+        if inspectorStyle == .rightPanel {
+            // Attached to the whole detail column (tab strip included) so the panel runs up to the toolbar.
+            workspaceDetail.inspector(isPresented: inspectorBinding) {
+                if let store {
+                    CommitInspectorHost(store: store)
+                        .inspectorColumnWidth(
+                            min: Sizing.commitInspectorWidth.min,
+                            ideal: Sizing.commitInspectorWidth.ideal,
+                            max: Sizing.commitInspectorWidth.max
+                        )
+                }
+            }
+        } else {
+            // A closed inspector still leaves a native divider that AppKit can drag open from the window edge.
+            // Inline details must omit the inspector entirely, rather than just binding its presentation to false.
+            workspaceDetail
+        }
+    }
+
+    private var workspaceDetail: some View {
+        VStack(spacing: 0) {
+            WorkspaceTabBar(workspace: workspace)
+            Group {
+                if let store {
+                    DetailPaneHost(store: store, isStoreLive: isOpenInWorkspace)
+                } else {
+                    placeholderDetail
+                }
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
     }
 
@@ -459,12 +471,9 @@ private struct DetailPaneHost: View {
 /// body (split view, toolbar, tab strip) does not depend on which commit is selected.
 private struct CommitInspectorHost: View {
     let store: RepositoryStore
-    @AppStorage(CommitInspectorStyle.storageKey) private var inspectorStyleRaw = CommitInspectorStyle.rightPanel.rawValue
 
     var body: some View {
-        // The split view builds inspector content even while the panel is closed (inline style); don't build the
-        // detail then. Only the style is checked: the panel's own presentation state decides when it slides shut.
-        if inspectorStyleRaw == CommitInspectorStyle.rightPanel.rawValue, let commit = store.selectedCommit {
+        if let commit = store.selectedCommit {
             CommitDetailView(store: store, commit: commit, accent: store.selectedCommitAccent)
         }
     }

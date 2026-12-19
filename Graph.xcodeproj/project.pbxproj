@@ -279,6 +279,7 @@
 		DB7766BE3FA574B23F08575C /* ChangesVirtualizationTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 00649C50B6F34BFE70A4625A /* ChangesVirtualizationTests.swift */; };
 		DC504163703A698F9E1736BF /* SidebarVirtualizationTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 58C46D3BD721DEF86C0EB350 /* SidebarVirtualizationTests.swift */; };
 		DD18021B88F0DD5B99495CA7 /* SnapshotInspectionTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = DE3E44D8FC5415AADEA378CC /* SnapshotInspectionTests.swift */; };
+		DD62C8E682A07F92A4B453D9 /* RepositoryWindowTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9BE5F40189A0970A7390700E /* RepositoryWindowTests.swift */; };
 		DD6B449CE735904AB82D392E /* TreeSitterHighlighter.swift in Sources */ = {isa = PBXBuildFile; fileRef = 38288A7AB83825927A910B27 /* TreeSitterHighlighter.swift */; };
 		DE34F5854BAD63B8C98A247F /* CommitGraphTableView.swift in Sources */ = {isa = PBXBuildFile; fileRef = F445034ED968FB7A87815D66 /* CommitGraphTableView.swift */; };
 		DFE8A63C8D25F0919252D7D4 /* MergePreviewSummaryView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0E0596E3B06490F846A4904B /* MergePreviewSummaryView.swift */; };
@@ -568,6 +569,7 @@
 		996A804296D6C04B7FB11158 /* SubmoduleEditorSheet.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SubmoduleEditorSheet.swift; sourceTree = "<group>"; };
 		9B461C12A4DB84F9464CC76F /* ReflogViewTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ReflogViewTests.swift; sourceTree = "<group>"; };
 		9B6361A3ED1E6A59243D455E /* MergePanes.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MergePanes.swift; sourceTree = "<group>"; };
+		9BE5F40189A0970A7390700E /* RepositoryWindowTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RepositoryWindowTests.swift; sourceTree = "<group>"; };
 		9CD0816B11ED8F67AA403B8B /* ProcessSupport.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ProcessSupport.swift; sourceTree = "<group>"; };
 		9D0779DE4478676511CF71A6 /* RepositoryWatcher.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RepositoryWatcher.swift; sourceTree = "<group>"; };
 		A00C865CBF1D6262950E3502 /* SSHKey.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SSHKey.swift; sourceTree = "<group>"; };
@@ -1227,6 +1229,7 @@
 				9B461C12A4DB84F9464CC76F /* ReflogViewTests.swift */,
 				309EA1ED6CCF9DCEF3175284 /* RemoteAccessTests.swift */,
 				405D2DE0FA24D84A54CBDCBC /* RepositoryWatcherTests.swift */,
+				9BE5F40189A0970A7390700E /* RepositoryWindowTests.swift */,
 				0A853A4E2FC4383F836B96FA /* SidebarBatchTests.swift */,
 				58C46D3BD721DEF86C0EB350 /* SidebarVirtualizationTests.swift */,
 				DE3E44D8FC5415AADEA378CC /* SnapshotInspectionTests.swift */,
@@ -1660,6 +1663,7 @@
 				DAD1BCC04D440EE0362DC53D /* ReflogViewTests.swift in Sources */,
 				F3BB6CB91DEE73E95C7454E4 /* RemoteAccessTests.swift in Sources */,
 				96A699271100CC775207879F /* RepositoryWatcherTests.swift in Sources */,
+				DD62C8E682A07F92A4B453D9 /* RepositoryWindowTests.swift in Sources */,
 				04536A2FD7A7230B1ADB096D /* SidebarBatchTests.swift in Sources */,
 				DC504163703A698F9E1736BF /* SidebarVirtualizationTests.swift in Sources */,
 				DD18021B88F0DD5B99495CA7 /* SnapshotInspectionTests.swift in Sources */,
