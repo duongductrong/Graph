@@ -218,6 +218,7 @@ final class GraphDragController {
 
 // MARK: - Drag image
 
+@MainActor
 enum GraphDragImage {
     /// A badge-like pill: branch icon and name, or short SHA and subject.
     static func make(for item: GraphDragItem) -> NSImage {
@@ -231,9 +232,12 @@ enum GraphDragImage {
             symbol = "smallcircle.filled.circle"
             text = "\(sha.prefix(7))  \(subject)"
         }
-        let font = NSFont.systemFont(ofSize: 12, weight: .semibold)
+        let snap = AppearanceStore.shared.snapshot
+        let controlSize = snap.scaledSize(for: .control)
+        let captionSize = snap.scaledSize(for: .caption)
+        let font = NSFont.systemFont(ofSize: controlSize, weight: .semibold)
         let attrs: [NSAttributedString.Key: Any] = [.font: font, .foregroundColor: NSColor.labelColor]
-        let maxText: CGFloat = 260
+        let maxText: CGFloat = ceil(260 * CGFloat(snap.uiScale))
         var textSize = (text as NSString).size(withAttributes: attrs)
         if textSize.width > maxText {
             while text.count > 4 && (text + "…" as NSString).size(withAttributes: attrs).width > maxText { text.removeLast() }
@@ -241,10 +245,10 @@ enum GraphDragImage {
             textSize = (text as NSString).size(withAttributes: attrs)
         }
         let icon = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)?
-            .withSymbolConfiguration(NSImage.SymbolConfiguration(pointSize: 11, weight: .semibold)
+            .withSymbolConfiguration(NSImage.SymbolConfiguration(pointSize: captionSize, weight: .semibold)
                 .applying(NSImage.SymbolConfiguration(paletteColors: [.controlAccentColor])))
         let iconW = icon?.size.width ?? 0
-        let height: CGFloat = 24
+        let height: CGFloat = max(22, ceil(24 * CGFloat(snap.uiScale)))
         let size = NSSize(width: ceil(10 + iconW + 6 + textSize.width + 12), height: height)
         return NSImage(size: size, flipped: false) { rect in
             let pill = NSBezierPath(roundedRect: rect.insetBy(dx: 0.5, dy: 0.5), xRadius: height / 2, yRadius: height / 2)

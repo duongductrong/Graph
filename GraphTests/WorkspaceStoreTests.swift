@@ -800,6 +800,34 @@ final class WorkspaceStoreTests: XCTestCase {
         _ = await nonToolbarTask.value
         XCTAssertNil(store.busyOperation)
     }
+
+    func testRevealCommitWaitsPastTwoSecondsForDelayedRepositoryLoad() async throws {
+        let workspace = makeStore()
+        let store = try makeRepoStore("slowRepo")
+        // Simulate an in-flight initial load taking >2.1s so the legacy 2.0s timeout would have given up.
+        store.isLoading = true
+        let tab = RepositoryTab(content: .repository(url: store.repo.url, store: store, error: nil))
+        workspace.adoptTabsForTesting([tab], active: tab.id)
+
+        let targetSHA = String(repeating: "c", count: 40)
+        workspace.revealCommit(targetSHA, inRepoPath: store.repo.url.path)
+        XCTAssertNil(store.selectedCommitID, "Must wait until initial load finishes before revealing commit")
+
+        try await Task.sleep(for: .milliseconds(2150))
+        XCTAssertNil(store.selectedCommitID)
+        store.commits = [
+            Commit(id: targetSHA, parents: [], authorName: "Tester", authorEmail: "t@example.com",
+                   date: Date(), subject: "Loaded commit", body: "", refs: []),
+        ]
+        store.isLoading = false
+        store.markLoaded()
+
+        for _ in 0..<25 where store.selectedCommitID != targetSHA {
+            try await Task.sleep(for: .milliseconds(50))
+        }
+        XCTAssertEqual(store.selectedCommitID, targetSHA)
+        XCTAssertEqual(workspace.tabs.count, 1)
+    }
 }
 
 @MainActor

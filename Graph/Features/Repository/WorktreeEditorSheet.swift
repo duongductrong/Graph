@@ -27,6 +27,7 @@ struct WorktreeEditorSheet: View {
     @State private var openInTab = true
     @State private var isCreating = false
     @State private var errorMessage: String?
+    @State private var existingFolderConflict = false
 
     init(store: RepositoryStore, mode: WorktreeEditorMode) {
         self.store = store
@@ -105,8 +106,7 @@ struct WorktreeEditorSheet: View {
         if kind == .new, store.sidebarRefs.local(named: trimmed(newBranch)) != nil {
             return "A branch named “\(trimmed(newBranch))” already exists."
         }
-        if !effectiveFolderName.isEmpty, FileManager.default.fileExists(atPath: destination.path),
-           (try? FileManager.default.contentsOfDirectory(atPath: destination.path))?.isEmpty != true {
+        if !effectiveFolderName.isEmpty, existingFolderConflict {
             return "The folder already exists and is not empty."
         }
         return nil
@@ -200,6 +200,21 @@ struct WorktreeEditorSheet: View {
             }
         } accessory: {
             if isCreating { SheetProgress(label: "Creating worktree…") }
+        }
+        .task(id: destination.path) {
+            guard !effectiveFolderName.isEmpty else {
+                existingFolderConflict = false
+                return
+            }
+            let targetPath = destination.path
+            try? await Task.sleep(for: .milliseconds(80))
+            guard !Task.isCancelled else { return }
+            let conflicts = await Task.detached(priority: .utility) {
+                FileManager.default.fileExists(atPath: targetPath)
+                    && (try? FileManager.default.contentsOfDirectory(atPath: targetPath))?.isEmpty != true
+            }.value
+            guard !Task.isCancelled else { return }
+            existingFolderConflict = conflicts
         }
     }
 

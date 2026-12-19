@@ -212,21 +212,31 @@ final class WorkspaceStore {
     func revealCommit(_ sha: String, inRepoPath repoPath: String) {
         let canonical = GitRepository.canonicalPath(repoPath)
         let targetURL = URL(fileURLWithPath: canonical)
-        if let existing = tabs.first(where: { $0.url.map { GitRepository.canonicalPath($0.path) } == canonical }),
-           let store = existing.store {
+        if let existing = tabs.first(where: { $0.url.map { GitRepository.canonicalPath($0.path) } == canonical }) {
             selectTab(existing.id)
-            store.revealCommit(sha)
+            if let store = existing.store, store.hasLoadedOnce {
+                store.revealCommit(sha)
+                QuickCommitController.shared.activateWorkspaceWindow()
+                return
+            }
         } else {
             openRepositoryReplacingNewTab(targetURL)
-            Task { @MainActor [weak self] in
-                for _ in 0..<20 {
-                    if let store = self?.tabs.first(where: { $0.url.map { GitRepository.canonicalPath($0.path) } == canonical })?.store,
-                       store.hasLoadedOnce {
-                        store.revealCommit(sha)
-                        break
-                    }
-                    try? await Task.sleep(for: .milliseconds(100))
+        }
+        Task { @MainActor [weak self] in
+            // Wait up to 15s for large repositories to finish initial `reload()` before revealing `sha`.
+            for _ in 0..<150 {
+                guard let self,
+                      let tab = self.tabs.first(where: { $0.url.map { GitRepository.canonicalPath($0.path) } == canonical }) else {
+                    break
                 }
+                if case .repository(_, _, let err) = tab.content, err != nil {
+                    break
+                }
+                if let store = tab.store, store.hasLoadedOnce {
+                    store.revealCommit(sha)
+                    break
+                }
+                try? await Task.sleep(for: .milliseconds(100))
             }
         }
         QuickCommitController.shared.activateWorkspaceWindow()

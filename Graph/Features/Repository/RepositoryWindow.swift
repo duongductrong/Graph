@@ -384,18 +384,27 @@ private struct DetailPaneHost: View {
                 CommitGraphView(store: hStore)
                     .offset(x: kind == .history ? 0 : Self.hiddenOffset)
                     .zIndex(kind == .history ? 1 : 0)
+                    .disabled(kind != .history)
+                    .allowsHitTesting(kind == .history)
+                    .accessibilityHidden(kind != .history)
             }
 
             if let cStore = resolvedChangesStore {
                 ChangesView(store: cStore)
                     .offset(x: kind == .changes ? 0 : Self.hiddenOffset)
                     .zIndex(kind == .changes ? 1 : 0)
+                    .disabled(kind != .changes)
+                    .allowsHitTesting(kind == .changes)
+                    .accessibilityHidden(kind != .changes)
             }
 
             if let rStore = resolvedReflogStore {
                 ReflogView(store: rStore)
                     .offset(x: kind == .reflog ? 0 : Self.hiddenOffset)
                     .zIndex(kind == .reflog ? 1 : 0)
+                    .disabled(kind != .reflog)
+                    .allowsHitTesting(kind == .reflog)
+                    .accessibilityHidden(kind != .reflog)
             }
 
             switch store.sidebarSelection {
@@ -555,6 +564,8 @@ private struct RepositoryPrompts: View {
             }
     }
 
+    @State private var isToastHovered = false
+
     /// Fills the window without taking clicks, except on the toast itself.
     private var toastLayer: some View {
         ZStack(alignment: .bottom) {
@@ -563,12 +574,15 @@ private struct RepositoryPrompts: View {
                 ToastView(toast: toast,
                           onAction: { store.perform($0, from: toast) },
                           onDismiss: { withAnimation { store.toast = nil } })
+                    .onHover { isToastHovered = $0 }
                     .padding(.bottom, 18)
                     .transition(.move(edge: .bottom).combined(with: .opacity))
-                    .task(id: toast.id) {
+                    .task(id: "\(toast.id)|\(isToastHovered)") {
+                        guard !isToastHovered else { return }
                         guard toast.actions.isEmpty || toast.kind == .success else { return }
-                        let delay: Int = !toast.actions.isEmpty ? 8 : (toast.kind == .error ? 6 : 3)
+                        let delay: Int = !toast.actions.isEmpty ? 8 : (toast.kind == .error ? 10 : 3)
                         try? await Task.sleep(for: .seconds(delay))
+                        guard !Task.isCancelled, !isToastHovered else { return }
                         withAnimation { if store.toast?.id == toast.id { store.toast = nil } }
                     }
             }

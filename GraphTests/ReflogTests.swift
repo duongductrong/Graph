@@ -171,4 +171,49 @@ final class ReflogTests: XCTestCase {
         XCTAssertTrue(cache.rows(of: entries, kind: .reset, query: "alpha").isEmpty)
         XCTAssertEqual(cache.rows(of: Array(entries.prefix(1)), kind: nil, query: "").count, 1)
     }
+
+    @MainActor
+    func testRepositoryStoreUndoGuardsHardResetRestoreAndTagUndo() async throws {
+        let r = try await TempRepo()
+        defer { _ = r }
+        let c1 = try await r.g("rev-parse", "HEAD").trimmingCharacters(in: .whitespacesAndNewlines)
+        try r.write("feature.txt", "hello\n")
+        try await r.commitAll("second commit")
+        let c2 = try await r.g("rev-parse", "HEAD").trimmingCharacters(in: .whitespacesAndNewlines)
+
+        let store = RepositoryStore(repo: r.repo)
+        await store.reload()
+
+        // 1. Hard reset to c1, then undo: working tree and HEAD must both return cleanly to c2.
+        await store.reset(to: c1, mode: "--hard")
+        XCTAssertEqual(store.headSHA, c1)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: r.dir.appendingPathComponent("feature.txt").path))
+        await store.undoLatestAction()
+        XCTAssertEqual(store.headSHA, c2)
+        XCTAssertTrue(store.status.isClean, "Undoing a hard reset must restore the working tree cleanly")
+        XCTAssertTrue(FileManager.default.fileExists(atPath: r.dir.appendingPathComponent("feature.txt").path))
+
+        // 2. Reset to c1, then make a new commit c3: undoing the stale reset must refuse and keep c3 intact.
+        await store.reset(to: c1, mode: "--hard")
+        let staleReset = try XCTUnwrap(store.undoStack.latest)
+        try r.write("after.txt", "new work\n")
+        try await r.commitAll("third commit")
+        let c3 = try await r.g("rev-parse", "HEAD").trimmingCharacters(in: .whitespacesAndNewlines)
+        await store.reload()
+
+        await store.undo(staleReset)
+        XCTAssertEqual(store.headSHA, c3, "Undo must refuse when HEAD moved after the recorded reset")
+        XCTAssertEqual(store.toast?.kind, .error)
+
+        // 3. Deleting a local tag records Undo and restores the tag at its target SHA.
+        try await r.repo.createTag("v1.2.3", at: c2)
+        await store.reload()
+        let tagRef = try XCTUnwrap(store.refs.first { $0.kind == .tag && $0.name == "v1.2.3" })
+        await store.deleteTag(tagRef, alsoRemote: false)
+        XCTAssertFalse(store.refs.contains { $0.kind == .tag && $0.name == "v1.2.3" })
+
+        await store.undoLatestAction()
+        let restoredTag = try XCTUnwrap(store.refs.first { $0.kind == .tag && $0.name == "v1.2.3" })
+        XCTAssertEqual(restoredTag.target, c2)
+    }
 }
