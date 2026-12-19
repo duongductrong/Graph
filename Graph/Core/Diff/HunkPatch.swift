@@ -395,6 +395,79 @@ enum HunkPatch {
         }
         return result
     }
+
+    /// Reconstructs an exact `[DiffOp]` edit script from a `FileDiffPatch` and verifies every line
+    /// (both inside hunks and in unchanged gaps between/outside hunks) against `(old, new)`.
+    /// Returns `nil` if any boundary or line text disagrees so callers fall back to `LineDiff`.
+    static func editScript(from patch: FileDiffPatch, old: [String], new: [String], tabWidth: Int) -> [DiffOp]? {
+        guard !patch.isBinary, !patch.isUntracked else { return nil }
+        let oldCount = old.count
+        let newCount = new.count
+        let tabSpaces = String(repeating: " ", count: max(1, tabWidth))
+
+        func matches(_ rawPayload: Substring, against expected: String) -> Bool {
+            var s = rawPayload
+            if s.last == "\r" { s = s.dropLast() }
+            if s.contains("\t") {
+                return s.replacingOccurrences(of: "\t", with: tabSpaces) == expected
+            }
+            return s == expected
+        }
+
+        var ops: [DiffOp] = []
+        ops.reserveCapacity(max(oldCount, newCount))
+        var o = 0
+        var n = 0
+        for hunk in patch.hunks {
+            let targetOld = hunk.oldCount == 0 ? hunk.oldStart : hunk.oldStart - 1
+            let targetNew = hunk.newCount == 0 ? hunk.newStart : hunk.newStart - 1
+            guard targetOld >= o, targetNew >= n, (targetOld - o) == (targetNew - n) else { return nil }
+            guard targetOld <= oldCount, targetNew <= newCount else { return nil }
+            while o < targetOld {
+                guard old[o] == new[n] else { return nil }
+                ops.append(.equal(o, n))
+                o += 1
+                n += 1
+            }
+            for line in hunk.lines {
+                switch line.first {
+                case "-":
+                    guard o < oldCount, matches(line.dropFirst(), against: old[o]) else { return nil }
+                    ops.append(.delete(o))
+                    o += 1
+                case "+":
+                    guard n < newCount, matches(line.dropFirst(), against: new[n]) else { return nil }
+                    ops.append(.insert(n))
+                    n += 1
+                case "\\":
+                    continue
+                case " ":
+                    let payload = line.dropFirst()
+                    guard o < oldCount, n < newCount,
+                          matches(payload, against: old[o]),
+                          matches(payload, against: new[n]) else { return nil }
+                    ops.append(.equal(o, n))
+                    o += 1
+                    n += 1
+                case nil:
+                    guard o < oldCount, n < newCount, old[o].isEmpty, new[n].isEmpty else { return nil }
+                    ops.append(.equal(o, n))
+                    o += 1
+                    n += 1
+                default:
+                    return nil
+                }
+            }
+        }
+        guard (oldCount - o) == (newCount - n) else { return nil }
+        while o < oldCount {
+            guard old[o] == new[n] else { return nil }
+            ops.append(.equal(o, n))
+            o += 1
+            n += 1
+        }
+        return ops
+    }
 }
 
 /// Old/new line-number extents (1-based, inclusive) of a diff block.

@@ -52,10 +52,15 @@ enum LineDiff {
         let a: [Int]
         let b: [Int]
         var matchA: [Int]
+        var v1: [Int]
+        var v2: [Int]
 
         init(a: [Int], b: [Int]) {
             self.a = a; self.b = b
             matchA = Array(repeating: -1, count: a.count)
+            let maxV = 2 * ((a.count + b.count + 1) / 2) + 2
+            v1 = Array(repeating: -1, count: maxV)
+            v2 = Array(repeating: -1, count: maxV)
         }
 
         mutating func compare(_ aLo0: Int, _ aHi0: Int, _ bLo0: Int, _ bHi0: Int) {
@@ -74,14 +79,18 @@ enum LineDiff {
         private static let maxEditSteps = 4_000
 
         /// Finds a split point on an optimal path. Returns absolute coordinates.
-        func bisect(_ aLo: Int, _ aHi: Int, _ bLo: Int, _ bHi: Int) -> (Int, Int)? {
+        mutating func bisect(_ aLo: Int, _ aHi: Int, _ bLo: Int, _ bHi: Int) -> (Int, Int)? {
             let n = aHi - aLo, m = bHi - bLo
             let maxD = (n + m + 1) / 2
             let stepLimit = min(maxD, Self.maxEditSteps)
             let vOffset = maxD
             let vLength = 2 * maxD + 2
-            var v1 = [Int](repeating: -1, count: vLength)
-            var v2 = [Int](repeating: -1, count: vLength)
+            v1.withUnsafeMutableBufferPointer { buf in
+                for i in 0..<vLength { buf[i] = -1 }
+            }
+            v2.withUnsafeMutableBufferPointer { buf in
+                for i in 0..<vLength { buf[i] = -1 }
+            }
             v1[vOffset + 1] = 0
             v2[vOffset + 1] = 0
             let delta = n - m
@@ -90,47 +99,51 @@ enum LineDiff {
 
             return a.withUnsafeBufferPointer { A in
                 b.withUnsafeBufferPointer { B in
-                    for d in 0..<stepLimit {
-                        if (d & 127) == 0, Task.isCancelled { return nil }
-                        var k1 = -d + k1start
-                        while k1 <= d - k1end {
-                            let k1o = vOffset + k1
-                            var x1 = (k1 == -d || (k1 != d && v1[k1o - 1] < v1[k1o + 1])) ? v1[k1o + 1] : v1[k1o - 1] + 1
-                            var y1 = x1 - k1
-                            while x1 < n, y1 < m, A[aLo + x1] == B[bLo + y1] { x1 += 1; y1 += 1 }
-                            v1[k1o] = x1
-                            if x1 > n { k1end += 2 }
-                            else if y1 > m { k1start += 2 }
-                            else if front {
-                                let k2o = vOffset + delta - k1
-                                if k2o >= 0, k2o < vLength, v2[k2o] != -1 {
-                                    let x2 = n - v2[k2o]
-                                    if x1 >= x2 { return (aLo + x1, bLo + y1) }
+                    v1.withUnsafeMutableBufferPointer { V1 in
+                        v2.withUnsafeMutableBufferPointer { V2 in
+                            for d in 0..<stepLimit {
+                                if (d & 127) == 0, Task.isCancelled { return nil }
+                                var k1 = -d + k1start
+                                while k1 <= d - k1end {
+                                    let k1o = vOffset + k1
+                                    var x1 = (k1 == -d || (k1 != d && V1[k1o - 1] < V1[k1o + 1])) ? V1[k1o + 1] : V1[k1o - 1] + 1
+                                    var y1 = x1 - k1
+                                    while x1 < n, y1 < m, A[aLo + x1] == B[bLo + y1] { x1 += 1; y1 += 1 }
+                                    V1[k1o] = x1
+                                    if x1 > n { k1end += 2 }
+                                    else if y1 > m { k1start += 2 }
+                                    else if front {
+                                        let k2o = vOffset + delta - k1
+                                        if k2o >= 0, k2o < vLength, V2[k2o] != -1 {
+                                            let x2 = n - V2[k2o]
+                                            if x1 >= x2 { return (aLo + x1, bLo + y1) }
+                                        }
+                                    }
+                                    k1 += 2
+                                }
+                                var k2 = -d + k2start
+                                while k2 <= d - k2end {
+                                    let k2o = vOffset + k2
+                                    var x2 = (k2 == -d || (k2 != d && V2[k2o - 1] < V2[k2o + 1])) ? V2[k2o + 1] : V2[k2o - 1] + 1
+                                    var y2 = x2 - k2
+                                    while x2 < n, y2 < m, A[aHi - x2 - 1] == B[bHi - y2 - 1] { x2 += 1; y2 += 1 }
+                                    V2[k2o] = x2
+                                    if x2 > n { k2end += 2 }
+                                    else if y2 > m { k2start += 2 }
+                                    else if !front {
+                                        let k1o = vOffset + delta - k2
+                                        if k1o >= 0, k1o < vLength, V1[k1o] != -1 {
+                                            let x1 = V1[k1o]
+                                            let y1 = vOffset + x1 - k1o
+                                            if x1 >= n - x2 { return (aLo + x1, bLo + y1) }
+                                        }
+                                    }
+                                    k2 += 2
                                 }
                             }
-                            k1 += 2
-                        }
-                        var k2 = -d + k2start
-                        while k2 <= d - k2end {
-                            let k2o = vOffset + k2
-                            var x2 = (k2 == -d || (k2 != d && v2[k2o - 1] < v2[k2o + 1])) ? v2[k2o + 1] : v2[k2o - 1] + 1
-                            var y2 = x2 - k2
-                            while x2 < n, y2 < m, A[aHi - x2 - 1] == B[bHi - y2 - 1] { x2 += 1; y2 += 1 }
-                            v2[k2o] = x2
-                            if x2 > n { k2end += 2 }
-                            else if y2 > m { k2start += 2 }
-                            else if !front {
-                                let k1o = vOffset + delta - k2
-                                if k1o >= 0, k1o < vLength, v1[k1o] != -1 {
-                                    let x1 = v1[k1o]
-                                    let y1 = vOffset + x1 - k1o
-                                    if x1 >= n - x2 { return (aLo + x1, bLo + y1) }
-                                }
-                            }
-                            k2 += 2
+                            return nil
                         }
                     }
-                    return nil
                 }
             }
         }

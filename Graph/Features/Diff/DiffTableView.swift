@@ -163,7 +163,7 @@ struct DiffTableView: NSViewRepresentable {
                     if let self, !self.isRestoringScroll, let clip = self.scrollView?.contentView {
                         self.model.verticalScrollOffset = max(0, clip.bounds.origin.y)
                     }
-                    table?.refreshCursor()
+                    table?.scheduleCursorRefresh()
                 }
             }
             scheduleSizeUpdate()
@@ -555,26 +555,29 @@ struct DiffTableView: NSViewRepresentable {
                 let paneWidth = (side == .left ? geom.sideBySideLeftPane.width : geom.sideBySideRightPane.width)
                 let blameW = geom.sideBySideBlameWidth(for: paneSide)
                 let codeWidth = max(1, paneWidth - blameW - style.metrics.gutterWidth - style.metrics.markerWidth)
-                let col = computeColumn(cell: cell, localPoint: localPoint, codeMinX: codeMinX, top: 0,
+                let col = computeColumn(tableRow: tableRow, side: paneSide, cell: cell, localPoint: localPoint, codeMinX: codeMinX, top: 0,
                                         codeWidth: codeWidth, wrapCols: wrapCols, hOffset: hOffset)
                 return HitText(scope: .sideBySide(side), position: DiffTextPosition(rowIndex: rowIndex, column: col), cellText: cell.text)
             } else {
                 let codeMinX = geom.unifiedGutterEndX
                 if forcedScope == nil && localPoint.x < codeMinX { return nil }
                 guard let cell = row.right ?? row.left else { return nil }
+                let paneSide: DiffPaneSide = row.right != nil ? .b : .a
                 let codeWidth = max(1, rowRect.width - codeMinX)
                 var top: CGFloat = 0
                 if let wrapCols {
                     let h = CGFloat(DiffWrap.lineCount(cell.text, width: wrapCols)) * style.metrics.wrapLineHeight + 2
                     top = max(0, floor((rowRect.height - h) / 2))
                 }
-                let col = computeColumn(cell: cell, localPoint: localPoint, codeMinX: codeMinX, top: top,
+                let col = computeColumn(tableRow: tableRow, side: paneSide, cell: cell, localPoint: localPoint, codeMinX: codeMinX, top: top,
                                         codeWidth: codeWidth, wrapCols: wrapCols, hOffset: hOffset)
                 return HitText(scope: .unified, position: DiffTextPosition(rowIndex: rowIndex, column: col), cellText: cell.text)
             }
         }
 
         private func computeColumn(
+            tableRow: Int,
+            side: DiffPaneSide,
             cell: DiffCell,
             localPoint: CGPoint,
             codeMinX: CGFloat,
@@ -584,7 +587,12 @@ struct DiffTableView: NSViewRepresentable {
             hOffset: CGFloat
         ) -> Int {
             let window = wrapCols != nil ? nil : DiffTextLayout.window(for: cell.text, offset: hOffset, charWidth: style.metrics.charWidth)
-            let layout = DiffTextLayout(cell: cell, wrapColumns: wrapCols, window: window, visibleWidth: codeWidth, metrics: style.metrics)
+            let layout: DiffTextLayout
+            if let cellView = table?.view(atColumn: 0, row: tableRow, makeIfNecessary: false) as? DiffCodeCellView {
+                layout = cellView.textCache.layout(side, cell: cell, wrapColumns: wrapCols, window: window, width: codeWidth, metrics: style.metrics)
+            } else {
+                layout = DiffTextLayout(cell: cell, wrapColumns: wrapCols, window: window, visibleWidth: codeWidth, metrics: style.metrics)
+            }
             if wrapCols != nil {
                 return layout.column(at: localPoint, origin: CGPoint(x: codeMinX, y: top + 1), lineHeight: style.metrics.wrapLineHeight)
             }
@@ -1129,6 +1137,19 @@ final class DiffNSTableView: NSTableView {
         applyCursor(atWindowPoint: event.locationInWindow)
     }
 
+    private var cursorRefreshScheduled = false
+
+    /// Coalesces cursor refreshes triggered by rapid scroll `boundsDidChange` events to once per run-loop turn.
+    func scheduleCursorRefresh() {
+        guard !cursorRefreshScheduled, let window, window.isKeyWindow else { return }
+        cursorRefreshScheduled = true
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            self.cursorRefreshScheduled = false
+            self.refreshCursor()
+        }
+    }
+
     /// Re-evaluates the cursor after content scrolls or updates under a still pointer.
     func refreshCursor() {
         guard let window, window.isKeyWindow else { return }
@@ -1245,6 +1266,7 @@ final class DiffCodeCellView: NSView {
 
     private(set) var content: Content?
     private let cache = DiffRowRenderer.TextCache()
+    var textCache: DiffRowRenderer.TextCache { cache }
     private var hunkBar: HunkActionBarView?
     private(set) var hunk: HunkEntry?
     private weak var hunkModel: DiffViewModel?

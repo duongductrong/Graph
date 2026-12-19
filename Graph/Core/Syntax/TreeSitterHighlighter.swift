@@ -11,6 +11,9 @@ final class TreeSitterHighlighter: SyntaxHighlighter, @unchecked Sendable {
         let language: Language
         let highlights: Query
         let injections: Query?
+        /// Pre-resolved `SyntaxToken` and specificity indexed by Tree-sitter capture ID.
+        let tokensByCaptureIndex: [SyntaxToken?]
+        let specificityByCaptureIndex: [Int]
     }
     private struct Capture {
         let pattern: Int
@@ -76,9 +79,11 @@ final class TreeSitterHighlighter: SyntaxHighlighter, @unchecked Sendable {
             guard !Self.shouldStop(deadline), captures.count < SyntaxLimits.maxCaptures else { return nil }
             guard Self.allowsAdditionalPredicates(match, query: grammar.highlights, context: context) else { continue }
             for capture in match.captures {
-                guard let token = SyntaxToken.from(captureName: capture.nameComponents.joined(separator: ".")) else { continue }
-                captures.append(Capture(pattern: match.patternIndex, order: captures.count, range: capture.range, token: token,
-                                        specificity: capture.nameComponents.count))
+                let idx = capture.index
+                guard idx >= 0, idx < grammar.tokensByCaptureIndex.count,
+                      let token = grammar.tokensByCaptureIndex[idx] else { continue }
+                captures.append(Capture(pattern: match.patternIndex, order: captures.count, range: capture.range,
+                                        token: token, specificity: grammar.specificityByCaptureIndex[idx]))
             }
         }
         // Inner captures (escapes, interpolations, attributes) override their enclosing capture.
@@ -166,7 +171,18 @@ final class TreeSitterHighlighter: SyntaxHighlighter, @unchecked Sendable {
             }
             let highlights = try Query(language: descriptor.language, data: data)
             let injections = try descriptor.injections.map { try Query(language: descriptor.language, data: Self.queryData($0)) }
-            let grammar = Grammar(language: descriptor.language, highlights: highlights, injections: injections)
+            var tokensByCaptureIndex: [SyntaxToken?] = []
+            var specificityByCaptureIndex: [Int] = []
+            tokensByCaptureIndex.reserveCapacity(highlights.captureCount)
+            specificityByCaptureIndex.reserveCapacity(highlights.captureCount)
+            for idx in 0..<highlights.captureCount {
+                let name = highlights.captureName(for: idx)
+                tokensByCaptureIndex.append(name.flatMap(SyntaxToken.from(captureName:)))
+                specificityByCaptureIndex.append(name.map { $0.split(separator: ".").count } ?? 0)
+            }
+            let grammar = Grammar(language: descriptor.language, highlights: highlights, injections: injections,
+                                  tokensByCaptureIndex: tokensByCaptureIndex,
+                                  specificityByCaptureIndex: specificityByCaptureIndex)
             grammars[language] = grammar
             return grammar
         } catch {
