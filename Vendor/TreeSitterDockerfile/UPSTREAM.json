@@ -1,0 +1,22 @@
+{
+  "name": "tree-sitter-dockerfile",
+  "title": "Dockerfile",
+  "module": "TreeSitterDockerfile",
+  "repository": "camdencheek/tree-sitter-dockerfile",
+  "ref": "v0.2.0",
+  "version": "0.2.0",
+  "license": "MIT",
+  "source_roots": [
+    "src"
+  ],
+  "query_roots": {
+    "queries": ""
+  },
+  "symbols": [
+    "tree_sitter_dockerfile"
+  ],
+  "sha256": "8cbdf50838cc55e841aa9585a1a09e5b8c41454ae30ce0a93a7bd71adb140818",
+  "query_overrides": {
+    "injections.scm": "queries/dockerfile-injections.scm"
+  }
+}

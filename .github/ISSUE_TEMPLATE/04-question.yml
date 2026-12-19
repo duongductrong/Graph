@@ -1,0 +1,16 @@
+name: Usage question
+description: Ask for help using Graph.
+labels: [question]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Check the [README](https://github.com/duongductrong/Graph#readme) and [existing issues](https://github.com/duongductrong/Graph/issues?q=is%3Aissue) first. If you can reproduce unexpected behavior, use the bug report form.
+
+  - type: textarea
+    id: question
+    attributes:
+      label: What do you need help with?
+      description: Tell us what you are trying to do, what you have tried, and where you are stuck. Leave out credentials and private repository details.
+    validations:
+      required: true

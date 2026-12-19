@@ -46,6 +46,8 @@ final class QuickCommitModel {
     private(set) var isSplitting = false
     var errorMessage: String?
     var statusBanner: String?
+    var confirmForcePushAmend = false
+    var confirmUndoPublishedCommit = false
 
     @ObservationIgnored private var amendPrefilledMessage: String?
     @ObservationIgnored private var fullCommitMessageBackup: String?
@@ -179,6 +181,8 @@ final class QuickCommitModel {
         cancelPendingWork()
         errorMessage = nil
         statusBanner = nil
+        confirmForcePushAmend = false
+        confirmUndoPublishedCommit = false
         lastCandidateURLs = candidateURLs
 
         loadTask = Task { [weak self] in
@@ -307,6 +311,7 @@ final class QuickCommitModel {
     /// Updates staging mode, selection, and focused file from a fresh `WorkingTreeStatus`.
     func applyStatus(_ next: WorkingTreeStatus, preserveSelection: Bool) {
         let oldMode = stagingMode
+        let previousFile = preserveSelection ? focusedFile : nil
         status = next
 
         if !next.staged.isEmpty {
@@ -333,15 +338,15 @@ final class QuickCommitModel {
             fullCommitMessageBackup = nil
         }
 
-        reconcileFocusedFile()
+        reconcileFocusedFile(previousFile: previousFile)
     }
 
-    private func reconcileFocusedFile() {
+    private func reconcileFocusedFile(previousFile: FileChange? = nil) {
         let files = displayFiles
         if let current = focusedFileID, files.contains(where: { $0.id == current }) {
             return
         }
-        focusedFileID = files.first?.id
+        focusedFileID = previousFile.flatMap { alternateDiffFile(for: $0)?.id } ?? files.first?.id
     }
 
     private func refreshCandidatesOnly() async {
@@ -444,6 +449,17 @@ final class QuickCommitModel {
     func toggleFocusedFile() {
         guard let focusedFile else { return }
         toggleSelection(focusedFile)
+    }
+
+    func alternateDiffFile(for file: FileChange) -> FileChange? {
+        let otherChanges = file.staged ? status.unstaged : status.staged
+        return otherChanges.first { $0.path == file.path }
+    }
+
+    func switchFocusedDiff() -> Bool {
+        guard !isLoadingStatus, let focusedFile, let alternate = alternateDiffFile(for: focusedFile) else { return false }
+        focusedFileID = alternate.id
+        return true
     }
 
     func diffSource(for file: FileChange) -> DiffSource {
@@ -672,6 +688,8 @@ final class QuickCommitModel {
         splitGroups = []
         activeSplitGroupID = nil
         fullCommitMessageBackup = nil
+        confirmForcePushAmend = false
+        confirmUndoPublishedCommit = false
     }
 
     // MARK: - Amend, Undo & Hunk Actions
@@ -714,19 +732,24 @@ final class QuickCommitModel {
     }
 
     @discardableResult
-    func undoLastCommit() async -> Bool {
+    func undoLastCommit(confirmedPublished: Bool = false) async -> Bool {
         guard let repo = activeRepo, canUndoLastCommit else { return false }
-        cancelGeneration()
-        errorMessage = nil
-        statusBanner = nil
-        lastActionWasCommit = false
+        // Keep a second Undo from checking the same HEAD while this check is suspended.
         isCommitting = true
         committingLabel = "Undoing…"
         defer {
             isCommitting = false
             committingLabel = ""
         }
-
+        if !confirmedPublished, (try? await repo.isHeadPublished()) == true {
+            confirmUndoPublishedCommit = true
+            return false
+        }
+        confirmUndoPublishedCommit = false
+        cancelGeneration()
+        errorMessage = nil
+        statusBanner = nil
+        lastActionWasCommit = false
         do {
             let restored = try await repo.undoLastCommit()
             if hasDraftText && combinedMessage != amendPrefilledMessage {
@@ -824,13 +847,8 @@ final class QuickCommitModel {
     // MARK: - Commit & Push
 
     @discardableResult
-    func commit(push: Bool = false) async -> Bool {
+    func commit(push: Bool = false, confirmedForcePush: Bool = false) async -> Bool {
         guard let repo = activeRepo, canCommit else { return false }
-
-        cancelGeneration()
-        errorMessage = nil
-        statusBanner = nil
-        lastActionWasCommit = false
         let isAmend = amend
         isCommitting = true
         committingLabel = isAmend ? "Amending…" : "Committing…"
@@ -838,7 +856,19 @@ final class QuickCommitModel {
             isCommitting = false
             committingLabel = ""
         }
+        if push && isAmend && !confirmedForcePush {
+            let published = (try? await repo.isHeadPublished()) == true
+            if published || status.upstream != nil {
+                confirmForcePushAmend = true
+                return false
+            }
+        }
+        confirmForcePushAmend = false
 
+        cancelGeneration()
+        errorMessage = nil
+        statusBanner = nil
+        lastActionWasCommit = false
         let message = combinedMessage
         let pathsToStage: [String]
         if stagingMode == .batch {
@@ -859,6 +889,9 @@ final class QuickCommitModel {
 
         do {
             if !pathsToStage.isEmpty {
+                // Keep a batch selection out of the index while its Git identity still needs configuring.
+                let authorRef = status.commitAuthorRef(amending: isAmend, head: headSHA)
+                _ = try await CommitIdentitySettings(repository: repo.url).resolved(authorFrom: authorRef)
                 committingLabel = "Staging…"
                 try await repo.stage(pathsToStage)
             }

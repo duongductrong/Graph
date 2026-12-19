@@ -48,6 +48,15 @@ enum Sizing {
     static let repositoryMin = CGSize(width: 780, height: 480)
     static let repositoryLoading = CGSize(width: 600, height: 400)
     static let diffWindowMin = CGSize(width: 640, height: 420)
+    static let inspectionSize = CGSize(width: 1180, height: 720)
+    static let inspectionMin = CGSize(width: 820, height: 500)
+    static let inspectionColumnMin: CGFloat = 160
+    static let inspectionGutter: CGFloat = 46
+    static let inspectionSidebar: CGFloat = 250
+    static let inspectionFindWidth: CGFloat = 190
+    static let inspectionFileRowHeight: CGFloat = 36
+    static let inspectionHeaderHeight: CGFloat = 28
+    static let mergeTopologySize = CGSize(width: 180, height: 52)
 
     // Sidebar
     static let sidebarWidth = (min: CGFloat(220), ideal: CGFloat(250), max: CGFloat(340))
@@ -58,10 +67,11 @@ enum Sizing {
 
     // Changes and Stashes: file list | diff
     static let changesListWidth = (min: CGFloat(280), ideal: CGFloat(330), max: CGFloat(480))
+    static let commitIdentityInlineWidth: CGFloat = 410
     static let stashListWidth = (min: CGFloat(240), ideal: CGFloat(300), max: CGFloat(440))
     static let fileDiffMinWidth: CGFloat = 300
 
-    /// Side of the square icon button that appears on a hovered list row (stage / unstage).
+    /// Width of a list row's control slot, including the staging checkbox.
     static let rowButton: CGFloat = 24
 
     // Responsive thresholds (window width)

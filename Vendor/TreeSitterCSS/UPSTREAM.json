@@ -1,0 +1,19 @@
+{
+  "name": "tree-sitter-css",
+  "title": "CSS",
+  "module": "TreeSitterCSS",
+  "repository": "tree-sitter/tree-sitter-css",
+  "ref": "v0.25.0",
+  "version": "0.25.0",
+  "license": "MIT",
+  "source_roots": [
+    "src"
+  ],
+  "query_roots": {
+    "queries": ""
+  },
+  "symbols": [
+    "tree_sitter_css"
+  ],
+  "sha256": "03965344d8c0435dc54fb45b281578420bb7db8b99df4d34e7e74105a274cb79"
+}

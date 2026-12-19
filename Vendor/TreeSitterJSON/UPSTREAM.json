@@ -1,0 +1,19 @@
+{
+  "name": "tree-sitter-json",
+  "title": "JSON",
+  "module": "TreeSitterJSON",
+  "repository": "tree-sitter/tree-sitter-json",
+  "ref": "v0.24.8",
+  "version": "0.24.8",
+  "license": "MIT",
+  "source_roots": [
+    "src"
+  ],
+  "query_roots": {
+    "queries": ""
+  },
+  "symbols": [
+    "tree_sitter_json"
+  ],
+  "sha256": "acf6e8362457e819ed8b613f2ad9a0e1b621a77556c296f3abea58f7880a9213"
+}

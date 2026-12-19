@@ -182,6 +182,9 @@ final class RepositoryStore {
     var showRepoSwitcher = false
     var showBranchSwitcher = false
     var activeRepoSheet: RepoActionSheet? = nil
+    var branchToRename: GitRef?
+    var branchRenameDraft = ""
+    var branchToDelete: GitRef?
     var remoteEditor: RemoteEditorMode? = nil
     var worktreeEditor: WorktreeEditorMode? = nil
     var submoduleEditor: SubmoduleEditorMode? = nil
@@ -190,6 +193,7 @@ final class RepositoryStore {
     var rebaseOntoRequest: RebaseOntoRequest? = nil
     var sshKeyRequest: SSHKeyRequest? = nil
     var accountRequest: AccountRequest? = nil
+    var showCommitIdentity = false
     var focusSearchToken = 0
     var focusDiffFindToken = 0
     var focusSidebarFilterToken = 0
@@ -238,6 +242,13 @@ final class RepositoryStore {
     private(set) var lastLoadedAt: Date?
     private(set) var lastFetchedAt: Date?
     var busyOperation: String?             // "Checking out…" etc. (non-toolbar operations shown in the center pill)
+    private(set) var stagingPaths: Set<String> = []
+    private(set) var isUpdatingIndex = false
+    @ObservationIgnored private var fileStagingQueue: [FileStagingBatch] = []
+    @ObservationIgnored private var fileStagingTask: Task<Void, Never>?
+
+    var hasPendingIndexUpdate: Bool { isUpdatingIndex || !stagingPaths.isEmpty }
+
     private var runningToolbarActions: [ToolbarAction: Int] = [:]
     var toast: Toast?
     /// Fetch, pull and push while they run: progress, log and Cancel. At most one per action.
@@ -253,7 +264,7 @@ final class RepositoryStore {
     }
 
     var isBusy: Bool {
-        busyOperation != nil || !runningToolbarActions.isEmpty
+        busyOperation != nil || !runningToolbarActions.isEmpty || isApplyingMergePreview
     }
 
     private func beginToolbarAction(_ action: ToolbarAction) {
@@ -275,6 +286,9 @@ final class RepositoryStore {
     var diffRequestShowBlame = false
     /// Multi-file comparison window request (opened from history / sidebar).
     var compareRequest: CompareRequest?
+    var mergePreviewRequest: MergePreviewRequest?
+    var mergeReviewRequest: MergeReviewRequest?
+    var isApplyingMergePreview = false
 
     /// Checkout that failed because of local changes; drives the "Stash & Checkout" dialog.
     var pendingStashCheckout: CheckoutTarget?
@@ -637,14 +651,68 @@ final class RepositoryStore {
         await perform("Popping stash…", success: "Stash applied", toolbarAction: .stash) { try await $0.stashPop() }
     }
 
+    private struct FileStagingBatch {
+        let stage: Bool
+        var files: [FileChange]
+    }
+
+    /// Clicks on different rows can arrive while Git is updating the index. Keep their order and batch adjacent
+    /// requests in the same direction so only one writer and working-tree refresh run at a time.
+    func setFilesStaged(_ files: [FileChange], stage: Bool) {
+        guard !isUpdatingIndex else { return }
+        let files = files.filter { $0.staged != stage && !stagingPaths.contains($0.path) }
+        guard !files.isEmpty else { return }
+        stagingPaths.formUnion(files.lazy.map(\.path))
+        if let last = fileStagingQueue.indices.last, fileStagingQueue[last].stage == stage {
+            fileStagingQueue[last].files.append(contentsOf: files)
+        } else {
+            fileStagingQueue.append(FileStagingBatch(stage: stage, files: files))
+        }
+        if fileStagingTask == nil { fileStagingTask = Task { await drainFileStagingQueue() } }
+    }
+
+    private func drainFileStagingQueue() async {
+        defer { fileStagingTask = nil }
+        while !fileStagingQueue.isEmpty {
+            let batch = fileStagingQueue.removeFirst()
+            var paths: [String] = []
+            for file in batch.files {
+                paths.append(file.path)
+                // A rename includes the removal at the old path. A copy leaves the source untouched.
+                if file.status == .renamed, let oldPath = file.oldPath { paths.append(oldPath) }
+            }
+            let pathspecs = paths
+            await perform(batch.stage ? "Staging…" : "Unstaging…", reload: .workingTree, retry: { [weak self] in
+                self?.setFilesStaged(batch.files, stage: batch.stage)
+            }) { repo in
+                if batch.stage { try await repo.stage(pathspecs) }
+                else { try await repo.unstage(pathspecs) }
+            }
+            stagingPaths.subtract(batch.files.lazy.map(\.path))
+        }
+    }
+
+    /// Keeps a bulk, hunk, or commit operation from racing pending file staging in this tab.
+    @discardableResult
+    func performIndexUpdate(_ label: String, success: String? = nil, reload scope: ReloadScope = .workingTree,
+                            _ op: @escaping @Sendable (GitRepository) async throws -> Void) async -> Bool {
+        guard !isUpdatingIndex else { return false }
+        isUpdatingIndex = true
+        defer { isUpdatingIndex = false }
+        await fileStagingTask?.value
+        return await perform(label, success: success, reload: scope, retry: { [weak self] in
+            await self?.performIndexUpdate(label, success: success, reload: scope, op)
+        }, op)
+    }
+
     func stageAllChanges() async {
         guard !status.unstaged.isEmpty else { return }
-        await perform("Staging…", reload: .workingTree) { try await $0.stageAll() }
+        await performIndexUpdate("Staging…") { try await $0.stageAll() }
     }
 
     func unstageAllChanges() async {
         guard !status.staged.isEmpty else { return }
-        await perform("Unstaging…", reload: .workingTree) { try await $0.unstageAll() }
+        await performIndexUpdate("Unstaging…") { try await $0.unstageAll() }
     }
 
     // MARK: - Loading
@@ -1490,6 +1558,11 @@ final class RepositoryStore {
         }
     }
 
+    func presentRenameBranch(_ ref: GitRef) {
+        branchRenameDraft = ref.name
+        branchToRename = ref
+    }
+
     func dropStash(_ stash: Stash) async {
         let ref = stash.ref
         let sha = stash.sha
@@ -1566,7 +1639,7 @@ final class RepositoryStore {
         case .skip: label = "Skipping…"; done = "Skipped"
         case .abort: label = "Aborting \(op.command)…"; done = "\(op.title) aborted"
         }
-        await perform(label, success: done) { repo in
+        await performIndexUpdate(label, success: done, reload: .full) { repo in
             switch step {
             case .continue: try await repo.continueOperation(op)
             case .skip: try await repo.skipOperation(op)

@@ -167,9 +167,10 @@ final class DiffViewModel {
     init(repo: GitRepository, source: DiffSource, hunkEditing: Bool = false, showBlame: Bool = false, preferences: DiffPreferences = .load()) {
         mode = preferences.mode
         wrapLines = preferences.wrapLines
-        ignoreWhitespace = preferences.ignoreWhitespace && !hunkEditing
-        self.hunkEditing = hunkEditing
-        self.showBlame = showBlame
+        let editing = hunkEditing && !source.isObjectSnapshot
+        ignoreWhitespace = preferences.ignoreWhitespace && !editing
+        self.hunkEditing = editing
+        self.showBlame = showBlame && !source.isObjectSnapshot
         self.repo = repo
         self.source = source
         let p = source.path
@@ -179,6 +180,7 @@ final class DiffViewModel {
         case .staged: sideA = DiffSide(revision: .empty, path: p); sideB = DiffSide(revision: .index, path: p)
         case .commit(let sha, _): sideA = DiffSide(revision: .empty, path: p); sideB = DiffSide(revision: .commit(sha), path: p)
         case .compare(let a, let b, _, let oldPath): sideA = DiffSide(revision: .commit(a), path: oldPath ?? p); sideB = DiffSide(revision: .commit(b), path: p)
+        case .snapshots(let a, let b): sideA = a; sideB = b
         }
     }
 
@@ -579,15 +581,15 @@ final class DiffViewModel {
 
             let sideASnapshot = a
             let sideBSnapshot = b
-            let hunkStaged: Bool? = if editing, !ws {
-                switch source {
-                case .workingTree: false
-                case .staged: true
-                default: nil
-                }
+            let headSHA: String? = if editing, !ws, case .staged = source, b.revision == .index {
+                try? await repo.headSHA()
             } else {
                 nil
             }
+            guard gen == generation, !Task.isCancelled else { return }
+            let hunkStaged = (editing && !ws)
+                ? Self.stagingMode(for: source, sideA: sideASnapshot, sideB: sideBSnapshot, headSHA: headSHA)
+                : nil
 
             let preloadedBlobs: (BinarySideData, BinarySideData)?
             let preloadedPatch: FileDiffPatch?
@@ -615,6 +617,11 @@ final class DiffViewModel {
                         }
                         isLoading = false
                         loadTask = nil
+                        if showBlame {
+                            loadBlame(force: !keepPosition
+                                      || sideA.revision == .workingTree || sideA.revision == .index
+                                      || sideB.revision == .workingTree || sideB.revision == .index)
+                        }
                         return
                     }
                 }
@@ -643,21 +650,26 @@ final class DiffViewModel {
 
             var published = false
             var entries: [Int: HunkEntry] = [:]
+            let allowHunks = hunkStaged != nil
             // The un-highlighted diff goes on screen right away; colours follow when the highlighter is done.
             let r = await DiffLoader.load(
                 repo: repo, a: a, b: b, ignoreWhitespace: ws, highlight: highlight,
                 preloadedBlobs: preloadedBlobs, preloadedPatch: preloadedPatch
             ) { [weak self] early in
                 guard let self, gen == self.generation, !Task.isCancelled else { return }
-                entries = await Self.hunkEntries(for: early, source: source, repo: repo, editing: editing,
-                                                 ignoreWhitespace: ws, preloadedPatch: preloadedPatch)
+                entries = allowHunks
+                    ? await Self.hunkEntries(for: early, source: source, repo: repo, editing: editing,
+                                             ignoreWhitespace: ws, preloadedPatch: preloadedPatch)
+                    : [:]
                 guard gen == self.generation, !Task.isCancelled else { return }
                 self.publish(early, entries: entries, keepPosition: keepPosition, firstPublish: true)
                 published = true
             }
             if !published {
-                entries = await Self.hunkEntries(for: r, source: source, repo: repo, editing: editing,
-                                                 ignoreWhitespace: ws, preloadedPatch: preloadedPatch)
+                entries = allowHunks
+                    ? await Self.hunkEntries(for: r, source: source, repo: repo, editing: editing,
+                                             ignoreWhitespace: ws, preloadedPatch: preloadedPatch)
+                    : [:]
             }
             guard gen == generation, !Task.isCancelled else { return }
             publish(r, entries: entries, keepPosition: keepPosition, firstPublish: !published)
@@ -730,7 +742,7 @@ final class DiffViewModel {
         case .index:
             revisionArg = "HEAD"
             cacheableRevKey = nil
-        case .empty:
+        case .empty, .tree, .blob:
             return
         }
 
@@ -824,12 +836,28 @@ final class DiffViewModel {
         }
     }
 
+    /// Returns `false` (unstaged) or `true` (staged) only when `sideA`/`sideB` match the live
+    /// working-tree or index comparison for `source`, never after switching sides to historical commits.
+    static func stagingMode(for source: DiffSource, sideA a: DiffSide, sideB b: DiffSide, headSHA: String?) -> Bool? {
+        guard !source.isObjectSnapshot, a.path == b.path, a.path == source.path else { return nil }
+        switch source {
+        case .workingTree:
+            return (a.revision == .index && b.revision == .workingTree) ? false : nil
+        case .staged:
+            guard b.revision == .index else { return nil }
+            let expectedA: DiffRevision = headSHA.map { .commit($0) } ?? .empty
+            return a.revision == expectedA ? true : nil
+        default:
+            return nil
+        }
+    }
+
     /// Pairs git's hunks with the document's blocks. Whitespace-insensitive blocks no longer line up with git's
     /// hunks, so no buttons are offered then.
     private static func hunkEntries(for r: DiffLoadResult, source: DiffSource, repo: GitRepository,
                                     editing: Bool, ignoreWhitespace: Bool,
                                     preloadedPatch: FileDiffPatch? = nil) async -> [Int: HunkEntry] {
-        guard editing, !ignoreWhitespace else { return [:] }
+        guard editing, !ignoreWhitespace, !source.isObjectSnapshot else { return [:] }
         switch r {
         case .document(let d, _, _), .svg(let d, _, _, _):
             return await DiffLoader.hunkEntries(source: source, repo: repo, document: d, preloadedPatch: preloadedPatch)

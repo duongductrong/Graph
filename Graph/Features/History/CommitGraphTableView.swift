@@ -171,6 +171,10 @@ struct CommitGraphTableSnapshot {
     }
 }
 
+enum BranchBadgeAction {
+    case checkout, worktree, merge, previewMerge, rebase, compare, rename, push, delete
+}
+
 struct CommitGraphTableActions {
     let onSelectUncommitted: () -> Void
     let onClickCommit: (String) -> Void
@@ -180,10 +184,12 @@ struct CommitGraphTableActions {
     let onEscape: () -> Bool
     let onCheckoutDetached: (Commit) -> Void
     let onCheckoutBadge: (RefBadge, Commit) -> Void
+    let onBranchBadgeAction: (BranchBadgeAction, GitRef) -> Void
     let onCreateBranch: (String) -> Void
     let onCreateTag: (String) -> Void
     let onCherryPick: (Commit) -> Void
     let onRevert: (Commit) -> Void
+    let onReviewMerge: (Commit) -> Void
     let onReset: (Commit, String) -> Void
     let onHardReset: (Commit) -> Void
     let onUndoLastCommit: () -> Void
@@ -221,10 +227,12 @@ struct CommitGraphTableActions {
         onEscape: @escaping () -> Bool,
         onCheckoutDetached: @escaping (Commit) -> Void,
         onCheckoutBadge: @escaping (RefBadge, Commit) -> Void,
+        onBranchBadgeAction: @escaping (BranchBadgeAction, GitRef) -> Void = { _, _ in },
         onCreateBranch: @escaping (String) -> Void,
         onCreateTag: @escaping (String) -> Void,
         onCherryPick: @escaping (Commit) -> Void,
         onRevert: @escaping (Commit) -> Void,
+        onReviewMerge: @escaping (Commit) -> Void = { _ in },
         onReset: @escaping (Commit, String) -> Void,
         onHardReset: @escaping (Commit) -> Void,
         onUndoLastCommit: @escaping () -> Void,
@@ -262,10 +270,12 @@ struct CommitGraphTableActions {
         self.onEscape = onEscape
         self.onCheckoutDetached = onCheckoutDetached
         self.onCheckoutBadge = onCheckoutBadge
+        self.onBranchBadgeAction = onBranchBadgeAction
         self.onCreateBranch = onCreateBranch
         self.onCreateTag = onCreateTag
         self.onCherryPick = onCherryPick
         self.onRevert = onRevert
+        self.onReviewMerge = onReviewMerge
         self.onReset = onReset
         self.onHardReset = onHardReset
         self.onUndoLastCommit = onUndoLastCommit
@@ -358,7 +368,9 @@ struct CommitGraphTableView: NSViewRepresentable {
             coordinator?.flushLocalSelection()
             return coordinator?.actions.onEscape() ?? false
         }
-        tableView.onBuildContextMenu = { [weak coordinator] row in coordinator?.buildContextMenu(forTableRow: row) }
+        tableView.onBuildContextMenu = { [weak coordinator] row, point, width in
+            coordinator?.buildContextMenu(forTableRow: row, at: point, rowWidth: width)
+        }
         coordinator.drag.table = tableView
         tableView.registerForDraggedTypes([.graphObject])
         tableView.onBeginDrag = { [weak coordinator] row, point, width in
@@ -495,6 +507,8 @@ struct CommitGraphTableView: NSViewRepresentable {
             self.snapshot = newSnapshot
             self.actions = newActions
             if repoChanged {
+                menuActions.removeAll(keepingCapacity: true)
+                tableView?.clearContextMenuRow()
                 localSelectionID = nil
                 flushedSelectionIDs.removeAll()
                 pendingFlush?.invalidate()
@@ -682,7 +696,8 @@ struct CommitGraphTableView: NSViewRepresentable {
                 onSelectParent: { [weak self] sha in self?.actions.onSelectParent(sha) },
                 onOpenFileDiff: { [weak self] sha, path in self?.actions.onOpenFileDiff(sha, path) },
                 onToggleFilesViewMode: { [weak self] in self?.actions.onToggleFilesViewMode() },
-                onSwitchToRightPanel: { [weak self] in self?.actions.onSwitchToRightPanel() }
+                onSwitchToRightPanel: { [weak self] in self?.actions.onSwitchToRightPanel() },
+                onReviewMerge: { [weak self] in self?.actions.onReviewMerge(commitRow.commit) }
             )
             cell.configure(
                 row: commitRow,
@@ -1012,27 +1027,84 @@ struct CommitGraphTableView: NSViewRepresentable {
 
         // MARK: Context menu
 
-        func buildContextMenu(forTableRow row: Int) -> NSMenu? {
+        func buildContextMenu(forTableRow row: Int, at point: CGPoint, rowWidth: CGFloat) -> NSMenu? {
             guard let commitRow = snapshot.commit(atTableRow: row) else { return nil }
-            let commit = commitRow.commit
-            let sha = commit.id
-
             menuActions.removeAll(keepingCapacity: true)
-            var nextTag = 1
-            func item(_ title: String, symbol: String? = nil, action: @escaping () -> Void) -> NSMenuItem {
-                let mi = NSMenuItem(title: title, action: #selector(handleMenuAction(_:)), keyEquivalent: "")
-                mi.target = self
-                mi.tag = nextTag
-                if let symbol {
-                    mi.image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)
-                }
-                menuActions[nextTag] = action
-                nextTag += 1
-                return mi
-            }
-
             let menu = NSMenu()
             menu.delegate = self
+            let isExpanded = snapshot.isExpandedRow(row)
+            let topInset = isExpanded ? InlineCommitDetailCellView.cardTopInset : 0
+            let rowHeight = isExpanded ? GraphMetrics.expandedHeaderHeight : GraphMetrics.rowHeight
+            let badgePoint = CGPoint(x: point.x, y: point.y - topInset)
+            let hit = CommitGraphRowRenderer.badgeHit(at: badgePoint, row: commitRow, columns: snapshot.columns,
+                                                      rowWidth: rowWidth, rowHeight: rowHeight - topInset)
+            if let ref = hit?.branch(in: commitRow.commit.refs) {
+                populateBranchMenu(menu, ref: ref, sha: commitRow.id)
+            } else {
+                populateCommitMenu(menu, commit: commitRow.commit)
+            }
+            return menu
+        }
+
+        private func item(_ title: String, symbol: String? = nil, action: @escaping () -> Void) -> NSMenuItem {
+            let item = NSMenuItem(title: title, action: #selector(handleMenuAction(_:)), keyEquivalent: "")
+            item.target = self
+            item.tag = menuActions.count + 1
+            if let symbol {
+                item.image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)
+            }
+            menuActions[item.tag] = action
+            return item
+        }
+
+        private func populateBranchMenu(_ menu: NSMenu, ref: GitRef, sha: String) {
+            func add(_ title: String, symbol: String, action: BranchBadgeAction) {
+                menu.addItem(item(title, symbol: symbol) { [weak self] in
+                    self?.actions.onBranchBadgeAction(action, ref)
+                })
+            }
+
+            menu.addItem(item("Copy Branch Name", symbol: "doc.on.doc") { [weak self] in
+                self?.actions.onCopy(ref.name)
+            })
+            menu.addItem(item("Copy Commit SHA", symbol: "number") { [weak self] in
+                self?.actions.onCopy(sha)
+            })
+            menu.addItem(.separator())
+
+            if !ref.isCurrent {
+                if ref.isCheckedOutElsewhere {
+                    add("Open Worktree", symbol: "folder", action: .worktree)
+                } else {
+                    add("Check Out Branch", symbol: "arrow.uturn.right", action: .checkout)
+                    let worktreeTitle = ref.kind == .remoteBranch ? "Review in New Worktree…" : "Check Out in New Worktree…"
+                    add(worktreeTitle, symbol: "folder.badge.plus", action: .worktree)
+                }
+                add("Merge into Current", symbol: "arrow.triangle.merge", action: .merge)
+                add("Preview Merge into Current…", symbol: "eye", action: .previewMerge)
+                add("Rebase Current onto This", symbol: "arrow.up.arrow.down", action: .rebase)
+                if snapshot.headSHA != nil {
+                    add("Compare with HEAD", symbol: "arrow.left.arrow.right", action: .compare)
+                }
+                menu.addItem(.separator())
+            }
+
+            menu.addItem(item("Create Branch from Here…", symbol: "arrow.triangle.branch") { [weak self] in
+                self?.actions.onCreateBranch(sha)
+            })
+            if ref.kind == .localBranch {
+                add("Rename Branch…", symbol: "pencil", action: .rename)
+                add("Push (Set Upstream)", symbol: "arrow.up.circle", action: .push)
+            }
+            if !ref.isCurrent && !ref.isCheckedOutElsewhere {
+                let title = ref.kind == .remoteBranch ? "Delete Remote Branch…" : "Delete Branch…"
+                menu.addItem(.separator())
+                add(title, symbol: "trash", action: .delete)
+            }
+        }
+
+        private func populateCommitMenu(_ menu: NSMenu, commit: Commit) {
+            let sha = commit.id
 
             if let first = snapshot.selectedCommitID,
                let second = snapshot.secondarySelectedCommitID,
@@ -1053,6 +1125,12 @@ struct CommitGraphTableView: NSViewRepresentable {
                 menu.addItem(.separator())
             }
 
+            if commit.parents.count == 2 {
+                menu.addItem(item("Review Merge Resolution…", symbol: "arrow.triangle.merge") { [weak self] in
+                    self?.actions.onReviewMerge(commit)
+                })
+                menu.addItem(.separator())
+            }
             menu.addItem(item("Checkout (Detached)…", symbol: "arrow.uturn.right") { [weak self] in
                 self?.actions.onCheckoutDetached(commit)
             })
@@ -1154,8 +1232,6 @@ struct CommitGraphTableView: NSViewRepresentable {
             patchParent.image = NSImage(systemSymbolName: "doc.badge.arrow.up", accessibilityDescription: nil)
             patchParent.submenu = patchMenu
             menu.addItem(patchParent)
-
-            return menu
         }
 
         @objc private func handleMenuAction(_ sender: NSMenuItem) {
@@ -1181,7 +1257,7 @@ final class GraphTableView: NSTableView, NSViewToolTipOwner {
     var onArrowEnd: (() -> Void)?
     var onReturnOrSpace: (() -> Void)?
     var onEscape: (() -> Bool)?
-    var onBuildContextMenu: ((Int) -> NSMenu?)?
+    var onBuildContextMenu: ((Int, CGPoint, CGFloat) -> NSMenu?)?
     var onToolTip: ((Int, CGPoint, CGFloat) -> String)?
 
     // Drag and drop. A drag starts only once the pointer has moved past `dragThreshold` from a press, so clicks,
@@ -1440,7 +1516,7 @@ final class GraphTableView: NSTableView, NSViewToolTipOwner {
         if onIsExpandedRow?(r) == true && rowPt.y > GraphMetrics.expandedHeaderHeight {
             return nil
         }
-        guard let menu = onBuildContextMenu?(r) else { return nil }
+        guard let menu = onBuildContextMenu?(r, rowPt, bounds.width) else { return nil }
         let old = contextMenuRow
         contextMenuRow = r
         updateHighlight(forRow: old)
@@ -2082,19 +2158,37 @@ enum CommitGraphRowRenderer {
         case remote(String, of: RefBadge)
         /// The "+N" counter for badges that didn't fit.
         case overflow
+
+        func branch(in refs: [GitRef]) -> GitRef? {
+            switch self {
+            case .badge(let badge) where badge.kind == .local || badge.kind == .remote:
+                refs.first { $0.id == badge.id }
+            case .remote(let remote, let badge):
+                refs.first { $0.kind == .remoteBranch && $0.name == "\(remote)/\(badge.label)" }
+            default:
+                nil
+            }
+        }
     }
 
     /// Mirrors the horizontal layout of `drawBadges`.
-    static func badgeHit(at point: CGPoint, row: CommitRowModel, columns: ColumnLayout, rowWidth: CGFloat) -> BadgeHit? {
-        badgeHitSpan(at: point, row: row, columns: columns, rowWidth: rowWidth)?.hit
+    static func badgeHit(at point: CGPoint, row: CommitRowModel, columns: ColumnLayout,
+                         rowWidth: CGFloat, rowHeight: CGFloat? = nil) -> BadgeHit? {
+        badgeHitSpan(at: point, row: row, columns: columns, rowWidth: rowWidth, rowHeight: rowHeight)?.hit
     }
 
     /// The part of the badge strip under a point and its horizontal extent in the row, for drop highlights.
     static func badgeHitSpan(at point: CGPoint, row: CommitRowModel, columns: ColumnLayout,
-                             rowWidth: CGFloat) -> (hit: BadgeHit, minX: CGFloat, maxX: CGFloat)? {
+                             rowWidth: CGFloat, rowHeight: CGFloat? = nil) -> (hit: BadgeHit, minX: CGFloat, maxX: CGFloat)? {
         guard !row.badges.isEmpty else { return nil }
         let frames = columnFrames(columns: columns, width: rowWidth)
         guard point.x >= frames.descX && point.x <= frames.descMaxX else { return nil }
+
+        func containsY(_ height: CGFloat) -> Bool {
+            guard let rowHeight else { return true }
+            let top = floor((rowHeight - height) * 0.5)
+            return point.y >= top && point.y < top + height
+        }
 
         var x = frames.descX
         for badge in row.badges.prefix(maxBadges) {
@@ -2102,9 +2196,12 @@ enum CommitGraphRowRenderer {
             let font = badge.isCurrent ? captionBoldFont : captionSemiboldFont
             let rawSize = (badge.label as NSString).size(withAttributes: [.font: font])
             let textW = min(ceil(rawSize.width), Sizing.refBadgeMaxWidth)
-            let iconW = baseSymbol(badgeIconName(for: badge), config: badgeIconConfig)?.size.width ?? 10
-            let pillW = 7 + iconW + 4 + textW + 7
-            if point.x >= x && point.x <= x + pillW { return (.badge(badge), x, min(x + pillW, frames.descMaxX)) }
+            let iconSize = baseSymbol(badgeIconName(for: badge), config: badgeIconConfig)?.size ?? CGSize(width: 10, height: 10)
+            let pillW = 7 + iconSize.width + 4 + textW + 7
+            if point.x >= x && point.x <= x + pillW {
+                guard containsY(max(ceil(rawSize.height), iconSize.height) + 5) else { return nil }
+                return (.badge(badge), x, min(x + pillW, frames.descMaxX))
+            }
             x += pillW
 
             for remote in badge.remotes {
@@ -2112,7 +2209,10 @@ enum CommitGraphRowRenderer {
                 if x >= frames.descMaxX { break }
                 let rSize = (remote as NSString).size(withAttributes: [.font: microMediumFont])
                 let rw = ceil(rSize.width) + 10
-                if point.x >= x && point.x <= x + rw { return (.remote(remote, of: badge), x, min(x + rw, frames.descMaxX)) }
+                if point.x >= x && point.x <= x + rw {
+                    guard containsY(ceil(rSize.height) + 3) else { return nil }
+                    return (.remote(remote, of: badge), x, min(x + rw, frames.descMaxX))
+                }
                 x += rw
             }
             x += 6
@@ -2195,7 +2295,7 @@ enum CommitGraphRowRenderer {
         switch badge.kind {
         case .local, .head: laneColor
         case .remote: laneColor.withAlphaComponent(0.62)
-        case .tag: NSColor.systemYellow.withAlphaComponent(0.28)
+        case .tag: NSColor(Palette.tagTint)
         }
     }
 
@@ -2203,7 +2303,7 @@ enum CommitGraphRowRenderer {
         switch badge.kind {
         case .local, .head: NSColor.white.withAlphaComponent(0.18)
         case .remote: laneColor.withAlphaComponent(0.9)
-        case .tag: NSColor.systemYellow.withAlphaComponent(0.55)
+        case .tag: NSColor(Palette.tagBorder)
         }
     }
 

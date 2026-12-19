@@ -1,0 +1,19 @@
+{
+  "name": "tree-sitter-dart",
+  "title": "Dart",
+  "module": "TreeSitterDart",
+  "repository": "UserNobody14/tree-sitter-dart",
+  "ref": "0038280b774b65c1b89ba7fec50624d8baed9fe1",
+  "version": "1.0.0+0038280",
+  "license": "MIT",
+  "source_roots": [
+    "src"
+  ],
+  "query_roots": {
+    "queries": ""
+  },
+  "symbols": [
+    "tree_sitter_dart"
+  ],
+  "sha256": "7d9f51b4ff20756a21935ce69a2386e6db1e2fda325835d41790e745270e0db8"
+}

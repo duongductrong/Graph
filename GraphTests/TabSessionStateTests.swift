@@ -56,6 +56,7 @@ final class TabSessionStateTests: XCTestCase {
         storeA.sessionState.sidebar.filter = "release"
         storeA.sessionState.sidebar.expansion.tags = true
         storeA.sessionState.sidebar.expansion.branches = false
+        storeA.sessionState.sidebar.expansion.unlimitedLists = [.section(.tags), .remote("origin")]
         storeA.sessionState.sidebar.scroll.y = 184
         storeA.sessionState.history.scroll.y = 640
         storeA.sessionState.changes.selection = ["W:Sources/App.swift"]
@@ -99,6 +100,7 @@ final class TabSessionStateTests: XCTestCase {
         XCTAssertEqual(restored.sessionState.sidebar.filter, "release")
         XCTAssertTrue(restored.sessionState.sidebar.expansion.tags)
         XCTAssertFalse(restored.sessionState.sidebar.expansion.branches)
+        XCTAssertEqual(restored.sessionState.sidebar.expansion.unlimitedLists, [.section(.tags), .remote("origin")])
         XCTAssertEqual(restored.sessionState.sidebar.scroll.y, 184)
         XCTAssertEqual(restored.sessionState.history.scroll.y, 640)
         XCTAssertEqual(restored.sessionState.changes.selection, ["W:Sources/App.swift"])
