@@ -190,6 +190,8 @@ final class MonorepoPerfTests: XCTestCase {
             emit(label + " sidebarMount", [stamp()-t])
             t = stamp()
             state.expansion.tags = true
+            state.expansion.unlimitedLists = [.section(.branches), .section(.tags), .section(.remotes), .section(.stashes)]
+            state.expansion.unlimitedLists.formUnion(store.sidebarRefs.remoteGroups.map { .remote($0.name) })
             state.expansion.expandedRemotes = Set(store.sidebarRefs.remoteGroups.map(\.name))
             await settle(sidebar)
             emit(label + " expandAll", [stamp()-t])
@@ -278,6 +280,8 @@ extension MonorepoPerfTests {
             let state = store.sessionState.sidebar
             state.expansion.expandedRemotes = ["origin"]
             state.expansion.tags = true
+            state.expansion.unlimitedLists = [.section(.branches), .section(.tags), .section(.remotes), .section(.stashes)]
+            state.expansion.unlimitedLists.formUnion(store.sidebarRefs.remoteGroups.map { .remote($0.name) })
             let rows = state.rows(for:store)
             var target = SidebarItem.branch(try XCTUnwrap(store.remoteBranches.last))
             await sample(label + " arrowMove", 10) {

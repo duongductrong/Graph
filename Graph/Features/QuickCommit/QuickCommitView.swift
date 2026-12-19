@@ -130,6 +130,22 @@ struct QuickCommitView: View {
                 Text("\(n) selected line\(n == 1 ? "" : "s") in “\((p.path as NSString).lastPathComponent)” will be reverted. This cannot be undone.")
             }
         }
+        .alert("Amend & force push?", isPresented: $model.confirmForcePushAmend) {
+            Button("Amend & Force Push", role: .destructive) {
+                Task { await model.commit(push: true, confirmedForcePush: true) }
+            }
+            Button("Cancel", role: .cancel) { model.confirmForcePushAmend = false }
+        } message: {
+            Text("Amending and pushing rewrites history on the remote branch using --force-with-lease.")
+        }
+        .alert("Undo published commit?", isPresented: $model.confirmUndoPublishedCommit) {
+            Button("Undo Commit", role: .destructive) {
+                Task { await model.undoLastCommit(confirmedPublished: true) }
+            }
+            Button("Cancel", role: .cancel) { model.confirmUndoPublishedCommit = false }
+        } message: {
+            Text("The last commit has already been pushed to a remote. Undoing it rewrites local history and will require a force push.")
+        }
         .onAppear {
             model.onRequestClose = { [weak controller] in
                 controller?.dismiss(restoreFocus: true)
@@ -205,6 +221,7 @@ struct QuickCommitView: View {
                     .controlSize(.small)
                     .keyboardShortcut("r", modifiers: .command)
                     .help("Refresh Status (⌘R)")
+                    .accessibilityLabel("Refresh Status")
                     .pointingHandCursor()
 
                     if let url = model.activeRepo?.url {
@@ -224,7 +241,8 @@ struct QuickCommitView: View {
             }
         }
         .padding(.horizontal, Spacing.xl)
-        .frame(height: 44)
+        .padding(.vertical, Spacing.xs)
+        .frame(minHeight: 44)
     }
 
     private var closeButton: some View {
@@ -243,6 +261,7 @@ struct QuickCommitView: View {
         .onHover { isCloseHovered = $0 }
         .pointingHandCursor()
         .help("Close Quick Commit (Esc)")
+        .accessibilityLabel("Close Quick Commit")
     }
 
     private var repoPicker: some View {
@@ -329,6 +348,7 @@ struct QuickCommitView: View {
                     }
                     .buttonStyle(.borderless)
                     .help("Hide summary")
+                    .accessibilityLabel("Hide AI summary")
                     .pointingHandCursor()
                 }
             }
@@ -454,9 +474,8 @@ struct QuickCommitView: View {
                 Button("Undo Commit") {
                     Task { await model.undoLastCommit() }
                 }
-                .buttonStyle(.borderless)
-                .appFont(.caption, .semibold)
-                .foregroundStyle(Palette.accent)
+                .glassButtonStyle()
+                .controlSize(.small)
                 .pointingHandCursor()
             }
             Button(action: onDismiss) {
@@ -466,6 +485,7 @@ struct QuickCommitView: View {
             }
             .buttonStyle(.borderless)
             .pointingHandCursor()
+            .accessibilityLabel("Dismiss banner")
         }
         .padding(.horizontal, Spacing.l)
         .padding(.vertical, Spacing.s)
@@ -634,6 +654,7 @@ struct QuickCommitView: View {
         .menuIndicator(.hidden)
         .fixedSize()
         .help("Quick-select files by folder, status, or AI split")
+        .accessibilityLabel("Quick-select files")
         .pointingHandCursor()
     }
 
@@ -668,6 +689,7 @@ struct QuickCommitView: View {
                     .foregroundStyle(isChecked ? Palette.accent : Color.secondary)
             }
             .buttonStyle(.plain)
+            .accessibilityLabel(isChecked ? "Exclude \(file.fileName) from commit" : "Include \(file.fileName) in commit")
             .pointingHandCursor()
 
             FileStatusBadge(status: file.status)
@@ -699,7 +721,8 @@ struct QuickCommitView: View {
                         .background(Palette.critical.opacity(0.14), in: RoundedRectangle(cornerRadius: Radius.badge, style: .continuous))
                 }
                 .buttonStyle(.plain)
-                .help(file.status == .untracked ? "Delete untracked file (⌘⌫)" : "Discard changes (⌘⌫)")
+                .help(file.status == .untracked ? "Move untracked file to Trash (⌘⌫)" : "Discard changes (⌘⌫)")
+                .accessibilityLabel(file.status == .untracked ? "Move \(file.fileName) to Trash" : "Discard changes to \(file.fileName)")
                 .pointingHandCursor()
             } else if file.additions > 0 || file.deletions > 0 {
                 HStack(spacing: 3) {
@@ -772,7 +795,10 @@ struct QuickCommitView: View {
 
     private var discardConfirmButtonTitle: String {
         if pendingDiscardFiles.count == 1, pendingDiscardFiles[0].status == .untracked {
-            return "Delete File"
+            return "Move to Trash"
+        }
+        if !pendingDiscardFiles.isEmpty && pendingDiscardFiles.allSatisfy({ $0.status == .untracked }) {
+            return "Move to Trash"
         }
         return "Discard"
     }
@@ -781,11 +807,19 @@ struct QuickCommitView: View {
         guard let first = pendingDiscardFiles.first else { return "" }
         if pendingDiscardFiles.count == 1 {
             if first.status == .untracked {
-                return "“\(first.fileName)” is untracked and will be permanently deleted. This cannot be undone."
+                return "“\(first.fileName)” is untracked and will be moved to the Trash (or permanently deleted if Trash is unavailable)."
             }
             return "Changes to “\(first.fileName)” will be reverted. This cannot be undone."
         }
-        return "\(pendingDiscardFiles.count) files will be reverted or deleted. This cannot be undone."
+        let untrackedCount = pendingDiscardFiles.filter { $0.status == .untracked }.count
+        let trackedCount = pendingDiscardFiles.count - untrackedCount
+        if untrackedCount == pendingDiscardFiles.count {
+            return "\(untrackedCount) untracked files will be moved to the Trash (or permanently deleted if Trash is unavailable)."
+        }
+        if untrackedCount == 0 {
+            return "Changes to \(trackedCount) tracked files will be reverted. This cannot be undone."
+        }
+        return "Changes to \(trackedCount) tracked file\(trackedCount == 1 ? "" : "s") will be reverted (cannot be undone) and \(untrackedCount) untracked file\(untrackedCount == 1 ? "" : "s") will be moved to the Trash."
     }
 
     private var resizeDivider: some View {
@@ -796,6 +830,7 @@ struct QuickCommitView: View {
                 Color.clear
                     .frame(width: 9)
                     .contentShape(Rectangle())
+                    .columnResizeCursor()
                     .gesture(
                         DragGesture(minimumDistance: 1, coordinateSpace: .global)
                             .onChanged { drag in
@@ -984,6 +1019,7 @@ struct QuickCommitView: View {
         .fixedSize()
         .pointingHandCursor()
         .help("More actions: Commit & Push (⇧⌘↩), Undo Last Commit (⌥⌘Z)")
+        .accessibilityLabel("More commit actions")
     }
 
     @ViewBuilder
@@ -1069,6 +1105,7 @@ struct QuickCommitView: View {
         .keyboardShortcut("g", modifiers: [.command, .shift])
         .disabled(!model.isGenerating && !model.canGenerateMessage)
         .help(model.isGenerating ? "Cancel AI generation (⌘⇧G)" : "Generate commit message with AI (⌘⇧G)")
+        .accessibilityLabel(model.isGenerating ? "Cancel AI generation" : "Generate commit message with AI")
         .pointingHandCursor(model.isGenerating || model.canGenerateMessage)
     }
 }

@@ -4,6 +4,35 @@ All notable changes to Graph are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [1.3.0] - 2026-12-16
+
+### New
+
+- Read colour-coded diffs for 31 languages and formats, including Go, Rust, C/C++, C#, Java, Kotlin, Dart, Ruby, PHP, shell scripts, SQL and common configuration files.
+- See syntax colours inside HTML scripts and styles, Markdown code fences, Make recipes and Dockerfile shell commands.
+
+### Improved
+
+- Use a shared light and dark code palette with clearer colours for parameters, builtins, escapes, headings and links.
+- Recognise extensionless scripts and familiar filenames such as Dockerfile, Makefile, CMakeLists.txt and Gemfile.
+
+### Fixed
+
+- Highlight JSX and TSX tags, attributes and parameters correctly.
+- Keep syntax colours aligned after tabs and emoji, and detect the language of each side independently when comparing files with different extensions.
+- Keep neighbouring lines highlighted when a generated or minified line is too long to colour.
+
+## [1.2.2] - 2026-12-16
+
+### Features
+- Protect pinned tabs from close shortcuts and bulk close actions (ade189b)
+
+## [1.2.1] - 2026-12-16
+
+### Features
+- Add preview limits with show all toggles in sidebar (625f6d3)
+- Show available app update in sidebar (09707b9)
+
 ## [1.2.0] - 2026-12-16
 
 ### Features

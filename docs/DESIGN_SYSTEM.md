@@ -59,14 +59,14 @@ System text styles map onto it: `caption`/`caption2` → micro, `subheadline` �
 | Group | Tokens |
 |-------|--------|
 | Lanes | `lanes`, `lane(i)` (wraps) |
-| Change | `addition`, `deletion`, `modification`, `conflict`, `mergeOurs`, `mergeTheirs`, `accent` |
-| Change tints | `additionBG`, `deletionBG`, `modificationBG`, `conflictBG`, `conflictBGStrong`, `mergeOursBG`, `mergeTheirsBG`, `mergeOursHeaderBG`, `mergeTheirsHeaderBG`, `resolvedBG` (adaptive: restrained in dark) |
-| Syntax | `syntaxNSColor(_ token:)` (adaptive; `nil` for operators and punctuation = default text colour) |
+| Change | `addition`, `deletion`, `modification`, `conflict`, `mergeOurs`, `mergeTheirs`, `rebaseFixup`, `accent` |
+| Change tints | `additionBG`, `deletionBG`, `modificationBG`, `conflictBG`, `conflictBGStrong`, `mergeOursBG`, `mergeTheirsBG`, `mergeOursHeaderBG`, `mergeTheirsHeaderBG`, `resolvedBG`, `tagTint`, `tagBorder` (adaptive: restrained in dark) |
+| Syntax | `syntaxNSColor(_ token:)` (shared adaptive roles for every language; variables, operators, punctuation and plain text use the system label colour) |
 | Status | `info`, `positive`, `warning`, `critical` |
-| Drawn cells | `additionNS`, `deletionNS`, `modificationNS`, `conflictNS`, `nsColor(for: FileStatusCode)`: the same colours for CoreGraphics code |
+| Drawn cells | `additionNS`, `deletionNS`, `modificationNS`, `conflictNS`, `findMatchNS`, `findCurrentMatchNS`, `nsColor(for: FileStatusCode)`: the same colours for CoreGraphics code |
 | Subtle surfaces | `subtleFill`, `subtleHoverFill`, `subtleActiveFill`, `subtleStroke` (recessed hairline fills/borders on the continuous sheet without glass-on-glass) |
 | Visual canvas | `canvasDark`, `canvasLight`, `checkerLight`, `checkerDark` (opaque backdrops for image/SVG inspection) |
-| Other | `onFill` (text on a solid fill), `surface` (clear), `color(for: FileStatusCode)` |
+| Other | `onFill` (text on a solid fill), `surface` (clear), `glassRim` / `glassRimNS` (adaptive macOS 14–15 fallback border), `color(for: FileStatusCode)` |
 
 `accent` is the system accent colour (`Color.accentColor`); the app's AccentColor asset is empty on purpose, so never hard-code a brand hue.
 
@@ -94,6 +94,11 @@ the strip, never `withAnimation` around the state change); the repository conten
 Dragging a tab lifts it (slight scale, material and shadow) and it follows the pointer within its pinned or unpinned
 group while the tabs it passes slide aside; the order is committed on drop. Reduce Motion drops the scale and slides.
 (`Layout` is taken by SwiftUI's protocol.)
+
+Pinned tabs hide their close button and ignore ⌘W; File → Close Tab is disabled for the active pin.
+Close Other Tabs and Close Tabs to the Right skip pins. The context menu offers Unpin and Close Tab for
+explicit removal; reopening that tab restores it unpinned. Closing the window keeps pins in the saved session.
+Tabs for removed worktrees or submodules are still cleaned up even when pinned.
 
 Row actions: Changes rows reserve a leading `Sizing.rowButton` (24 pt) slot for a native staging
 checkbox. Its checkmark reflects the Git index. Keep the checkbox accessible and the file name,

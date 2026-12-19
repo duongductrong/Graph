@@ -67,6 +67,7 @@ extension RepositoryStore {
             return
         }
         sessionState.sidebar.expansion.branches = true
+        sessionState.sidebar.expansion.unlimitedLists.insert(.section(.branches))
         sidebarBatch.selectAll(picked.map { SidebarBatchKey(kind: .localBranch, value: $0.fullName) })
         info("Selected \(picked.count) \(SidebarBatchKind.localBranch.noun(picked.count)) merged into \(into). Default branches like main are left out.")
     }

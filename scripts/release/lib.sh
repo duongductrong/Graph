@@ -254,7 +254,12 @@ xcodeproj_in_sync() {
   (cd "$GRAPH_REPO_ROOT" && git ls-files -z --cached --others --exclude-standard -- \
     project.yml Graph AskpassHelper GraphCLI GraphTests Vendor Config Graph.xcodeproj |
     while IFS= read -r -d '' f; do [[ -e "$f" ]] && printf '%s\0' "$f"; done |
-    xargs -0 tar -cf - --) | tar -xf - -C "$copy" || rc=1
+    tar --null -T - -cf "$tmp/source.tar") || rc=1
+  # Use a seekable archive so the project check can copy the large native grammar sources
+  # without a producer/reader pipe closing before the archive has been fully written.
+  if ((rc == 0)); then
+    tar -xf "$tmp/source.tar" -C "$copy" || rc=1
+  fi
   if ((rc == 0)); then
     (cd "$copy" && xcodegen generate --quiet) >/dev/null 2>&1 &&
       # Compare as sorted lines: XcodeGen orders the two copy phases (graph-askpass, graph-cli)

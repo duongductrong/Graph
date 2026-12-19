@@ -29,6 +29,11 @@ struct CommitDetailView: View {
                 if !badges.isEmpty { refsRow }
                 Divider().opacity(0.6)
                 message
+                if commit.parents.count == 2 {
+                    Button("Review Merge Resolution…", systemImage: "arrow.triangle.merge") {
+                        store.presentMergeReview(.commit(commit.id))
+                    }.glassButtonStyle()
+                }
                 Divider().opacity(0.6)
                 fileSection
             }

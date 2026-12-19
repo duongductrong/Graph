@@ -1,0 +1,22 @@
+{
+  "name": "tree-sitter-make",
+  "title": "Make",
+  "module": "TreeSitterMake",
+  "repository": "tree-sitter-grammars/tree-sitter-make",
+  "ref": "v1.1.1",
+  "version": "1.1.1",
+  "license": "MIT",
+  "source_roots": [
+    "src"
+  ],
+  "query_roots": {
+    "queries": ""
+  },
+  "symbols": [
+    "tree_sitter_make"
+  ],
+  "sha256": "31affca06041623cfa5f6a728cb3f0f2a8eb7fd01607e1a2681ea1f318367211",
+  "query_overrides": {
+    "injections.scm": "queries/make-injections.scm"
+  }
+}

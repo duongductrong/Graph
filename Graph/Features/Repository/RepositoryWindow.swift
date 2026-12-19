@@ -532,6 +532,12 @@ private struct RepositoryPrompts: View {
             .sheet(item: $store.rebaseOntoRequest) { request in
                 RebaseOntoSheet(store: store, request: request)
             }
+            .sheet(item: $store.mergePreviewRequest) { request in
+                MergePreviewView(store: store, request: request)
+            }
+            .sheet(item: $store.mergeReviewRequest) { request in
+                MergeReviewView(repo: store.repo, source: request.source)
+            }
             .sheet(item: $store.interactiveRebaseRequest) { request in
                 InteractiveRebaseSheet(store: store, request: request)
             }

@@ -1,0 +1,19 @@
+{
+  "name": "tree-sitter-bash",
+  "title": "Bash",
+  "module": "TreeSitterBash",
+  "repository": "tree-sitter/tree-sitter-bash",
+  "ref": "v0.25.1",
+  "version": "0.25.1",
+  "license": "MIT",
+  "source_roots": [
+    "src"
+  ],
+  "query_roots": {
+    "queries": ""
+  },
+  "symbols": [
+    "tree_sitter_bash"
+  ],
+  "sha256": "2e785a761225b6c433410ef9c7b63cfb0a4e83a35a19e0f2aec140b42c06b52d"
+}

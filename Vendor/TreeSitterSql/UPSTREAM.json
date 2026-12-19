@@ -1,0 +1,21 @@
+{
+  "name": "tree-sitter-sql",
+  "title": "SQL",
+  "module": "TreeSitterSql",
+  "repository": "DerekStride/tree-sitter-sql",
+  "ref": "v0.3.13",
+  "version": "0.3.13",
+  "license": "MIT",
+  "source_roots": [
+    "src"
+  ],
+  "query_roots": {
+    "queries": ""
+  },
+  "symbols": [
+    "tree_sitter_sql"
+  ],
+  "generate": "0.25.10",
+  "sha256": "591b4744bbb35a6e2b18c6530658c7eaf9e25ccef4d76f1198a96dc12453b748",
+  "generated_sha256": "57daca178ad21323b997f2fac134163b5740da86629f7f3045364d9483586f54"
+}

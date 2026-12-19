@@ -44,7 +44,7 @@ struct DesignSystemView: View {
             }
         }
         .frame(minWidth: 720, minHeight: 560)
-        .background(.background)
+        .background(Palette.surface)
     }
 
     // MARK: Tokens
@@ -89,6 +89,9 @@ struct DesignSystemView: View {
                 swatch("Conflict strong", Palette.conflict, Palette.conflictBGStrong)
                 swatch("Merge A (Ours)", Palette.mergeOurs, Palette.mergeOursBG)
                 swatch("Merge B (Theirs)", Palette.mergeTheirs, Palette.mergeTheirsBG)
+                swatch("Rebase Fixup", Palette.rebaseFixup, nil)
+                swatch("Tag", Palette.conflict, Palette.tagTint)
+                swatch("Glass Rim", Palette.glassRim, nil)
                 swatch("Accent", Palette.accent, nil)
             }
         }

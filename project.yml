@@ -7,8 +7,8 @@ options:
 settings:
   base:
     SWIFT_VERSION: "5.0"
-    MARKETING_VERSION: "1.2.0"
-    CURRENT_PROJECT_VERSION: "5"
+    MARKETING_VERSION: "1.3.0"
+    CURRENT_PROJECT_VERSION: "8"
     DEVELOPMENT_TEAM: ""
     CODE_SIGN_STYLE: Automatic
     CODE_SIGN_IDENTITY: "-"
@@ -30,6 +30,58 @@ packages:
     from: 0.23.2
   TreeSitterJavaScript:
     path: Vendor/TreeSitterJavaScript
+  TreeSitterC:
+    path: Vendor/TreeSitterC
+  TreeSitterCPP:
+    path: Vendor/TreeSitterCPP
+  TreeSitterCSharp:
+    path: Vendor/TreeSitterCSharp
+  TreeSitterGo:
+    path: Vendor/TreeSitterGo
+  TreeSitterRust:
+    path: Vendor/TreeSitterRust
+  TreeSitterJava:
+    path: Vendor/TreeSitterJava
+  TreeSitterKotlin:
+    path: Vendor/TreeSitterKotlin
+  TreeSitterRuby:
+    path: Vendor/TreeSitterRuby
+  TreeSitterPHP:
+    path: Vendor/TreeSitterPHP
+  TreeSitterLua:
+    path: Vendor/TreeSitterLua
+  TreeSitterBash:
+    path: Vendor/TreeSitterBash
+  TreeSitterHTML:
+    path: Vendor/TreeSitterHTML
+  TreeSitterCSS:
+    path: Vendor/TreeSitterCSS
+  TreeSitterJSON:
+    path: Vendor/TreeSitterJSON
+  TreeSitterYAML:
+    path: Vendor/TreeSitterYAML
+  TreeSitterTOML:
+    path: Vendor/TreeSitterTOML
+  TreeSitterXML:
+    path: Vendor/TreeSitterXML
+  TreeSitterSql:
+    path: Vendor/TreeSitterSql
+  TreeSitterMarkdown:
+    path: Vendor/TreeSitterMarkdown
+  TreeSitterDockerfile:
+    path: Vendor/TreeSitterDockerfile
+  TreeSitterObjc:
+    path: Vendor/TreeSitterObjc
+  TreeSitterDart:
+    path: Vendor/TreeSitterDart
+  TreeSitterHCL:
+    path: Vendor/TreeSitterHCL
+  TreeSitterMake:
+    path: Vendor/TreeSitterMake
+  TreeSitterCmake:
+    path: Vendor/TreeSitterCmake
+  TreeSitterScala:
+    path: Vendor/TreeSitterScala
 targets:
   Graph:
     type: application
@@ -55,6 +107,32 @@ targets:
       - package: TreeSitterPython
       - package: TreeSitterTypeScript
       - package: TreeSitterJavaScript
+      - package: TreeSitterC
+      - package: TreeSitterCPP
+      - package: TreeSitterCSharp
+      - package: TreeSitterGo
+      - package: TreeSitterRust
+      - package: TreeSitterJava
+      - package: TreeSitterKotlin
+      - package: TreeSitterRuby
+      - package: TreeSitterPHP
+      - package: TreeSitterLua
+      - package: TreeSitterBash
+      - package: TreeSitterHTML
+      - package: TreeSitterCSS
+      - package: TreeSitterJSON
+      - package: TreeSitterYAML
+      - package: TreeSitterTOML
+      - package: TreeSitterXML
+      - package: TreeSitterSql
+      - package: TreeSitterMarkdown
+      - package: TreeSitterDockerfile
+      - package: TreeSitterObjc
+      - package: TreeSitterDart
+      - package: TreeSitterHCL
+      - package: TreeSitterMake
+      - package: TreeSitterCmake
+      - package: TreeSitterScala
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.trongduong.graph
