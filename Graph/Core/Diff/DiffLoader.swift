@@ -264,19 +264,23 @@ enum DiffLoader {
         return s.replacingOccurrences(of: "\t", with: String(repeating: " ", count: max(1, tabWidth)))
     }
 
-    /// Expresses a pair of sides as a git `DiffSource` when possible (for the large-file fallback).
+    /// Expresses a pair of sides as a git `DiffSource` when possible (for the large-file fallback, including renames).
     static func gitSource(a: DiffSide, b: DiffSide) -> DiffSource? {
         switch (a.revision, b.revision) {
         case (.tree, _), (_, .tree), (.blob, _), (_, .blob): return .snapshots(a: a, b: b)
         default: break
         }
-        guard a.path == b.path else { return nil }
         switch (a.revision, b.revision) {
-        case (.index, .workingTree): return .workingTree(path: b.path)
-        case (.commit, .index): return .staged(path: b.path)
-        case (.commit(let x), .commit(let y)): return .compare(a: x, b: y, path: b.path)
-        case (.empty, .commit(let y)): return .commit(sha: y, path: b.path)
-        default: return nil
+        case (.index, .workingTree) where a.path == b.path:
+            return .workingTree(path: b.path)
+        case (.commit, .index) where a.path == b.path:
+            return .staged(path: b.path)
+        case (.commit(let x), .commit(let y)):
+            return .compare(a: x, b: y, path: b.path, oldPath: a.path == b.path ? nil : a.path)
+        case (.empty, .commit(let y)) where a.path == b.path:
+            return .commit(sha: y, path: b.path)
+        default:
+            return nil
         }
     }
 
