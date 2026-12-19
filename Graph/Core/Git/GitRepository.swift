@@ -1005,8 +1005,12 @@ struct GitRepository: Sendable {
             let parents = try await commit(sha)?.parents ?? []
             if let p = parents.first { args += [p, sha, "--", path] }
             else { args = ["show", "--format=", "--no-color", "-U\(context)", sha, "--", path] }
-        case .compare(let a, let b, let path, _):
-            args += [a, b, "--", path]
+        case .compare(let a, let b, let path, let oldPath):
+            if let oldPath, oldPath != path {
+                args += ["\(a):\(oldPath)", "\(b):\(path)"]
+            } else {
+                args += [a, b, "--", path]
+            }
         case .snapshots(let a, let b):
             return try await snapshotDiffText(a: a, b: b, context: context, ignoreWhitespace: ignoreWhitespace)
         }

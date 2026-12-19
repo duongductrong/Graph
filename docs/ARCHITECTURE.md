@@ -55,10 +55,8 @@ App  →  Features  →  Components  →  DesignSystem
 The Debug-only catalogue (`Features/DesignSystem`) is the one exception to the feature-isolation rule: it renders `RefBadgeView` (History) and `ToastView` (Repository) to show them. Do not take it as precedent.
 
 Git execution, parsing, merge inspection and graph layout in `Core/` use Foundation and non-UI
-system libraries such as CryptoKit. Keep this logic independent of views. Existing platform helpers
-`Core/System/QuickLaunch.swift` and `Core/Settings/AppearancePreferences.swift` import UI frameworks;
-they are not dependencies of the inspection engine. If two features need the same view,
-promote it to `Components/`; if they need the same logic, promote it to `Core/`.
+system libraries such as CryptoKit. Keep this logic independent of views and UI frameworks. If two
+features need the same view, promote it to `Components/`; if they need the same logic, promote it to `Core/`.
 
 ## State
 
