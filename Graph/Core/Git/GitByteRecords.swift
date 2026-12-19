@@ -10,7 +10,8 @@ struct GitByteRecords {
 
     init(_ data: Data, context: String) throws {
         guard data.isEmpty || data.last == 0 else { throw GitInspectionError.invalidOutput(context) }
-        values = data.isEmpty ? [] : data.split(separator: 0, omittingEmptySubsequences: false).dropLast().map(Data.init)
+        // Split the bytes as an Array: `Data.split` is ambiguous between Sequence and Collection on Xcode 26.4.
+        values = data.isEmpty ? [] : [UInt8](data).split(separator: 0, omittingEmptySubsequences: false).dropLast().map { Data($0) }
     }
 
     mutating func next(_ context: String) throws -> Data {
