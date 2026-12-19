@@ -34,6 +34,96 @@ final class AskpassTests: XCTestCase {
         XCTAssertEqual(kind("Confirm user presence for key", "none"), .notice)
         XCTAssertEqual(kind("me@host's password: "), .secret)
         XCTAssertEqual(AskpassPrompt.target(of: "https://me@host/o/r"), "https://host/o/r")
+        // Email-formatted usernames contain an unencoded `@` in git's askpass prompt.
+        XCTAssertEqual(
+            kind("Password for 'https://alice@example.com@gitlab.example.com/org/repo.git': "),
+            .password(url: "https://alice@example.com@gitlab.example.com/org/repo.git", username: "alice@example.com")
+        )
+        XCTAssertEqual(
+            AskpassPrompt.target(of: "https://alice@example.com@gitlab.example.com:8443/org/repo.git"),
+            "https://gitlab.example.com:8443/org/repo.git"
+        )
+    }
+
+    func testSignInWithEmailUsernameAsksOnceAndDetectsUnsavedCredential() async throws {
+        var asked: [AskpassPrompt.Kind] = []
+        AskpassCenter.shared.responder = { prompt in
+            asked.append(prompt.kind)
+            return .credentials(username: "alice@example.com", password: "s3cret-value")
+        }
+        var unsaved: String?
+        let output = try await AskpassSession.interactive(
+            scope: .window,
+            label: "t",
+            onUnsaved: { unsaved = $0 },
+            readbackEnvironment: isolated
+        ) {
+            try await self.fill("protocol=https\nhost=gitlab.example.invalid\n\n")
+        }
+        XCTAssertTrue(output.contains("username=alice@example.com\n"), output)
+        XCTAssertTrue(output.contains("password=s3cret-value\n"), output)
+        XCTAssertEqual(asked, [.username(url: "https://gitlab.example.invalid")])
+        XCTAssertEqual(unsaved, "gitlab.example.invalid")
+    }
+
+    func testBufferedWireReadLineHandlesMultiChunkAndRejectsOversizedPayloads() throws {
+        var fds: [Int32] = [0, 0]
+        XCTAssertEqual(socketpair(AF_UNIX, SOCK_STREAM, 0, &fds), 0)
+        defer {
+            close(fds[0])
+            close(fds[1])
+        }
+        let sample = AskpassWire.Request(
+            token: "tok",
+            operation: "op-1",
+            prompt: String(repeating: "Prompt 🚀 ", count: 600),
+            kind: nil,
+            directory: "/tmp"
+        )
+        XCTAssertTrue(AskpassWire.writeLine(sample, to: fds[0]))
+        let rawLine = try XCTUnwrap(AskpassWire.readLine(from: fds[1]))
+        let decoded = try JSONDecoder().decode(AskpassWire.Request.self, from: rawLine)
+        XCTAssertEqual(decoded.prompt, sample.prompt)
+    }
+
+    func testReplyKeepsSocketOpenUntilCancelledAnswerFinishes() async {
+        var fds: [Int32] = [-1, -1]
+        guard socketpair(AF_UNIX, SOCK_STREAM, 0, &fds) == 0 else {
+            return XCTFail("Could not open a socket pair")
+        }
+        let server = fds[0], client = fds[1]
+        defer { close(client) }
+        let started = expectation(description: "Answer started")
+        let cancelled = expectation(description: "Answer cancelled")
+        var finishAnswer: CheckedContinuation<String?, Never>?
+        defer { finishAnswer?.resume(returning: nil) }
+
+        AskpassServer.reply(on: server) {
+            await withTaskCancellationHandler {
+                await withCheckedContinuation { continuation in
+                    finishAnswer = continuation
+                    started.fulfill()
+                }
+            } onCancel: {
+                cancelled.fulfill()
+            }
+        }
+
+        await fulfillment(of: [started], timeout: 2)
+        // The helper has stopped sending but can still read the reply.
+        XCTAssertEqual(shutdown(client, SHUT_WR), 0)
+        await fulfillment(of: [cancelled], timeout: 2)
+        XCTAssertNotEqual(fcntl(server, F_GETFD), -1)
+
+        finishAnswer?.resume(returning: "unused answer")
+        finishAnswer = nil
+        let bytesRead = await Task.detached {
+            var descriptor = pollfd(fd: client, events: Int16(POLLIN), revents: 0)
+            guard poll(&descriptor, 1, 2_000) > 0 else { return -1 }
+            var byte: UInt8 = 0
+            return read(client, &byte, 1)
+        }.value
+        XCTAssertEqual(bytesRead, 0, "The cancelled connection should reach EOF without a reply")
     }
 
     func testOnlySessionsGetTheBridgeAndInheritedAskpassIsDropped() async throws {

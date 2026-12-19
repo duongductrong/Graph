@@ -15,6 +15,7 @@ struct InlineCommitDetailCallbacks {
     let onOpenFileDiff: (String, String) -> Void
     let onToggleFilesViewMode: () -> Void
     let onSwitchToRightPanel: () -> Void
+    var onReviewMerge: () -> Void = {}
 }
 
 // MARK: - Unified Liquid Glass Expanded Commit Cell (Pure AppKit)
@@ -27,7 +28,7 @@ final class InlineCommitDetailCellView: NSView {
     static let reuseIdentifier = NSUserInterfaceItemIdentifier("InlineCommitDetailCell")
 
     private static let cardInsetX: CGFloat = 6
-    private static let cardTopInset: CGFloat = 2
+    static let cardTopInset: CGFloat = 2
     private static let cardBottomInset: CGFloat = 6
     private static let fileRowHeight: CGFloat = 24
     private static let rightHeaderHeight: CGFloat = 28
@@ -63,6 +64,7 @@ final class InlineCommitDetailCellView: NSView {
 
     private let actionCapsule = FlippedContainerView()
     private let copyButton: RowControlButton
+    private let reviewMergeButton: RowControlButton
     private let viewModeButton: RowControlButton
     private let rightPanelButton: RowControlButton
     private let closeButton: RowControlButton
@@ -85,6 +87,7 @@ final class InlineCommitDetailCellView: NSView {
         let iconFont = NSFont.systemFont(ofSize: AppFont.control.size, weight: .regular)
         let closeFont = NSFont.systemFont(ofSize: AppFont.heading.size, weight: .regular)
         copyButton = RowControlButton(title: "", symbol: "doc.on.doc", font: iconFont, symbolWeight: .regular, color: .tertiaryLabelColor)
+        reviewMergeButton = RowControlButton(title: "", symbol: "arrow.triangle.merge", font: iconFont, symbolWeight: .regular, color: .tertiaryLabelColor)
         viewModeButton = RowControlButton(title: "", symbol: CommitFilesViewMode.tree.symbol, font: iconFont, symbolWeight: .regular, color: .tertiaryLabelColor)
         rightPanelButton = RowControlButton(title: "", symbol: "sidebar.right", font: iconFont, symbolWeight: .regular, color: .tertiaryLabelColor)
         closeButton = RowControlButton(title: "", symbol: "xmark.circle.fill", font: closeFont, symbolWeight: .regular, color: .tertiaryLabelColor)
@@ -151,12 +154,14 @@ final class InlineCommitDetailCellView: NSView {
 
         // Floating Liquid Glass action capsule
         rightContainer.addSubview(actionCapsule)
-        for btn in [copyButton, viewModeButton, rightPanelButton, closeButton] {
+        for btn in [reviewMergeButton, copyButton, viewModeButton, rightPanelButton, closeButton] {
             btn.hoverColor = .labelColor
             btn.target = self
             actionCapsule.addSubview(btn)
         }
         copyButton.action = #selector(handleCopySHA)
+        reviewMergeButton.action = #selector(handleReviewMerge)
+        reviewMergeButton.toolTip = "Review Merge Resolution…"
         copyButton.toolTip = "Copy Commit SHA (⇧⌘C)"
 
         viewModeButton.action = #selector(handleToggleViewMode)
@@ -240,6 +245,7 @@ final class InlineCommitDetailCellView: NSView {
         let filesChanged = self.filesState != filesState || self.filesViewMode != filesViewMode
 
         currentCommitID = row.id
+        reviewMergeButton.isHidden = row.commit.parents.count != 2
         currentRow = row
         self.columns = columns
         self.filesState = filesState
@@ -389,7 +395,7 @@ final class InlineCommitDetailCellView: NSView {
         // 5. Right pane header: title + stats on left, floating Liquid Glass action capsule on right.
         let topPad: CGFloat = 8
         let rightHeaderH = Self.rightHeaderHeight
-        let capsuleButtons = [copyButton, viewModeButton, rightPanelButton, closeButton]
+        let capsuleButtons = [reviewMergeButton, copyButton, viewModeButton, rightPanelButton, closeButton].filter { !$0.isHidden }
         let btnW: CGFloat = 22
         let btnH: CGFloat = 22
         let capsulePadX: CGFloat = 0
@@ -458,6 +464,8 @@ final class InlineCommitDetailCellView: NSView {
     }
 
     // MARK: Actions
+
+    @objc private func handleReviewMerge() { callbacks?.onReviewMerge() }
 
     @objc private func handleClose() {
         callbacks?.onClose()

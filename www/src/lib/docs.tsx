@@ -224,6 +224,11 @@ function History() {
         Choose how many commits to load under <strong>Settings → Commit Graph</strong>.
       </p>
       <p>
+        Right-click a branch badge to copy its name or the full commit SHA, check out the branch,
+        compare it with HEAD, or run other branch actions. A remote pill such as <code>origin</code>{' '}
+        opens the menu for that remote branch.
+      </p>
+      <p>
         Select a commit to see its details. They appear in a right panel by default, or inline under
         the commit if you pick <strong>Inline</strong> in Settings or in the View menu.
       </p>

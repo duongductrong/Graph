@@ -1,0 +1,22 @@
+{
+  "name": "tree-sitter-kotlin",
+  "title": "Kotlin",
+  "module": "TreeSitterKotlin",
+  "repository": "fwcd/tree-sitter-kotlin",
+  "ref": "0.3.8",
+  "version": "0.3.8",
+  "license": "MIT and Apache-2.0",
+  "source_roots": [
+    "src"
+  ],
+  "query_roots": {
+    "queries": ""
+  },
+  "symbols": [
+    "tree_sitter_kotlin"
+  ],
+  "sha256": "7dd60975786bf9cb4be6a5176f5ccb5fed505f9929a012da30762505b1015669",
+  "additional_licenses": {
+    "LICENSE-QUERIES": "licenses/nvim-treesitter.txt"
+  }
+}

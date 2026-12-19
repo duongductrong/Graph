@@ -667,6 +667,7 @@ struct CommitGraphView: View {
                 showDetachConfirm = true
             },
             onCheckoutBadge: { checkout($0, on: $1) },
+            onBranchBadgeAction: { performBranchBadgeAction($0, on: $1) },
             onCreateBranch: { prompt(.branch, $0) },
             onCreateTag: { prompt(.tag, $0) },
             onCherryPick: { commit in
@@ -677,6 +678,7 @@ struct CommitGraphView: View {
                 let sha = commit.id
                 run("Reverting…", success: "Reverted \(commit.shortID)") { try await $0.revert(sha) }
             },
+            onReviewMerge: { store.presentMergeReview(.commit($0.id)) },
             onReset: { commit, mode in
                 Task { await store.reset(to: commit.id, mode: mode) }
             },
@@ -826,6 +828,46 @@ struct CommitGraphView: View {
             showDetachConfirm = true
         case .head:
             break
+        }
+    }
+
+    private func performBranchBadgeAction(_ action: BranchBadgeAction, on branch: GitRef) {
+        guard let ref = store.refs.first(where: { $0.id == branch.id }) else { return }
+        let name = ref.name
+        switch action {
+        case .checkout:
+            if ref.kind == .remoteBranch {
+                Task { await store.checkoutRemoteBranch(ref) }
+            } else if !ref.isCurrent {
+                Task { await store.checkout(.local(name)) }
+            }
+        case .worktree:
+            if ref.kind == .remoteBranch {
+                store.reviewInNewWorktree(ref)
+            } else if ref.isCheckedOutElsewhere, let path = ref.worktreePath {
+                store.openWorktree(at: path)
+            } else if !ref.isCurrent {
+                store.presentNewWorktree(.branch(name))
+            }
+        case .merge:
+            guard !ref.isCurrent else { return }
+            Task { await store.merge(name) }
+        case .previewMerge:
+            store.presentMergePreview(source: ref.fullName)
+        case .rebase:
+            guard !ref.isCurrent else { return }
+            Task { await store.rebase(onto: name) }
+        case .compare:
+            guard let head = store.headSHA else { return }
+            store.openCompare(baseRef: ref.fullName, baseLabel: name, targetRef: "HEAD",
+                              targetLabel: store.status.branch ?? String(head.prefix(8)), mode: .threeDot)
+        case .rename:
+            store.presentRenameBranch(ref)
+        case .push:
+            Task { await store.push(setUpstream: name) }
+        case .delete:
+            guard !ref.isCurrent, !ref.isCheckedOutElsewhere else { return }
+            store.branchToDelete = ref
         }
     }
 
@@ -1060,11 +1102,13 @@ private struct SidebarSelectionWatcher: View {
 /// hundreds of SwiftUI `Button`s inside a `Menu` on every tab switch or ref reload.
 private struct BranchFilterMenu: View {
     let store: RepositoryStore
+    @State private var searching = false
 
     var body: some View {
         let isFiltered = store.branchFilter != nil
         Button {
-            presentMenu()
+            if store.sidebarRefs.locals.count > RefNameList.menuLimit { searching = true }
+            else { presentMenu() }
         } label: {
             HStack(spacing: Spacing.s) {
                 Image(systemName: "arrow.triangle.branch")
@@ -1088,6 +1132,13 @@ private struct BranchFilterMenu: View {
         .buttonStyle(.plain)
         .fixedSize()
         .pointingHandCursor()
+        .popover(isPresented: $searching) {
+            RefNameList(names: store.sidebarRefs.locals.map(\.ref.name), selected: store.branchFilter,
+                        clearTitle: "All Branches") { name in
+                store.branchFilter = name
+                searching = false
+            }
+        }
         .help("Filter by branch")
     }
 

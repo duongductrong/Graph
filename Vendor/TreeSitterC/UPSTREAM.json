@@ -1,0 +1,19 @@
+{
+  "name": "tree-sitter-c",
+  "title": "C",
+  "module": "TreeSitterC",
+  "repository": "tree-sitter/tree-sitter-c",
+  "ref": "v0.24.2",
+  "version": "0.24.2",
+  "license": "MIT",
+  "source_roots": [
+    "src"
+  ],
+  "query_roots": {
+    "queries": ""
+  },
+  "symbols": [
+    "tree_sitter_c"
+  ],
+  "sha256": "2eeb4db31f8fa0865e45488503d13403923bcb485a1bdb637abff8c42dd97364"
+}

@@ -1,0 +1,20 @@
+{
+  "name": "tree-sitter-xml",
+  "title": "XML",
+  "module": "TreeSitterXML",
+  "repository": "tree-sitter-grammars/tree-sitter-xml",
+  "ref": "v0.7.0",
+  "version": "0.7.0",
+  "license": "MIT",
+  "source_roots": [
+    "xml/src",
+    "common"
+  ],
+  "query_roots": {
+    "queries/xml": ""
+  },
+  "symbols": [
+    "tree_sitter_xml"
+  ],
+  "sha256": "4330a6b3685c2f66d108e1df0448eb40c468518c3a66f2c1607a924c262a3eb9"
+}

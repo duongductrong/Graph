@@ -61,7 +61,7 @@ System text styles map onto it: `caption`/`caption2` → micro, `subheadline` �
 | Lanes | `lanes`, `lane(i)` (wraps) |
 | Change | `addition`, `deletion`, `modification`, `conflict`, `mergeOurs`, `mergeTheirs`, `rebaseFixup`, `accent` |
 | Change tints | `additionBG`, `deletionBG`, `modificationBG`, `conflictBG`, `conflictBGStrong`, `mergeOursBG`, `mergeTheirsBG`, `mergeOursHeaderBG`, `mergeTheirsHeaderBG`, `resolvedBG`, `tagTint`, `tagBorder` (adaptive: restrained in dark) |
-| Syntax | `syntaxNSColor(_ token:)` (adaptive; `nil` for operators and punctuation = default text colour) |
+| Syntax | `syntaxNSColor(_ token:)` (shared adaptive roles for every language; variables, operators, punctuation and plain text use the system label colour) |
 | Status | `info`, `positive`, `warning`, `critical` |
 | Drawn cells | `additionNS`, `deletionNS`, `modificationNS`, `conflictNS`, `findMatchNS`, `findCurrentMatchNS`, `nsColor(for: FileStatusCode)`: the same colours for CoreGraphics code |
 | Other | `onFill` (text on a solid fill), `surface` (clear), `glassRim` / `glassRimNS` (adaptive macOS 14–15 fallback border), `color(for: FileStatusCode)` |
@@ -93,9 +93,15 @@ Dragging a tab lifts it (slight scale, material and shadow) and it follows the p
 group while the tabs it passes slide aside; the order is committed on drop. Reduce Motion drops the scale and slides.
 (`Layout` is taken by SwiftUI's protocol.)
 
-Row actions: the stage / unstage button on a hovered change row is a `rowButton` (24 pt) glass square with
-`Radius.control` corners and a bold `.body` glyph. It is not a `glassButtonStyle` capsule, which sizes itself to the glyph
-and turns "minus" into a sliver. Rows reserve that height, so hovering never moves the list.
+Pinned tabs hide their close button and ignore ⌘W; File → Close Tab is disabled for the active pin.
+Close Other Tabs and Close Tabs to the Right skip pins. The context menu offers Unpin and Close Tab for
+explicit removal; reopening that tab restores it unpinned. Closing the window keeps pins in the saved session.
+Tabs for removed worktrees or submodules are still cleaned up even when pinned.
+
+Row actions: Changes rows reserve a leading `Sizing.rowButton` (24 pt) slot for a native staging
+checkbox. Its checkmark reflects the Git index. Keep the checkbox accessible and the file name,
+status badge, and counts aligned in both sections. The glass square remains available for icon
+actions that use `glassSquare`.
 
 ## Surfaces: `Surface.swift`
 

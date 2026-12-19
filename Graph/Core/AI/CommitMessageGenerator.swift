@@ -221,8 +221,8 @@ struct CommitContext: Sendable {
             let sorted = onlyPaths.sorted()
             diff = try await repo.raw(["diff", "--no-ext-diff", "--"] + sorted)
             stat = try await repo.raw(["diff", "--no-ext-diff", "--stat=120", "--"] + sorted)
-            let others = try await repo.raw(["ls-files", "--others", "--exclude-standard"])
-            untracked = others.split(separator: "\n").map(String.init).filter { onlyPaths.contains($0) }
+            let others = try await repo.raw(["ls-files", "-z", "--others", "--exclude-standard"])
+            untracked = others.split(separator: "\0").map(String.init).filter { onlyPaths.contains($0) }
             if diff.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && untracked.isEmpty {
                 throw CommitMessageError.nothingToDescribe
             }
@@ -233,8 +233,8 @@ struct CommitContext: Sendable {
                 source = .unstaged
                 diff = try await repo.raw(["diff", "--no-ext-diff"])
                 stat = try await repo.raw(["diff", "--no-ext-diff", "--stat=120"])
-                let others = try await repo.raw(["ls-files", "--others", "--exclude-standard"])
-                untracked = others.split(separator: "\n").map(String.init)
+                let others = try await repo.raw(["ls-files", "-z", "--others", "--exclude-standard"])
+                untracked = others.split(separator: "\0").map(String.init)
                 if diff.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && untracked.isEmpty {
                     throw CommitMessageError.nothingToDescribe
                 }

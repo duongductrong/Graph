@@ -1,0 +1,19 @@
+name: Documentation issue
+description: Flag missing, incorrect, or unclear Graph documentation.
+labels: [documentation]
+body:
+  - type: input
+    id: location
+    attributes:
+      label: Page or topic
+      description: Link to the page or name the topic you expected to find.
+    validations:
+      required: true
+
+  - type: textarea
+    id: feedback
+    attributes:
+      label: What needs to change?
+      description: Describe what is missing or unclear and, if you have a suggestion, what the documentation should say.
+    validations:
+      required: true

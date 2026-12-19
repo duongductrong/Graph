@@ -13,6 +13,7 @@ final class AppUpdater: NSObject {
     private(set) var canCheckForUpdates = false
     private(set) var automaticallyChecksForUpdates = false
     private(set) var lastUpdateCheckDate: Date?
+    private var availableUpdate: SUAppcastItem?
 
     /// False in development builds and in builds made before the update feed was set up.
     let isAvailable: Bool
@@ -56,6 +57,14 @@ final class AppUpdater: NSObject {
         controller?.updater.checkForUpdates()
     }
 
+    func availableVersion(for channel: UpdateChannel) -> String? {
+        guard let availableUpdate else { return nil }
+        if let updateChannel = availableUpdate.channel, !channel.allowedChannels.contains(updateChannel) {
+            return nil
+        }
+        return availableUpdate.displayVersionString
+    }
+
     func setAutomaticallyChecksForUpdates(_ value: Bool) {
         controller?.updater.automaticallyChecksForUpdates = value
     }
@@ -64,5 +73,20 @@ final class AppUpdater: NSObject {
 extension AppUpdater: SPUUpdaterDelegate {
     func allowedChannels(for updater: SPUUpdater) -> Set<String> {
         UpdateChannel.current().allowedChannels
+    }
+
+    func updater(_ updater: SPUUpdater, didFindValidUpdate item: SUAppcastItem) {
+        availableUpdate = item.isInformationOnlyUpdate ? nil : item
+    }
+
+    func updaterDidNotFindUpdate(_ updater: SPUUpdater) {
+        availableUpdate = nil
+    }
+
+    func updater(_ updater: SPUUpdater, userDidMake choice: SPUUserUpdateChoice,
+                 forUpdate item: SUAppcastItem, state: SPUUserUpdateState) {
+        if choice == .skip, availableUpdate?.versionString == item.versionString {
+            availableUpdate = nil
+        }
     }
 }

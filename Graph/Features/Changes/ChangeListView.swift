@@ -2,7 +2,6 @@ import SwiftUI
 import AppKit
 
 struct ChangeListActions {
-    var toggle: (FileChange) -> Void
     var stage: ([FileChange]) -> Void
     var unstage: ([FileChange]) -> Void
     var discard: ([FileChange]) -> Void
@@ -43,7 +42,15 @@ struct ChangeListView: NSViewRepresentable {
     /// Changes whenever `index` was rebuilt.
     let version: Int
     @Binding var selection: Set<String>
+    var stagingPaths: Set<String> = []
+    var isUpdatingIndex = false
     let actions: ChangeListActions
+
+    private var canStageAll: Bool { !isUpdatingIndex && stagingPaths.isEmpty }
+
+    private func canToggle(_ change: FileChange) -> Bool {
+        !isUpdatingIndex && !stagingPaths.contains(change.path)
+    }
 
     func makeCoordinator() -> Coordinator { Coordinator(self) }
 
@@ -104,13 +111,6 @@ struct ChangeListView: NSViewRepresentable {
         private var isApplying = false
         private var isRestoringScroll = false
         private var menuActions: [() -> Void] = []
-        private var hoveredID: String?
-        /// The one Stage / Unstage button, moved to whichever row is hovered.
-        private lazy var hoverButton: ChangeStageButtonView = {
-            let view = ChangeStageButtonView()
-            view.frame.size = CGSize(width: Sizing.rowButton, height: Sizing.rowButton)
-            return view
-        }()
 
         init(_ parent: ChangeListView) { self.parent = parent }
 
@@ -126,19 +126,17 @@ struct ChangeListView: NSViewRepresentable {
             menu.delegate = self
             menu.autoenablesItems = false
             table.menu = menu
-            table.onHover = { [weak self] row in self?.hover(row) }
             table.onSpace = { [weak self] in self?.toggleSelection() ?? false }
             table.onReturn = { [weak self] in self?.activateSelection() ?? false }
             table.onCommandDelete = { [weak self] in self?.discardSelection() ?? false }
             scrollView.contentView.postsBoundsChangedNotifications = true
             boundsObserver = NotificationCenter.default.addObserver(
                 forName: NSView.boundsDidChangeNotification, object: scrollView.contentView, queue: .main
-            ) { [weak self, weak table] _ in
+            ) { [weak self] _ in
                 MainActor.assumeIsolated {
                     if let self, !self.isRestoringScroll, let clip = self.scrollView?.contentView {
                         self.parent.scrollOffset?.y = max(0, clip.bounds.origin.y)
                     }
-                    table?.refreshHover()
                 }
             }
         }
@@ -172,6 +170,7 @@ struct ChangeListView: NSViewRepresentable {
             if repoChanged, let clip = scrollView?.contentView, !isRestoringScroll {
                 previousScroll?.y = max(0, clip.bounds.origin.y)
             }
+            let stagingChanged = parent.stagingPaths != new.stagingPaths || parent.isUpdatingIndex != new.isUpdatingIndex
             parent = new
             repoID = new.repoID
             guard let table else { return }
@@ -184,18 +183,15 @@ struct ChangeListView: NSViewRepresentable {
                 index = new.index
                 version = new.version
                 if !repoChanged && !initialLoad && old.hasSameStructure(as: index) {
-                    table.enumerateAvailableRowViews { [weak self] rowView, row in
-                        guard let self, let view = rowView.view(atColumn: 0) as? NSView else { return }
-                        self.configure(view, row: row)
-                    }
+                    configureVisibleRows()
                 } else {
-                    hover(nil)
                     table.reloadData()
                     if repoChanged || initialLoad {
                         restoreSavedScrollOffset()
                     }
                 }
-                table.refreshHover()
+            } else if stagingChanged {
+                configureVisibleRows()
             }
 
             let wanted = index.rowIndexes(of: new.selection)
@@ -231,20 +227,30 @@ struct ChangeListView: NSViewRepresentable {
             return view
         }
 
+        private func configureVisibleRows() {
+            table?.enumerateAvailableRowViews { [weak self] rowView, row in
+                guard let view = rowView.view(atColumn: 0) as? NSView else { return }
+                self?.configure(view, row: row)
+            }
+        }
+
         private func configure(_ view: NSView, row: Int) {
             switch index.rows[row] {
             case .header(let section, let count):
-                (view as? ChangeHeaderCellView)?.configure(section: section, count: count) { [weak self] in
+                (view as? ChangeHeaderCellView)?.configure(section: section, count: count, enabled: parent.canStageAll) { [weak self] in
                     guard let self else { return }
                     section == .staged ? self.parent.actions.unstageAll() : self.parent.actions.stageAll()
                 }
             case .file(let change):
                 guard let cell = view as? ChangeCellView else { return }
-                cell.configure(change, separatorAbove: index.change(atRow: row - 1) == nil,
+                cell.configure(change, canToggle: parent.canToggle(change),
+                               separatorAbove: index.change(atRow: row - 1) == nil,
                                separatorBelow: index.change(atRow: row + 1) != nil)
-                cell.onToggle = { [weak self] in self?.parent.actions.toggle(change) }
-                if change.id == hoveredID { attachButton(to: cell, change: change) }
-                else { cell.accessory = nil }
+                cell.onToggle = { [weak self] in
+                    guard let self, self.parent.canToggle(change) else { return }
+                    if change.staged { self.parent.actions.unstage([change]) }
+                    else { self.parent.actions.stage([change]) }
+                }
             }
         }
 
@@ -274,8 +280,10 @@ struct ChangeListView: NSViewRepresentable {
             let items = selectedChanges
             guard !items.isEmpty else { return false }
             let unstaged = items.filter { !$0.staged }
-            if !unstaged.isEmpty { parent.actions.stage(unstaged) }
-            else { parent.actions.unstage(items) }
+            let eligible = (unstaged.isEmpty ? items : unstaged).filter(parent.canToggle)
+            guard !eligible.isEmpty else { return true }
+            if unstaged.isEmpty { parent.actions.unstage(eligible) }
+            else { parent.actions.stage(eligible) }
             return true
         }
 
@@ -288,35 +296,13 @@ struct ChangeListView: NSViewRepresentable {
         private func discardSelection() -> Bool {
             let unstaged = selectedChanges.filter { !$0.staged }
             guard !unstaged.isEmpty else { return false }
-            parent.actions.discard(unstaged)
+            if parent.canStageAll { parent.actions.discard(unstaged) }
             return true
         }
 
         @objc private func doubleClicked() {
             guard let table, let change = index.change(atRow: table.clickedRow) else { return }
             parent.actions.activate(change)
-        }
-
-        // MARK: Hover button
-
-        private func hover(_ row: Int?) {
-            let change = row.flatMap { index.change(atRow: $0) }
-            if let old = hoveredID, old != change?.id, let r = index.row(of: old) { cell(at: r)?.accessory = nil }
-            hoveredID = change?.id
-            if let row, let change, let cell = cell(at: row) { attachButton(to: cell, change: change) }
-            else if change == nil { hoverButton.removeFromSuperview() }
-        }
-
-        private func attachButton(to cell: ChangeCellView, change: FileChange) {
-            hoverButton.configure(staged: change.staged) { [weak self] in
-                self?.parent.actions.toggle(change)
-            }
-            cell.accessory = hoverButton
-        }
-
-        private func cell(at row: Int) -> ChangeCellView? {
-            guard let table, row >= 0, row < table.numberOfRows else { return nil }
-            return table.view(atColumn: 0, row: row, makeIfNecessary: false) as? ChangeCellView
         }
 
         // MARK: Context menu
@@ -338,9 +324,15 @@ struct ChangeListView: NSViewRepresentable {
                 menuActions.append(action)
                 menu.addItem(item)
             }
-            if !unstaged.isEmpty { add("Stage") { actions.stage(unstaged) } }
-            if !staged.isEmpty { add("Unstage") { actions.unstage(staged) } }
-            if !unstaged.isEmpty { add("Discard…") { actions.discard(unstaged) } }
+            if !unstaged.isEmpty {
+                add("Stage", enabled: unstaged.contains(where: parent.canToggle)) { actions.stage(unstaged) }
+            }
+            if !staged.isEmpty {
+                add("Unstage", enabled: staged.contains(where: parent.canToggle)) { actions.unstage(staged) }
+            }
+            if !unstaged.isEmpty {
+                add("Discard…", enabled: parent.canStageAll) { actions.discard(unstaged) }
+            }
             add(items.count == 1 ? "Stash File…" : "Stash Selected Files…") { actions.stash(items) }
             menu.addItem(.separator())
             guard let first = items.first else { return }
@@ -368,47 +360,9 @@ struct ChangeListView: NSViewRepresentable {
 // MARK: - Table
 
 final class ChangeTableView: NSTableView {
-    var onHover: ((Int?) -> Void)?
     var onSpace: (() -> Bool)?
     var onReturn: (() -> Bool)?
     var onCommandDelete: (() -> Bool)?
-    private var hoverArea: NSTrackingArea?
-
-    override func updateTrackingAreas() {
-        super.updateTrackingAreas()
-        if let hoverArea { removeTrackingArea(hoverArea) }
-        let area = NSTrackingArea(rect: .zero, options: [.mouseMoved, .mouseEnteredAndExited, .activeInKeyWindow, .inVisibleRect],
-                                  owner: self, userInfo: nil)
-        addTrackingArea(area)
-        hoverArea = area
-    }
-
-    override func mouseMoved(with event: NSEvent) {
-        super.mouseMoved(with: event)
-        hover(at: event.locationInWindow)
-    }
-
-    override func mouseEntered(with event: NSEvent) {
-        super.mouseEntered(with: event)
-        hover(at: event.locationInWindow)
-    }
-
-    override func mouseExited(with event: NSEvent) {
-        super.mouseExited(with: event)
-        onHover?(nil)
-    }
-
-    /// Re-evaluates the hovered row after the content moved under a still pointer.
-    func refreshHover() {
-        guard let window, window.isKeyWindow else { return }
-        hover(at: window.mouseLocationOutsideOfEventStream)
-    }
-
-    private func hover(at windowPoint: NSPoint) {
-        let point = convert(windowPoint, from: nil)
-        let r = visibleRect.contains(point) ? row(at: point) : -1
-        onHover?(r >= 0 ? r : nil)
-    }
 
     override func keyDown(with event: NSEvent) {
         let mods = event.modifierFlags.intersection([.command, .control, .option, .shift])
@@ -421,7 +375,7 @@ final class ChangeTableView: NSTableView {
         super.keyDown(with: event)
     }
 
-    /// Lets the SwiftUI buttons inside rows take clicks directly, without selecting the row first.
+    /// Lets the controls inside rows take clicks directly, without selecting the row first.
     override func validateProposedFirstResponder(_ responder: NSResponder, for event: NSEvent?) -> Bool {
         if let view = responder as? NSView, sequence(first: view, next: \.superview).contains(where: { $0 is ChangeHostedControl }) {
             return true
@@ -432,6 +386,18 @@ final class ChangeTableView: NSTableView {
 
 /// Marks row views that carry their own buttons.
 protocol ChangeHostedControl: NSView {}
+
+private final class ChangeStageCheckbox: NSButton, ChangeHostedControl {
+    override func isAccessibilityElement() -> Bool { true }
+    override func accessibilityRole() -> NSAccessibility.Role? { .checkBox }
+    override func accessibilityValue() -> Any? { NSNumber(value: state.rawValue) }
+
+    override func accessibilityPerformPress() -> Bool {
+        guard isEnabled else { return false }
+        performClick(nil)
+        return true
+    }
+}
 
 // MARK: - Cells
 
@@ -449,21 +415,18 @@ final class ChangeCellView: NSTableCellView, NSViewToolTipOwner {
     private var separatorBelow = false
     var onToggle: (() -> Void)?
 
-    var accessory: NSView? {
-        didSet {
-            guard accessory !== oldValue || accessory?.superview !== self else { return }
-            if let oldValue, oldValue !== accessory, oldValue.superview === self { oldValue.removeFromSuperview() }
-            if let accessory { addSubview(accessory) }
-            needsLayout = true
-            needsDisplay = true
-        }
-    }
+    private let checkbox = ChangeStageCheckbox(checkboxWithTitle: "", target: nil, action: nil)
 
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
         identifier = Self.reuseIdentifier
         wantsLayer = true
         layerContentsRedrawPolicy = .onSetNeedsDisplay
+        checkbox.controlSize = .small
+        checkbox.imagePosition = .imageOnly
+        checkbox.target = self
+        checkbox.action = #selector(toggleStaging)
+        addSubview(checkbox)
     }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
@@ -471,8 +434,16 @@ final class ChangeCellView: NSTableCellView, NSViewToolTipOwner {
     override var isFlipped: Bool { true }
     override var backgroundStyle: NSView.BackgroundStyle { didSet { needsDisplay = true } }
 
-    func configure(_ change: FileChange, separatorAbove: Bool, separatorBelow: Bool) {
+    func configure(_ change: FileChange, canToggle: Bool, separatorAbove: Bool, separatorBelow: Bool) {
+        if checkbox.isEnabled != canToggle { checkbox.isEnabled = canToggle }
         guard self.change != change || self.separatorAbove != separatorAbove || self.separatorBelow != separatorBelow else { return }
+        if self.change?.id != change.id {
+            checkbox.state = change.staged ? .on : .off
+            let action = change.staged ? "Unstage" : "Stage"
+            checkbox.setAccessibilityLabel("\(action) \(change.path)")
+            checkbox.toolTip = "\(action) File"
+            checkbox.setAccessibilityHelp(checkbox.toolTip)
+        }
         self.change = change
         self.separatorAbove = separatorAbove
         self.separatorBelow = separatorBelow
@@ -496,7 +467,8 @@ final class ChangeCellView: NSTableCellView, NSViewToolTipOwner {
     }
 
     private var badgeRect: CGRect {
-        CGRect(x: 0, y: floor((bounds.height - FileStatusBadge.side) / 2), width: FileStatusBadge.side, height: FileStatusBadge.side)
+        CGRect(x: Sizing.rowButton, y: floor((bounds.height - FileStatusBadge.side) / 2),
+               width: FileStatusBadge.side, height: FileStatusBadge.side)
     }
 
     private func updateToolTip() {
@@ -536,11 +508,16 @@ final class ChangeCellView: NSTableCellView, NSViewToolTipOwner {
 
     override func layout() {
         super.layout()
-        guard let accessory else { return }
         let side = Sizing.rowButton
-        let trailing = counts().width
-        accessory.frame = CGRect(x: max(0, bounds.width - trailing - (trailing > 0 ? Spacing.m : 0) - side),
-                                 y: floor((bounds.height - side) / 2), width: side, height: side)
+        // Fill the leading slot so the hit target is bigger than the small checkbox glyph.
+        checkbox.frame = CGRect(x: 0, y: floor((bounds.height - side) / 2), width: side, height: side)
+    }
+
+    @objc private func toggleStaging() {
+        // The Git status snapshot owns the checkmark, including after a failed command.
+        guard let change else { return }
+        checkbox.state = change.staged ? .on : .off
+        onToggle?()
     }
 
     override func draw(_ dirtyRect: NSRect) {
@@ -557,9 +534,8 @@ final class ChangeCellView: NSTableCellView, NSViewToolTipOwner {
             x += CanvasText.width(line) + Spacing.xs
         }
         if counts.width > 0 { right -= counts.width + Spacing.m }
-        if accessory != nil { right -= Sizing.rowButton + Spacing.m }
 
-        let textX = FileStatusBadge.side + Spacing.m
+        let textX = badgeRect.maxX + Spacing.m
         let width = right - textX
         if width > 8 {
             let primary: NSColor = emphasized ? .alternateSelectedControlTextColor : .labelColor
@@ -605,10 +581,13 @@ final class ChangeCellView: NSTableCellView, NSViewToolTipOwner {
         if change.deletions > 0 { parts.append("\(change.deletions) removed") }
         return parts.filter { !$0.isEmpty }.joined(separator: ", ")
     }
+    override func accessibilityChildren() -> [Any]? { [checkbox] }
+
     override func accessibilityCustomActions() -> [NSAccessibilityCustomAction]? {
-        guard let change else { return nil }
+        guard let change, checkbox.isEnabled else { return nil }
         return [NSAccessibilityCustomAction(name: change.staged ? "Unstage" : "Stage") { [weak self] in
-            self?.onToggle?()
+            guard let self, self.checkbox.isEnabled else { return false }
+            self.onToggle?()
             return true
         }]
     }
@@ -648,8 +627,9 @@ final class ChangeHeaderCellView: NSTableCellView, ChangeHostedControl {
 
     override var isFlipped: Bool { true }
 
-    func configure(section: ChangeSection, count: Int, perform: @escaping () -> Void) {
+    func configure(section: ChangeSection, count: Int, enabled: Bool, perform: @escaping () -> Void) {
         self.perform = perform
+        if button.isEnabled != enabled { button.isEnabled = enabled }
         guard section != self.section || count != self.count else { return }
         if section != self.section {
             button.title = section.actionTitle
@@ -696,45 +676,4 @@ final class ChangeHeaderCellView: NSTableCellView, ChangeHostedControl {
     }
 
     @objc private func tapped() { perform?() }
-}
-
-/// The Stage / Unstage button moved onto whichever file row is hovered: a bold glyph on a glass square.
-final class ChangeStageButtonView: NSView, ChangeHostedControl {
-    private let glass = GlassBackgroundView(cornerRadius: Radius.control)
-    private var button: RowControlButton?
-    private var staged: Bool?
-    private var action: (() -> Void)?
-
-    override init(frame frameRect: NSRect) {
-        super.init(frame: frameRect)
-        addSubview(glass)
-    }
-
-    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
-
-    func configure(staged: Bool, action: @escaping () -> Void) {
-        self.action = action
-        guard staged != self.staged else { return }
-        self.staged = staged
-        button?.removeFromSuperview()
-        let title = staged ? "Unstage" : "Stage"
-        let button = RowControlButton(title: "", symbol: staged ? "minus" : "plus",
-                                      font: .systemFont(ofSize: AppFont.body.size, weight: .bold), symbolWeight: .bold,
-                                      color: .labelColor)
-        button.toolTip = title
-        button.setAccessibilityLabel(title)
-        button.target = self
-        button.action = #selector(tapped)
-        glass.contentView.addSubview(button)
-        self.button = button
-        needsLayout = true
-    }
-
-    override func layout() {
-        super.layout()
-        glass.frame = bounds
-        button?.frame = glass.bounds
-    }
-
-    @objc private func tapped() { action?() }
 }

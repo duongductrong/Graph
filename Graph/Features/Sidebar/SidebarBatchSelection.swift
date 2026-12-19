@@ -31,7 +31,7 @@ extension SidebarRow {
         case .tag(let ref): SidebarBatchKey(kind: .tag, value: ref.fullName)
         case .stash(let stash): SidebarBatchKey(kind: .stash, value: stash.sha)
         case .worktree(let worktree): SidebarBatchKey(kind: .worktree, value: worktree.path)
-        case .sectionHeader, .submodule, .remoteGroup, .remoteEmptyHint, .emptyHint: nil
+        case .sectionHeader, .submodule, .remoteGroup, .remoteEmptyHint, .emptyHint, .listToggle: nil
         }
     }
 }

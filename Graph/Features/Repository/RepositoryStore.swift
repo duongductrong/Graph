@@ -97,7 +97,10 @@ final class RepositoryStore {
     }
     /// Bumped whenever `history` is replaced; views key `onChange` on it instead of comparing the model.
     private(set) var historyVersion = 0
-    private var commitsReloadGeneration = 0
+    @ObservationIgnored private var commitsReloadGeneration = 0
+    @ObservationIgnored private var reloadGeneration = 0
+    @ObservationIgnored private var pendingWorktreeRefresh = false
+    @ObservationIgnored private var pendingReflogRefresh = false
     /// Pre-sorted & grouped refs for the sidebar, derived off the main thread by `reload()`.
     private(set) var sidebarRefs = SidebarRefIndex.empty
     /// Bumped whenever `sidebarRefs` changes; the sidebar keys updates on it instead of diffing `[GitRef]`.
@@ -131,9 +134,25 @@ final class RepositoryStore {
     private(set) var worktreesVersion = 0
     /// Bumped when linked worktrees should re-check dirty status (worktree list changed or manual refresh).
     private(set) var worktreeCheckVersion = 0
-    /// Uncommitted-changes flag per linked worktree path, filled lazily by `checkWorktreeChanges`.
-    var worktreeDirty: [String: Bool] = [:]
-    @ObservationIgnored var worktreeCheck: Task<Void, Never>?
+    /// Observe one path per row. A completed check must not rebuild every other row's
+    /// menu and gesture tree. Keep the same flag across manual refreshes.
+    @Observable final class WorktreeFlag {
+        var dirty: Bool?
+    }
+    @ObservationIgnored private var worktreeFlags: [String: WorktreeFlag] = [:]
+
+    func worktreeFlag(for path: String) -> WorktreeFlag {
+        if let flag = worktreeFlags[path] { return flag }
+        let flag = WorktreeFlag()
+        worktreeFlags[path] = flag
+        return flag
+    }
+
+    #if DEBUG || GRAPH_PERF
+    var worktreeDirty: [String: Bool] { worktreeFlags.compactMapValues(\.dirty) }
+    #endif
+    @ObservationIgnored let worktreeChecks: WorktreeChecks
+    @ObservationIgnored var worktreeLastChecked: [String: ContinuousClock.Instant] = [:]
     var submodules: [GitSubmodule] = [] {
         didSet { submodulesVersion &+= 1 }
     }
@@ -163,6 +182,9 @@ final class RepositoryStore {
     var showRepoSwitcher = false
     var showBranchSwitcher = false
     var activeRepoSheet: RepoActionSheet? = nil
+    var branchToRename: GitRef?
+    var branchRenameDraft = ""
+    var branchToDelete: GitRef?
     var remoteEditor: RemoteEditorMode? = nil
     var worktreeEditor: WorktreeEditorMode? = nil
     var submoduleEditor: SubmoduleEditorMode? = nil
@@ -171,6 +193,7 @@ final class RepositoryStore {
     var rebaseOntoRequest: RebaseOntoRequest? = nil
     var sshKeyRequest: SSHKeyRequest? = nil
     var accountRequest: AccountRequest? = nil
+    var showCommitIdentity = false
     var focusSearchToken = 0
     var focusDiffFindToken = 0
     var focusSidebarFilterToken = 0
@@ -219,6 +242,13 @@ final class RepositoryStore {
     private(set) var lastLoadedAt: Date?
     private(set) var lastFetchedAt: Date?
     var busyOperation: String?             // "Checking out…" etc. (non-toolbar operations shown in the center pill)
+    private(set) var stagingPaths: Set<String> = []
+    private(set) var isUpdatingIndex = false
+    @ObservationIgnored private var fileStagingQueue: [FileStagingBatch] = []
+    @ObservationIgnored private var fileStagingTask: Task<Void, Never>?
+
+    var hasPendingIndexUpdate: Bool { isUpdatingIndex || !stagingPaths.isEmpty }
+
     private var runningToolbarActions: [ToolbarAction: Int] = [:]
     var toast: Toast?
     /// Fetch, pull and push while they run: progress, log and Cancel. At most one per action.
@@ -234,7 +264,7 @@ final class RepositoryStore {
     }
 
     var isBusy: Bool {
-        busyOperation != nil || !runningToolbarActions.isEmpty
+        busyOperation != nil || !runningToolbarActions.isEmpty || isApplyingMergePreview
     }
 
     private func beginToolbarAction(_ action: ToolbarAction) {
@@ -256,6 +286,9 @@ final class RepositoryStore {
     var diffRequestShowBlame = false
     /// Multi-file comparison window request (opened from history / sidebar).
     var compareRequest: CompareRequest?
+    var mergePreviewRequest: MergePreviewRequest?
+    var mergeReviewRequest: MergeReviewRequest?
+    var isApplyingMergePreview = false
 
     /// Checkout that failed because of local changes; drives the "Stash & Checkout" dialog.
     var pendingStashCheckout: CheckoutTarget?
@@ -300,8 +333,9 @@ final class RepositoryStore {
     /// How long a skimmed commit must stay selected before git is started for it. Longer than a key repeat.
     private static let commitFilesSkimDelay = Duration.milliseconds(100)
 
-    init(repo: GitRepository) {
+    init(repo: GitRepository, worktreeWorkers: Int = 2) {
         self.repo = repo
+        worktreeChecks = WorktreeChecks(workers: worktreeWorkers)
     }
 
     private func refreshHasSelectedCommit() {
@@ -617,14 +651,68 @@ final class RepositoryStore {
         await perform("Popping stash…", success: "Stash applied", toolbarAction: .stash) { try await $0.stashPop() }
     }
 
+    private struct FileStagingBatch {
+        let stage: Bool
+        var files: [FileChange]
+    }
+
+    /// Clicks on different rows can arrive while Git is updating the index. Keep their order and batch adjacent
+    /// requests in the same direction so only one writer and working-tree refresh run at a time.
+    func setFilesStaged(_ files: [FileChange], stage: Bool) {
+        guard !isUpdatingIndex else { return }
+        let files = files.filter { $0.staged != stage && !stagingPaths.contains($0.path) }
+        guard !files.isEmpty else { return }
+        stagingPaths.formUnion(files.lazy.map(\.path))
+        if let last = fileStagingQueue.indices.last, fileStagingQueue[last].stage == stage {
+            fileStagingQueue[last].files.append(contentsOf: files)
+        } else {
+            fileStagingQueue.append(FileStagingBatch(stage: stage, files: files))
+        }
+        if fileStagingTask == nil { fileStagingTask = Task { await drainFileStagingQueue() } }
+    }
+
+    private func drainFileStagingQueue() async {
+        defer { fileStagingTask = nil }
+        while !fileStagingQueue.isEmpty {
+            let batch = fileStagingQueue.removeFirst()
+            var paths: [String] = []
+            for file in batch.files {
+                paths.append(file.path)
+                // A rename includes the removal at the old path. A copy leaves the source untouched.
+                if file.status == .renamed, let oldPath = file.oldPath { paths.append(oldPath) }
+            }
+            let pathspecs = paths
+            await perform(batch.stage ? "Staging…" : "Unstaging…", reload: .workingTree, retry: { [weak self] in
+                self?.setFilesStaged(batch.files, stage: batch.stage)
+            }) { repo in
+                if batch.stage { try await repo.stage(pathspecs) }
+                else { try await repo.unstage(pathspecs) }
+            }
+            stagingPaths.subtract(batch.files.lazy.map(\.path))
+        }
+    }
+
+    /// Keeps a bulk, hunk, or commit operation from racing pending file staging in this tab.
+    @discardableResult
+    func performIndexUpdate(_ label: String, success: String? = nil, reload scope: ReloadScope = .workingTree,
+                            _ op: @escaping @Sendable (GitRepository) async throws -> Void) async -> Bool {
+        guard !isUpdatingIndex else { return false }
+        isUpdatingIndex = true
+        defer { isUpdatingIndex = false }
+        await fileStagingTask?.value
+        return await perform(label, success: success, reload: scope, retry: { [weak self] in
+            await self?.performIndexUpdate(label, success: success, reload: scope, op)
+        }, op)
+    }
+
     func stageAllChanges() async {
         guard !status.unstaged.isEmpty else { return }
-        await perform("Staging…", reload: .workingTree) { try await $0.stageAll() }
+        await performIndexUpdate("Staging…") { try await $0.stageAll() }
     }
 
     func unstageAllChanges() async {
         guard !status.staged.isEmpty else { return }
-        await perform("Unstaging…", reload: .workingTree) { try await $0.unstageAll() }
+        await performIndexUpdate("Unstaging…") { try await $0.unstageAll() }
     }
 
     // MARK: - Loading
@@ -805,96 +893,205 @@ final class RepositoryStore {
         Task { await applyWatchScope(next) }
     }
 
+    private struct HistoryRequest: Equatable, Sendable {
+        let filter: String?
+        let showRemote: Bool
+        let limit: Int
+
+        func read(_ repo: GitRepository) async throws -> [Commit] {
+            try await repo.log(limit: limit, all: filter == nil, includeRemotes: showRemote, ref: filter)
+        }
+    }
+
+    private var historyRequest: HistoryRequest {
+        HistoryRequest(filter: branchFilter, showRemote: showRemoteBranches, limit: HistorySettings.limit())
+    }
+
+    private nonisolated static func measured<T>(_ name: String, since start: ContinuousClock.Instant,
+                                               _ read: () async throws -> T) async rethrows -> T {
+        #if GRAPH_PERF
+        let begin = ContinuousClock.now
+        defer {
+            let end = ContinuousClock.now
+            print("PHASE \(name) duration=\(end - begin) elapsed=\(end - start)")
+        }
+        #endif
+        return try await read()
+    }
+
+    func invalidateWorktreeChecks() {
+        worktreeCheckVersion &+= 1
+        worktreeChecks.invalidate()
+        worktreeLastChecked.removeAll(keepingCapacity: true)
+    }
+
+    #if DEBUG || GRAPH_PERF
+    @ObservationIgnored var afterRefRead: (() async throws -> Void)?
+    #endif
+
     func reload(forceReflogRefresh: Bool = false, forceWorktreeCheck: Bool = false) async {
+        // If a watcher overtakes a manual refresh, the winning load still owes both invalidations.
+        pendingWorktreeRefresh = pendingWorktreeRefresh || forceWorktreeCheck
+        pendingReflogRefresh = pendingReflogRefresh || forceReflogRefresh
+        reloadGeneration &+= 1
+        commitsReloadGeneration &+= 1
+        let generation = reloadGeneration
+        let start = ContinuousClock.now
         isLoading = true
         defer {
-            isLoading = false
-            drainPendingWatchScope()
+            if generation == reloadGeneration {
+                isLoading = false
+                drainPendingWatchScope()
+            }
         }
-        do {
-            let dirs = await resolveGitDirectories()
-            async let r = repo.refs()
-            async let rem = repo.remoteInfos()
-            async let s = repo.status(knownGitDir: dirs.gitDir)
-            async let st = repo.stashes()
-            async let h = repo.headSHA()
-            async let w = repo.worktrees()
-            async let sub = repo.submodules()
-            let (refs, remotes, status, stashes, head) = try await (r, rem, s, st, h)
-            // Never fail the whole reload over worktrees or submodules: keep what was shown.
-            let worktrees = (try? await w) ?? self.worktrees
-            var submodules = (try? await sub) ?? self.submodules
-            Self.applySubmoduleDirtyFlags(&submodules, from: status)
-            // `@Observable` notifies on every assignment, equal or not: skip no-ops so views that read these
-            // don't re-render (and the commit graph isn't rebuilt) when nothing changed.
-            let refsChanged = self.refs != refs
-            let remotesChanged = self.remotes != remotes
-            if refsChanged || remotesChanged {
-                let index = await Task.detached(priority: .userInitiated) {
-                    SidebarRefIndex.build(refs: refs, remotes: remotes)
+        let dirs = await resolveGitDirectories()
+        let inputs = await Task.detached(priority: .userInitiated) {
+            GitRepository.MetadataFingerprint.HistoryInputs.capture(gitDir: dirs.gitDir, commonDir: dirs.commonDir)
+        }.value
+        // Every sequential retry needs its own bracket. A second fetch can arrive after the
+        // retry's refs but before log. Leave the last good state intact during continuous churn.
+        for attempt in 0...2 {
+            let parallel = attempt == 0 && inputs != nil
+            guard generation == reloadGeneration else { return }
+            let partition = parallel && (inputs?.packedSize ?? 0) >= 512 * 1024 && !pendingReflogRefresh
+            let splitRemotes = (inputs?.packedSize ?? 0) >= 2 * 1024 * 1024
+            let request = historyRequest
+            let repo = self.repo
+            do {
+                let fallback = parallel ? nil : try await repo.sequentialHistoryInputs(
+                    gitDir: dirs.gitDir, commonDir: dirs.commonDir)
+                guard generation == reloadGeneration else { return }
+                async let r = Self.measured("refs", since: start) {
+                    try await partition ? repo.partitionedRefs(splitRemotes: splitRemotes) : repo.refs()
+                }
+                async let rem = repo.remoteInfos()
+                async let s = Self.measured("status", since: start) { try await repo.status(knownGitDir: dirs.gitDir) }
+                async let st = repo.stashes()
+                async let h = Self.measured("head", since: start) { try await repo.headSHA() }
+                async let w = repo.worktrees()
+                async let sub = repo.submodules()
+                async let earlyLog: [Commit]? = parallel && request.filter == nil
+                    ? try? await Self.measured("log", since: start) { try await request.read(repo) } : nil
+                let (refs, remotes, status, stashes, head) = try await (r, rem, s, st, h)
+                guard generation == reloadGeneration else { return }
+                // Never fail the whole reload over worktrees or submodules: keep what was shown.
+                let worktrees = (try? await w) ?? self.worktrees
+                var submodules = (try? await sub) ?? self.submodules
+                Self.applySubmoduleDirtyFlags(&submodules, from: status)
+                #if DEBUG || GRAPH_PERF
+                if let hook = afterRefRead {
+                    afterRefRead = nil
+                    try await hook()
+                }
+                #endif
+                var log = await earlyLog
+                if !parallel || log == nil {
+                    log = try await Self.measured("log", since: start) { try await request.read(repo) }
+                }
+                let oldRefs = self.refs, oldRemotes = self.remotes
+                let changed = await Task.detached(priority: .userInitiated) {
+                    let refsChanged = oldRefs != refs, remotesChanged = oldRemotes != remotes
+                    let index = refsChanged || remotesChanged ? SidebarRefIndex.build(refs: refs, remotes: remotes) : nil
+                    let fingerprint = GitRepository.MetadataFingerprint.capture(
+                        gitDir: dirs.gitDir, commonDir: dirs.commonDir, branch: status.branch)
+                    return (refsChanged, remotesChanged, index, fingerprint)
                 }.value
-                sidebarRefs = index
-                skipNextSidebarIndexBuild = true
-                if refsChanged { self.refs = refs }
-                if remotesChanged { self.remotes = remotes }
-                skipNextSidebarIndexBuild = false
+                guard generation == reloadGeneration else { return }
+                let (refsChanged, remotesChanged, index, fingerprint) = changed
+                if parallel && fingerprint.historyInputs != inputs { continue }
+                if let fallback {
+                    let latest = try await repo.sequentialHistoryInputs(gitDir: dirs.gitDir, commonDir: dirs.commonDir)
+                    guard generation == reloadGeneration else { return }
+                    if latest != fallback { continue }
+                }
+                // Do not invalidate observing views when the snapshot is unchanged.
+                if let index {
+                    sidebarRefs = index
+                    skipNextSidebarIndexBuild = true
+                    if refsChanged { self.refs = refs }
+                    if remotesChanged { self.remotes = remotes }
+                    skipNextSidebarIndexBuild = false
+                }
+                let statusChanged = self.status != status
+                let operationChanged = self.status.operation != status.operation
+                let stashesChanged = self.stashes != stashes
+                let worktreesChanged = self.worktrees != worktrees
+                let headChanged = self.headSHA != head
+                if statusChanged {
+                    self.status = status
+                    workingTreeVersion &+= 1
+                }
+                if stashesChanged { self.stashes = stashes }
+                if worktreesChanged { self.worktrees = worktrees }
+                if self.submodules != submodules { self.submodules = submodules }
+                if headChanged { self.headSHA = head }
+                if worktreesChanged || pendingWorktreeRefresh || !hasLoadedOnce {
+                    invalidateWorktreeChecks()
+                    if worktreesChanged {
+                        let paths = Set(worktrees.lazy.filter(\.canOpen).map(\.path))
+                        worktreeFlags = worktreeFlags.filter { paths.contains($0.key) }
+                    }
+                }
+                if pendingReflogRefresh || refsChanged || headChanged || stashesChanged || operationChanged || !hasLoadedOnce {
+                    reflogRefreshToken &+= 1
+                }
+                pendingWorktreeRefresh = false
+                pendingReflogRefresh = false
+                await reloadCommits(prefetched: request == historyRequest ? log : nil, start: start)
+                guard generation == reloadGeneration else { return }
+                lastMetadataFingerprint = fingerprint
+                markLoaded()
+                if !status.conflicted.isEmpty, sidebarSelection == .history || sidebarSelection == nil {
+                    sidebarSelection = .conflicts
+                }
+                return
+            } catch {
+                guard generation == reloadGeneration else { return }
+                if partition { continue }
+                show(error)
+                return
             }
-            let statusChanged = self.status != status
-            let operationChanged = self.status.operation != status.operation
-            let stashesChanged = self.stashes != stashes
-            let worktreesChanged = self.worktrees != worktrees
-            let headChanged = self.headSHA != head
-            if statusChanged {
-                self.status = status
-                workingTreeVersion &+= 1
-            }
-            if stashesChanged { self.stashes = stashes }
-            if worktreesChanged { self.worktrees = worktrees }
-            if self.submodules != submodules { self.submodules = submodules }
-            if headChanged { self.headSHA = head }
-            if worktreesChanged || forceWorktreeCheck || !hasLoadedOnce {
-                worktreeCheckVersion &+= 1
-            }
-            if forceReflogRefresh || refsChanged || headChanged || stashesChanged || operationChanged || !hasLoadedOnce {
-                reflogRefreshToken &+= 1
-            }
-            await reloadCommits()
-            let branch = status.branch
-            lastMetadataFingerprint = await Task.detached(priority: .utility) {
-                GitRepository.MetadataFingerprint.capture(gitDir: dirs.gitDir, commonDir: dirs.commonDir, branch: branch)
-            }.value
-            markLoaded()
-            if !status.conflicted.isEmpty, sidebarSelection == .history || sidebarSelection == nil {
-                sidebarSelection = .conflicts
-            }
-        } catch {
-            show(error)
+        }
+        if generation == reloadGeneration {
+            lastMetadataFingerprint = nil
+            needsRefresh = true
+            toast = Toast(kind: .error, message: "References kept changing during reload. Refresh to try again.")
         }
     }
 
     func reloadCommits() async {
-        commitsReloadGeneration += 1
+        await reloadCommits(prefetched: nil, start: .now)
+    }
+
+    private func reloadCommits(prefetched: [Commit]?, start: ContinuousClock.Instant) async {
+        commitsReloadGeneration &+= 1
         let generation = commitsReloadGeneration
+        let request = historyRequest
+        let refsVersion = sidebarRefsVersion
+        let head = headSHA
         do {
             let list: [Commit]
-            if let filter = branchFilter {
-                list = try await repo.log(limit: HistorySettings.limit(), all: false, ref: filter)
-            } else {
-                list = try await repo.log(limit: HistorySettings.limit(), all: true, includeRemotes: showRemoteBranches)
+            if let prefetched { list = prefetched }
+            else {
+                list = try await Self.measured("log", since: start) { try await request.read(repo) }
             }
+            guard generation == commitsReloadGeneration, request == historyRequest else { return }
             // Everything below that scales with the history runs off the main thread, on value-type snapshots.
-            let refs = self.refs, remotes = self.remotes, showRemote = showRemoteBranches, head = headSHA
+            let refs = self.refs, remotes = self.remotes, showRemote = request.showRemote
             let previous = commits, previousHead = history.head
             let paletteSize = Palette.lanes.count
-            let result = await Task.detached(priority: .userInitiated) {
-                let avatars = AvatarStore.prepareRegistration(commits: list, remotes: remotes)
-                let derived = Self.deriveHistory(list: list, refs: refs, showRemote: showRemote, head: head,
-                                                 previous: previous, previousHead: previousHead, paletteSize: paletteSize)
-                return (avatars: avatars, derived: derived)
-            }.value
+            let result = await Self.measured("layout", since: start) {
+                await Task.detached(priority: .userInitiated) {
+                    let avatars = AvatarStore.prepareRegistration(commits: list, remotes: remotes)
+                    let derived = Self.deriveHistory(list: list, refs: refs, showRemote: showRemote, head: head,
+                                                     previous: previous, previousHead: previousHead, paletteSize: paletteSize)
+                    return (avatars: avatars, derived: derived)
+                }.value
+            }
+            guard generation == commitsReloadGeneration, request == historyRequest,
+                  refsVersion == sidebarRefsVersion, head == headSHA else { return }
             AvatarStore.shared.applyRegistration(result.avatars)
-            // A newer reload started while this one was deriving: its result wins.
-            guard generation == commitsReloadGeneration, let derived = result.derived else { return }
+            guard let derived = result.derived else { return }
             // `@Observable` notifies on every assignment, equal or not.
             if commits != derived.commits { commits = derived.commits }
             history = derived.history
@@ -903,7 +1100,7 @@ final class RepositoryStore {
                 scheduleHistorySearch(immediate: true)
             }
         } catch {
-            show(error)
+            if generation == commitsReloadGeneration, request == historyRequest { show(error) }
         }
     }
 
@@ -913,7 +1110,10 @@ final class RepositoryStore {
                                           paletteSize: Int) -> (commits: [Commit], history: HistoryModel)? {
         var list = list
         var byTarget: [String: [GitRef]] = [:]
+        // Most targets in a monorepo are outside the current history window.
+        let visible = refs.count > list.count ? Set(list.lazy.map(\.id)) : nil
         for ref in refs where showRemote || ref.kind != .remoteBranch {
+            if let visible, !visible.contains(ref.target) { continue }
             byTarget[ref.target, default: []].append(ref)
         }
         for i in list.indices { list[i].refs = byTarget[list[i].id] ?? [] }
@@ -940,9 +1140,13 @@ final class RepositoryStore {
                 if updated != submodules { submodules = updated }
             }
             let branch = s.branch
-            lastMetadataFingerprint = await Task.detached(priority: .utility) {
+            let fingerprint = await Task.detached(priority: .utility) {
                 GitRepository.MetadataFingerprint.capture(gitDir: dirs.gitDir, commonDir: dirs.commonDir, branch: branch)
             }.value
+            // A status-only read cannot certify that the displayed history is current.
+            if let previous = lastMetadataFingerprint, !fingerprint.refsOrOperationDiffers(from: previous) {
+                lastMetadataFingerprint = fingerprint
+            }
         } catch { show(error) }
     }
 
@@ -1354,6 +1558,11 @@ final class RepositoryStore {
         }
     }
 
+    func presentRenameBranch(_ ref: GitRef) {
+        branchRenameDraft = ref.name
+        branchToRename = ref
+    }
+
     func dropStash(_ stash: Stash) async {
         let ref = stash.ref
         let sha = stash.sha
@@ -1430,7 +1639,7 @@ final class RepositoryStore {
         case .skip: label = "Skipping…"; done = "Skipped"
         case .abort: label = "Aborting \(op.command)…"; done = "\(op.title) aborted"
         }
-        await perform(label, success: done) { repo in
+        await performIndexUpdate(label, success: done, reload: .full) { repo in
             switch step {
             case .continue: try await repo.continueOperation(op)
             case .skip: try await repo.skipOperation(op)

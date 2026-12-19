@@ -13,15 +13,22 @@ struct RefBadge: Identifiable, Hashable, Sendable {
     /// Builds badges for the refs of one commit: current branch first, then locals, remotes, tags.
     static func make(from refs: [GitRef], isHead: Bool) -> [RefBadge] {
         guard !refs.isEmpty || isHead else { return [] }
-        var remotes = refs.filter { $0.kind == .remoteBranch }
+        let localNames = Set(refs.lazy.filter { $0.kind == .localBranch }.map(\.name))
+        var paired: [String: [String]] = [:]
+        var remotes: [GitRef] = []
+        for ref in refs where ref.kind == .remoteBranch {
+            if !localNames.isEmpty, let remote = ref.remoteName {
+                let short = String(ref.name.dropFirst(remote.count + 1))
+                if localNames.contains(short) {
+                    paired[short, default: []].append(remote)
+                    continue
+                }
+            }
+            remotes.append(ref)
+        }
         var locals: [RefBadge] = []
         for ref in refs where ref.kind == .localBranch {
-            var remoteNames: [String] = []
-            remotes.removeAll { r in
-                guard let remote = r.remoteName, r.name.dropFirst(remote.count + 1) == Substring(ref.name) else { return false }
-                remoteNames.append(remote)
-                return true
-            }
+            let remoteNames = paired.removeValue(forKey: ref.name) ?? []
             locals.append(RefBadge(id: ref.id, label: ref.name, kind: .local, isCurrent: ref.isCurrent, remotes: remoteNames))
         }
         locals.sort { $0.isCurrent && !$1.isCurrent }

@@ -1,0 +1,22 @@
+{
+  "name": "tree-sitter-php",
+  "title": "PHP",
+  "module": "TreeSitterPHP",
+  "repository": "tree-sitter/tree-sitter-php",
+  "ref": "v0.25.2",
+  "version": "0.25.2",
+  "license": "MIT",
+  "source_roots": [
+    "php/src",
+    "php_only/src",
+    "common"
+  ],
+  "query_roots": {
+    "queries": ""
+  },
+  "symbols": [
+    "tree_sitter_php",
+    "tree_sitter_php_only"
+  ],
+  "sha256": "3278e2454581261adea5c27bdbc41f7051deaf748a44d6436545b50ce5c70794"
+}

@@ -352,24 +352,18 @@ struct BranchSwitcherPopover: View {
 
     private var query: String { filter.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() }
 
-    private var allRemoteBranches: [GitRef] {
-        store.remoteBranches.filter { !$0.name.hasSuffix("/HEAD") }
+    private struct Search: Equatable {
+        let repo: ObjectIdentifier
+        let version: Int
+        let query: String
     }
-
-    private var filteredLocalBranches: [GitRef] {
-        store.localBranches
-            .filter { query.isEmpty || $0.name.lowercased().contains(query) }
-            .sorted { ($0.isCurrent ? 0 : 1, $0.name.lowercased()) < ($1.isCurrent ? 0 : 1, $1.name.lowercased()) }
+    @State private var result: (search: Search, choices: BranchChoices)?
+    private var search: Search {
+        Search(repo: store.id, version: store.sidebarRefsVersion, query: query)
     }
-
-    private var filteredRemoteBranches: [GitRef] {
-        allRemoteBranches
-            .filter { query.isEmpty || $0.name.lowercased().contains(query) }
-            .sorted { $0.name.lowercased() < $1.name.lowercased() }
-    }
-
-    private var allVisibleBranches: [GitRef] {
-        filteredLocalBranches + filteredRemoteBranches
+    private var visible: BranchChoices? {
+        if query.isEmpty { return store.sidebarRefs.switcher }
+        return result?.search == search ? result?.choices : nil
     }
 
     var body: some View {
@@ -392,14 +386,15 @@ struct BranchSwitcherPopover: View {
             .padding(Spacing.m)
         }
         .frame(width: 300)
-        .onAppear {
-            selectedBranchID = filteredLocalBranches.first(where: \.isCurrent)?.id ?? allVisibleBranches.first?.id
-            searchFocused = true
-        }
-        .onChange(of: filter) { _, _ in
-            let visible = allVisibleBranches
-            if let selectedBranchID, visible.contains(where: { $0.id == selectedBranchID }) { return }
-            selectedBranchID = visible.first?.id
+        .onAppear { searchFocused = true }
+        .task(id: search) {
+            let request = search
+            let all = store.sidebarRefs.switcher
+            let choices = request.query.isEmpty ? all : await all.matching(request.query)
+            guard !Task.isCancelled, search == request else { return }
+            result = request.query.isEmpty ? nil : (request, choices)
+            if let selectedBranchID, choices.positions[selectedBranchID] != nil { return }
+            selectedBranchID = choices.refs.first?.id
         }
         .onKeyPress(.upArrow) {
             moveSelection(by: -1)
@@ -410,8 +405,8 @@ struct BranchSwitcherPopover: View {
             return .handled
         }
         .onKeyPress(.return) {
-            let visible = allVisibleBranches
-            if let target = visible.first(where: { $0.id == selectedBranchID }) ?? visible.first {
+            guard let visible else { return .handled }
+            if let target = selectedBranchID.flatMap({ visible.positions[$0] }).map({ visible.refs[$0] }) ?? visible.refs.first {
                 select(target)
                 return .handled
             }
@@ -453,43 +448,49 @@ struct BranchSwitcherPopover: View {
 
     @ViewBuilder
     private var branchList: some View {
-        let locals = filteredLocalBranches
-        let remotes = filteredRemoteBranches
-        if locals.isEmpty && remotes.isEmpty {
+        if let visible, !visible.refs.isEmpty {
+            choicesList(visible)
+        } else if visible == nil {
+            ProgressView().controlSize(.small).frame(height: 100)
+        } else {
             VStack(spacing: Spacing.s) {
-                Text((store.localBranches.isEmpty && allRemoteBranches.isEmpty) ? "No branches" : "No matching branches")
+                Text(store.sidebarRefs.switcher.refs.isEmpty ? "No branches" : "No matching branches")
                     .appFont(.control)
                     .foregroundStyle(.secondary)
             }
             .frame(maxWidth: .infinity)
             .frame(height: 100)
-        } else {
-            ScrollViewReader { proxy in
-                ScrollView {
-                    LazyVStack(alignment: .leading, spacing: Spacing.xxs) {
-                        if !locals.isEmpty {
-                            sectionHeader("Local Branches")
-                            ForEach(locals) { ref in
-                                branchRow(ref)
-                                    .id(ref.id)
-                            }
-                        }
-                        if !remotes.isEmpty {
-                            sectionHeader("Remote Branches")
-                                .padding(.top, locals.isEmpty ? 0 : Spacing.s)
-                            ForEach(remotes) { ref in
-                                branchRow(ref)
-                                    .id(ref.id)
-                            }
+        }
+    }
+
+    private func choicesList(_ choices: BranchChoices) -> some View {
+        let locals = choices.refs.prefix(choices.localCount)
+        let remotes = choices.refs.dropFirst(choices.localCount)
+        return ScrollViewReader { proxy in
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: Spacing.xxs) {
+                    if !locals.isEmpty {
+                        sectionHeader("Local Branches")
+                        ForEach(locals) { ref in
+                            branchRow(ref)
+                                .id(ref.id)
                         }
                     }
-                    .padding(Spacing.m)
+                    if !remotes.isEmpty {
+                        sectionHeader("Remote Branches")
+                            .padding(.top, locals.isEmpty ? 0 : Spacing.s)
+                        ForEach(remotes) { ref in
+                            branchRow(ref)
+                                .id(ref.id)
+                        }
+                    }
                 }
-                .frame(maxHeight: 280)
-                .onChange(of: selectedBranchID) { _, newID in
-                    guard let newID else { return }
-                    proxy.scrollTo(newID, anchor: .center)
-                }
+                .padding(Spacing.m)
+            }
+            .frame(maxHeight: 280)
+            .onChange(of: selectedBranchID) { _, newID in
+                guard let newID else { return }
+                proxy.scrollTo(newID, anchor: .center)
             }
         }
     }
@@ -564,9 +565,10 @@ struct BranchSwitcherPopover: View {
     }
 
     private func moveSelection(by delta: Int) {
-        let items = allVisibleBranches
+        guard let visible else { return }
+        let items = visible.refs
         guard !items.isEmpty else { return }
-        guard let current = selectedBranchID, let idx = items.firstIndex(where: { $0.id == current }) else {
+        guard let current = selectedBranchID, let idx = visible.positions[current] else {
             selectedBranchID = items.first?.id
             return
         }

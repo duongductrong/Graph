@@ -205,6 +205,31 @@ final class QuickCommitModelTests: XCTestCase {
         XCTAssertEqual(lastSubject, "feat: update files")
     }
 
+    func testMissingIdentityPreservesBatchDraftAndSelectionUntilConfigured() async throws {
+        let temp = try await TempRepo()
+        try await temp.g("config", "user.useConfigOnly", "true")
+        try await temp.g("config", "user.name", "")
+        try temp.write("a.txt", "modified")
+        let model = QuickCommitModel()
+        model.autoGenerateEnabled = { false }
+        model.closeAfterCommit = { false }
+        model.load(explicitRepoURL: temp.dir, candidateURLs: [temp.dir])
+        try await waitUntil { model.selectedBatchPaths.contains("a.txt") }
+        model.summary = "Keep draft"
+        let first = await model.commit()
+        XCTAssertFalse(first)
+        XCTAssertEqual(model.summary, "Keep draft")
+        XCTAssertEqual(model.selectedBatchPaths, ["a.txt"])
+        let status = try await temp.repo.status()
+        XCTAssertTrue(status.staged.isEmpty)
+
+        try await CommitIdentitySettings(repository: temp.dir).set(.name, to: "Configured")
+        let retry = await model.commit()
+        XCTAssertTrue(retry)
+        let author = try await temp.g("show", "-s", "--format=format:%an", "HEAD")
+        XCTAssertEqual(author, "Configured")
+    }
+
     func testIndexModeRespectsExistingStagedFiles() async throws {
         let temp = try await TempRepo(initialFiles: ["a.txt": "one\n", "b.txt": "two\n"])
         try temp.write("a.txt", "one-staged\n")
@@ -229,6 +254,82 @@ final class QuickCommitModelTests: XCTestCase {
         let after = try await temp.repo.status()
         XCTAssertTrue(after.staged.isEmpty)
         XCTAssertEqual(after.unstaged.map(\.path), ["b.txt"])
+    }
+
+    func testPanelSwitchesDiffSourceForPartiallyStagedFile() async throws {
+        let path = "nested/App.swift"
+        let temp = try await TempRepo(initialFiles: ["App.swift": "original\n", path: "func run() {\n}\n"])
+        try temp.write("App.swift", "unrelated change\n")
+        try temp.write(path, "func run() {\n    fix()\n}\n")
+        try await temp.repo.stage([path])
+        let workingContents = "func run() {\n    fix()\n    print(\"DEBUG\")\n}\n"
+        try temp.write(path, workingContents)
+        let indexBefore = try await temp.g("ls-files", "--stage")
+
+        let model = QuickCommitModel()
+        model.autoGenerateEnabled = { false }
+        model.onDidMutateRepo = nil
+        model.load(explicitRepoURL: temp.dir, candidateURLs: [temp.dir])
+        try await waitUntil { model.activeRepo != nil && !model.isLoadingStatus && model.status.staged.count == 1 }
+
+        let host = NSHostingView(rootView: QuickCommitView(controller: .shared, model: model))
+        let panel = QuickCommitPanel(contentRect: NSRect(x: 0, y: 0, width: 720, height: 440))
+        panel.contentView = host
+        panel.orderFrontRegardless()
+        panel.makeKey()
+        defer { panel.orderOut(nil) }
+
+        func addedLines(in view: NSView) -> [String]? {
+            if let table = view as? DiffNSTableView, let coordinator = table.dataSource as? DiffTableView.Coordinator {
+                return coordinator.snapshot.document.sideBySide.rows.filter { $0.kind == .added }.compactMap { $0.right?.text }
+            }
+            return view.subviews.lazy.compactMap { addedLines(in: $0) }.first
+        }
+
+        func sendKey(_ keyCode: UInt16, _ text: String, modifiers: NSEvent.ModifierFlags = [], repeatKey: Bool = false) throws {
+            let event = try XCTUnwrap(NSEvent.keyEvent(
+                with: .keyDown, location: .zero, modifierFlags: modifiers,
+                timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: panel.windowNumber,
+                context: nil, characters: text, charactersIgnoringModifiers: text, isARepeat: repeatKey, keyCode: keyCode
+            ))
+            NSApp.sendEvent(event)
+        }
+
+        try await waitUntil { addedLines(in: host) == ["    fix()"] }
+        XCTAssertEqual(model.focusedFileID, "S:\(path)")
+        try sendKey(49, " ", modifiers: .shift)
+        try await waitUntil { addedLines(in: host) == ["    print(\"DEBUG\")"] }
+        XCTAssertEqual(model.focusedFileID, "W:\(path)")
+        try sendKey(49, " ", modifiers: .shift, repeatKey: true)
+        XCTAssertEqual(model.focusedFileID, "W:\(path)")
+
+        try sendKey(37, "l", modifiers: .command)
+        try await waitUntil { panel.firstResponder is NSTextView }
+        try sendKey(49, " ", modifiers: .shift)
+        try await waitUntil { model.summary == " " }
+        XCTAssertEqual(model.focusedFileID, "W:\(path)")
+
+        XCTAssertTrue(panel.makeFirstResponder(nil))
+        try sendKey(49, " ", modifiers: .shift)
+        try await waitUntil { addedLines(in: host) == ["    fix()"] }
+        XCTAssertEqual(model.focusedFileID, "S:\(path)")
+        let indexAfter = try await temp.g("ls-files", "--stage")
+        XCTAssertEqual(indexAfter, indexBefore)
+        XCTAssertEqual(try temp.read(path), workingContents)
+
+        // A commit outside the panel can change HEAD while the same staged row stays selected.
+        try await temp.g("commit", "-qm", "Apply the first fix")
+        try temp.write(path, "func run() {\n    fix()\n    followUp()\n}\n")
+        try await temp.repo.stage([path])
+        model.refresh()
+        try await waitUntil { addedLines(in: host) == ["    followUp()"] }
+        XCTAssertEqual(model.focusedFileID, "S:\(path)")
+
+        // Plain Space still unstages. The alternate row disappears and the same file stays in focus.
+        try sendKey(49, " ")
+        try await waitUntil { model.stagingMode == .batch && !model.isLoadingStatus }
+        XCTAssertEqual(model.focusedFileID, "W:\(path)")
+        XCTAssertFalse(model.switchFocusedDiff())
     }
 
     func testPanelPresentationAndLayoutDoesNotCrash() async throws {

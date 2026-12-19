@@ -15,17 +15,29 @@ struct RemoteURL: Equatable, Sendable {
         let s = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !s.isEmpty, s.rangeOfCharacter(from: .whitespacesAndNewlines) == nil else { return nil }
         if s.contains("://") {
-            guard let parts = URLComponents(string: s), let scheme = parts.scheme?.lowercased(),
-                  let host = parts.host, !host.isEmpty else { return nil }
+            let parsedParts: URLComponents
+            let explicitUser: String?
+            if let parts = URLComponents(string: s), parts.host?.isEmpty == false {
+                parsedParts = parts
+                explicitUser = parts.user
+            } else if let split = AskpassPrompt.extractUnencodedUser(from: s),
+                      let parts = URLComponents(string: split.cleanURL), parts.host?.isEmpty == false {
+                parsedParts = parts
+                explicitUser = split.user
+            } else {
+                return nil
+            }
+            guard let scheme = parsedParts.scheme?.lowercased(),
+                  let host = parsedParts.host, !host.isEmpty else { return nil }
             switch scheme {
             case "http", "https": transport = .http
             case "ssh", "git+ssh", "ssh+git": transport = .ssh
             default: return nil
             }
             self.host = host
-            user = parts.user
-            port = parts.port
-            path = String(parts.path.drop(while: { $0 == "/" }))
+            user = explicitUser
+            port = parsedParts.port
+            path = String(parsedParts.path.drop(while: { $0 == "/" }))
         } else {
             // scp-like `user@host:path`. A slash before the colon means a local path.
             guard let colon = s.firstIndex(of: ":") else { return nil }
@@ -82,31 +94,64 @@ struct EmbeddedCredential: Equatable, Sendable {
 
     init?(_ text: String) {
         let s = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard var parts = URLComponents(string: s), let scheme = parts.scheme?.lowercased(),
-              scheme == "https" || scheme == "http", let host = parts.host, !host.isEmpty,
-              let user = parts.user, !user.isEmpty else { return nil }
-        if let password = parts.password, !password.isEmpty {
-            username = user
-            secret = password
-        } else if ["ghp_", "gho_", "ghu_", "ghs_", "github_pat_", "glpat-"].contains(where: user.hasPrefix) {
-            // A token in place of the user name. Plain user names are fine to keep.
-            username = "oauth2"
-            secret = user
+        let resolvedScheme: String
+        let resolvedHost: String
+        let resolvedPort: Int?
+        let resolvedPath: String
+        let resolvedUser: String
+        let resolvedPassword: String?
+        let resolvedCleanURL: String
+
+        if var parts = URLComponents(string: s),
+           let sc = parts.scheme?.lowercased(), (sc == "https" || sc == "http"),
+           let h = parts.host, !h.isEmpty,
+           let u = parts.user, !u.isEmpty {
+            resolvedScheme = sc
+            resolvedHost = h
+            resolvedPort = parts.port
+            resolvedPath = parts.path
+            resolvedUser = u
+            resolvedPassword = parts.password
+            parts.user = nil
+            parts.password = nil
+            guard let clean = parts.string else { return nil }
+            resolvedCleanURL = clean
+        } else if let split = AskpassPrompt.extractUnencodedUser(from: s),
+                  !split.user.isEmpty,
+                  let parts = URLComponents(string: split.cleanURL),
+                  let sc = parts.scheme?.lowercased(), (sc == "https" || sc == "http"),
+                  let h = parts.host, !h.isEmpty {
+            resolvedScheme = sc
+            resolvedHost = h
+            resolvedPort = parts.port
+            resolvedPath = parts.path
+            resolvedUser = split.user
+            resolvedPassword = split.password
+            resolvedCleanURL = split.cleanURL
         } else {
             return nil
         }
-        self.scheme = scheme
-        self.host = parts.port.map { "\(host):\($0)" } ?? host
-        path = String(parts.path.drop(while: { $0 == "/" }))
-        parts.user = nil
-        parts.password = nil
-        guard let clean = parts.string else { return nil }
-        cleanURL = clean
+
+        if let password = resolvedPassword, !password.isEmpty {
+            username = resolvedUser
+            secret = password
+        } else if ["ghp_", "gho_", "ghu_", "ghs_", "github_pat_", "glpat-"].contains(where: resolvedUser.hasPrefix) {
+            // A token in place of the user name. Plain user names are fine to keep.
+            username = "oauth2"
+            secret = resolvedUser
+        } else {
+            return nil
+        }
+        self.scheme = resolvedScheme
+        self.host = resolvedPort.map { "\(resolvedHost):\($0)" } ?? resolvedHost
+        path = String(resolvedPath.drop(while: { $0 == "/" }))
+        cleanURL = resolvedCleanURL
     }
 
     /// A sign-in to `url`, for asking git whether a helper kept it.
     init?(url: String, username: String, secret: String) {
-        guard var parts = URLComponents(string: url), let scheme = parts.scheme?.lowercased(),
+        let cleanTarget = AskpassPrompt.target(of: url)
+        guard var parts = URLComponents(string: cleanTarget), let scheme = parts.scheme?.lowercased(),
               let host = parts.host, !host.isEmpty else { return nil }
         self.scheme = scheme
         self.host = parts.port.map { "\(host):\($0)" } ?? host

@@ -56,6 +56,8 @@ struct RepositoryCommands: Commands {
             Button("Switch Repository…") { store?.showRepoSwitcher = true }
                 .keyboardShortcut("o", modifiers: [.command, .shift])
                 .disabled(store == nil)
+            Button("Commit Identity…") { store?.showCommitIdentity = true }
+                .disabled(store == nil)
             Menu("Open In") {
                 Button("Finder") {
                     if let store { launcher.openInFinder(store.repo.url) }
@@ -153,10 +155,10 @@ struct RepositoryCommands: Commands {
             Divider()
             Button("Stage All") { run { await $0.stageAllChanges() } }
                 .keyboardShortcut("a", modifiers: [.command, .shift])
-                .disabled(store?.status.unstaged.isEmpty ?? true)
+                .disabled((store?.status.unstaged.isEmpty ?? true) || store?.hasPendingIndexUpdate == true)
             Button("Unstage All") { run { await $0.unstageAllChanges() } }
                 .keyboardShortcut("u", modifiers: [.command, .shift])
-                .disabled(store?.status.staged.isEmpty ?? true)
+                .disabled((store?.status.staged.isEmpty ?? true) || store?.hasPendingIndexUpdate == true)
             Button("Undo Last Commit") { run { await $0.undoLastCommit() } }
                 .keyboardShortcut("z", modifiers: [.command, .option])
                 .disabled(store?.headSHA == nil)
@@ -168,6 +170,8 @@ struct RepositoryCommands: Commands {
             Divider()
             Button("Rebase Current Branch onto…") { store?.presentRebaseOnto() }
                 .disabled(store?.status.branch == nil || store?.status.operation != nil)
+            Button("Preview Merge…") { store?.presentMergePreview() }
+                .disabled(store?.headSHA == nil)
             Menu("Apply Patch") {
                 Button("From File…") { run { await $0.applyPatchFile() } }
                 Button("From Clipboard") { run { await $0.applyPatchFromClipboard() } }

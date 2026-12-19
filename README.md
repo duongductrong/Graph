@@ -43,11 +43,13 @@ There is no sandbox, no bundled Git clone, and no duplicate config. Graph invoke
 | | Module | What it does |
 |---|---|---|
 | 🌿 | **Commit Graph** | Multi-lane colored branch history rendered in a virtualized AppKit `NSTableView` with CoreGraphics cells and O(1) row heights—staying inside an 8.3 ms frame budget at 120 Hz. |
-| 🔀 | **Diff & Compare** | Side-by-Side, Blocks, and Unified diffs with word-level LCS highlights, curved connector ribbons, Tree-sitter syntax highlighting (Swift, TypeScript, JS, Python), visual binary diff, and A/B file history. |
-| ✏️ | **Working Copy & Staging** | Stage, unstage, or discard by file, hunk, or individual line with glass hover controls that never shift layout height. Amend commits in place. |
+| 🔀 | **Diff & Compare** | Side-by-Side, Blocks, and Unified diffs with word-level LCS highlights, curved connector ribbons, Tree-sitter syntax highlighting for [31 languages and formats](docs/SYNTAX_HIGHLIGHTING.md), including JSX/TSX and embedded code, visual binary diff, and A/B file history. |
+| ✏️ | **Working Copy & Staging** | Stage or unstage files with checkboxes in Changes, review the staged and unstaged diffs, and stage, unstage, or discard individual hunks and lines. Amend commits in place. |
+| 👤 | **Commit Identity** | Set your global name and email in Settings → Git. Override either field in Repository → Commit Identity, or click the identity beside Commit in Changes or Quick Commit. |
 | 🧩 | **3-Way Merge & Rebase** | Resolve conflicts visually across Current HEAD (A), Live Result, and Incoming (B) with Base comparison, plus interactive rebase tools. |
+| 🔎 | **Merge Preview & Resolution Review** | Preview committed branches before merging with Ours / Result / Theirs, Base, conflict diagnostics and a topology diagram. Review a two-parent merge's resolution patch or changes made while resolving an active merge. |
 | ✨ | **Local AI Commit Agents** | Pipe staged diffs to Claude Code, Codex, Gemini CLI, OpenCode, or any custom local shell command—with quick style chips and automatic fence/ANSI cleanup. |
-| ⚡ | **Quick Commit & CLI** | Summon a floating Quick Commit panel via global shortcut, menu bar companion, or the bundled `graph` CLI (`graph quick`, `graph commit`, `graph open`). |
+| ⚡ | **Quick Commit & CLI** | Summon a floating Quick Commit panel via global shortcut, menu bar companion, or the bundled `graph` CLI (`graph quick`, `graph commit`, `graph open`). Press `⇧Space` to switch between the staged and unstaged diffs of a partially staged file. |
 | 🗂️ | **Worktrees & Tabs** | Create and switch native Git worktrees, drag to reorder repositories in a Liquid Glass tab strip, and jump between repos with `⇧⌘O`. |
 | 🚀 | **Quick Launch & Askpass** | Auto-detects 30+ installed editors and terminals (Cursor, Zed, VS Code, Xcode, Ghostty, iTerm2…) and answers SSH/HTTPS prompts inline with bundled `graph-askpass`. |
 
@@ -66,7 +68,7 @@ See [`docs/DESIGN_SYSTEM.md`](docs/DESIGN_SYSTEM.md) and [`docs/ARCHITECTURE.md`
 
 1. **Zero sandbox, real system `git`.** Runs your installed `git` directly so SSH config, hooks, GPG/SSH signing, and credential helpers work without extra setup.
 2. **Inline authentication.** The bundled `graph-askpass` helper answers SSH passphrases and HTTPS tokens natively, with SSH agent and GitHub CLI discovery built in.
-3. **Pure Foundation `Core/`.** Git execution, diff parsing, word-level LCS, conflict parsing, and graph layout have zero UI imports and are unit-tested alongside 120 Hz scroll performance benchmarks.
+3. **Foundation Git engine.** Git execution, diff parsing, word-level LCS, conflict parsing, and graph layout have zero UI imports and are unit-tested alongside 120 Hz scroll performance benchmarks.
 4. **No cloud proxy for AI.** Local AI commit generation pipes staged diffs straight to CLI agents already installed on your Mac—no extra subscriptions and no middleman servers.
 5. **Quiet in-app updates.** Developer ID signed and notarized DMG releases ship with automatic Sparkle updates.
 
@@ -74,16 +76,18 @@ See [`docs/DESIGN_SYSTEM.md`](docs/DESIGN_SYSTEM.md) and [`docs/ARCHITECTURE.md`
 
 - No account, no analytics, no telemetry.
 - All Git commands, diffing, and Tree-sitter highlighting run 100% locally on your Mac.
-- Network requests occur only when you run remote Git operations (`fetch`, `pull`, `push`), check for app updates via Sparkle, or invoke your configured local AI CLI.
+- Remote Git operations include background fetches when enabled. Sparkle checks for app updates, and your configured AI CLI may send the staged diff to its provider when you request a commit message. See the [security policy](SECURITY.md) for details.
 
 ## Requirements
 
 - macOS 14 Sonoma or later (Liquid Glass on macOS 26)
 - System `git` (Xcode Command Line Tools or Homebrew)
 
+Merge Preview requires Git 2.39+; resolution review requires Git 2.35+. Local inspection of partial clones requires Git 2.46+ and uses objects already available locally. See the [workflow guide and verification report](docs/GIT_VISUAL_WORKFLOWS.md) for entry points, limits and tested versions.
+
 ## Download
 
-Signed and notarized DMG builds will be published on the [Releases](https://github.com/duongductrong/Graph/releases) page. The first release is in preparation; until then, build from source below.
+Download the signed and notarized DMG from the [latest release](https://github.com/duongductrong/Graph/releases/latest).
 
 ## Build from source
 
@@ -132,7 +136,9 @@ Graph is licensed under the [BSD 3-Clause License](LICENSE). Copyright © 2026 T
 
 ## Contact
 
-Questions, bugs, or ideas? Open an [issue](https://github.com/duongductrong/Graph/issues).
+- [Open an issue](https://github.com/duongductrong/Graph/issues/new/choose) to report a bug, suggest an improvement, or ask a question.
+- Read the [contributing guide](CONTRIBUTING.md) and [Code of Conduct](CODE_OF_CONDUCT.md) before opening a pull request.
+- Follow the [security policy](SECURITY.md) to report a vulnerability privately.
 
 <div align="center">
 <sub>Made with care for the Mac.</sub>

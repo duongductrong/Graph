@@ -311,6 +311,7 @@ final class QuickCommitModel {
     /// Updates staging mode, selection, and focused file from a fresh `WorkingTreeStatus`.
     func applyStatus(_ next: WorkingTreeStatus, preserveSelection: Bool) {
         let oldMode = stagingMode
+        let previousFile = preserveSelection ? focusedFile : nil
         status = next
 
         if !next.staged.isEmpty {
@@ -337,15 +338,15 @@ final class QuickCommitModel {
             fullCommitMessageBackup = nil
         }
 
-        reconcileFocusedFile()
+        reconcileFocusedFile(previousFile: previousFile)
     }
 
-    private func reconcileFocusedFile() {
+    private func reconcileFocusedFile(previousFile: FileChange? = nil) {
         let files = displayFiles
         if let current = focusedFileID, files.contains(where: { $0.id == current }) {
             return
         }
-        focusedFileID = files.first?.id
+        focusedFileID = previousFile.flatMap { alternateDiffFile(for: $0)?.id } ?? files.first?.id
     }
 
     private func refreshCandidatesOnly() async {
@@ -448,6 +449,17 @@ final class QuickCommitModel {
     func toggleFocusedFile() {
         guard let focusedFile else { return }
         toggleSelection(focusedFile)
+    }
+
+    func alternateDiffFile(for file: FileChange) -> FileChange? {
+        let otherChanges = file.staged ? status.unstaged : status.staged
+        return otherChanges.first { $0.path == file.path }
+    }
+
+    func switchFocusedDiff() -> Bool {
+        guard !isLoadingStatus, let focusedFile, let alternate = alternateDiffFile(for: focusedFile) else { return false }
+        focusedFileID = alternate.id
+        return true
     }
 
     func diffSource(for file: FileChange) -> DiffSource {
@@ -878,6 +890,9 @@ final class QuickCommitModel {
 
         do {
             if !pathsToStage.isEmpty {
+                // Keep a batch selection out of the index while its Git identity still needs configuring.
+                let authorRef = status.commitAuthorRef(amending: isAmend, head: headSHA)
+                _ = try await CommitIdentitySettings(repository: repo.url).resolved(authorFrom: authorRef)
                 committingLabel = "Staging…"
                 try await repo.stage(pathsToStage)
             }
