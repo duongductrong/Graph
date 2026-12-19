@@ -1,3 +1,4 @@
+import AppKit
 import SwiftUI
 
 private struct RepositoryStoreKey: FocusedValueKey {
@@ -44,7 +45,11 @@ extension FocusedValues {
 
 /// "Repository" menu: remote, branch, stash, staging, and refresh operations with their keyboard shortcuts.
 struct RepositoryCommands: Commands {
-    @FocusedValue(\.repositoryStore) private var store
+    @FocusedValue(\.repositoryStore) private var focusedStore
+    @State private var quickCommit = QuickCommitController.shared
+    private var store: RepositoryStore? {
+        quickCommit.isPanelKey ? nil : focusedStore
+    }
     private var launcher: QuickLaunchStore { QuickLaunchStore.shared }
 
     var body: some Commands {
@@ -200,9 +205,14 @@ struct RepositoryCommands: Commands {
 
 /// "View" menu: sidebar, inspector, workspace/diff tabs, search, and navigation shortcuts.
 struct ViewCommands: Commands {
-    @FocusedValue(\.repositoryStore) private var store
-    @FocusedValue(\.workspaceStore) private var workspace
-    @FocusedValue(\.diffWindowActions) private var diffActions
+    @FocusedValue(\.repositoryStore) private var focusedStore
+    @FocusedValue(\.workspaceStore) private var focusedWorkspace
+    @FocusedValue(\.diffWindowActions) private var focusedDiffActions
+    @State private var quickCommit = QuickCommitController.shared
+    private var isQuickCommitKey: Bool { quickCommit.isPanelKey }
+    private var store: RepositoryStore? { isQuickCommitKey ? nil : focusedStore }
+    private var workspace: WorkspaceStore? { isQuickCommitKey ? nil : focusedWorkspace }
+    private var diffActions: DiffWindowCommandActions? { isQuickCommitKey ? nil : focusedDiffActions }
     @AppStorage(WorkspaceSettings.showTabBarKey) private var showTabBar = WorkspaceSettings.showTabBarDefault
     @AppStorage(CommitInspectorStyle.storageKey) private var inspectorStyleRaw = CommitInspectorStyle.rightPanel.rawValue
 
