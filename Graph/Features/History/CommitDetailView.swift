@@ -12,6 +12,10 @@ struct CommitDetailView: View {
     @State private var filesError: String?
     @State private var copied = false
     @State private var hoveredFile: String?
+    @State private var hoveredParent: String?
+    @State private var isInlineHovered = false
+    @State private var isCloseHovered = false
+    @State private var isCopyHovered = false
     @AppStorage(CommitInspectorStyle.storageKey) private var inspectorStyleRaw = CommitInspectorStyle.rightPanel.rawValue
 
     private var badges: [RefBadge] { RefBadge.make(from: commit.refs, isHead: commit.id == store.headSHA) }
@@ -20,18 +24,20 @@ struct CommitDetailView: View {
 
     var body: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 14) {
+            VStack(alignment: .leading, spacing: Spacing.xxl) {
                 header
                 if !badges.isEmpty { refsRow }
+                Divider().opacity(0.6)
                 message
                 if commit.parents.count == 2 {
                     Button("Review Merge Resolution…", systemImage: "arrow.triangle.merge") {
                         store.presentMergeReview(.commit(commit.id))
                     }.glassButtonStyle()
                 }
+                Divider().opacity(0.6)
                 fileSection
             }
-            .padding(12)
+            .padding(Spacing.huge)
         }
         .background(Palette.surface)
         .task(id: commit.id) { await loadFiles() }
@@ -40,87 +46,116 @@ struct CommitDetailView: View {
     // MARK: Header
 
     private var header: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            HStack(alignment: .top, spacing: 10) {
-                AvatarView(name: commit.authorName, email: commit.authorEmail, size: 40)
-                VStack(alignment: .leading, spacing: 2) {
+        VStack(alignment: .leading, spacing: Spacing.xl) {
+            HStack(alignment: .top, spacing: Spacing.l) {
+                AvatarView(name: commit.authorName, email: commit.authorEmail, size: 36)
+                VStack(alignment: .leading, spacing: Spacing.xxs) {
                     Text(commit.authorName).appFont(.subtitle, .semibold).lineLimit(1)
-                    Text(commit.authorEmail)
-                        .appFont(.detail).foregroundStyle(.secondary)
-                        .lineLimit(1).truncationMode(.middle).textSelection(.enabled)
+                    if !commit.authorEmail.isEmpty {
+                        Text(commit.authorEmail)
+                            .appFont(.detail).foregroundStyle(.secondary)
+                            .lineLimit(1).truncationMode(.middle).textSelection(.enabled)
+                    }
                     Text(commit.date.longGraphDate)
-                        .appFont(.detail).foregroundStyle(.secondary)
+                        .appFont(.caption).foregroundStyle(.tertiary)
+                        .monospacedDigit()
                 }
-                Spacer(minLength: 0)
-                HStack(spacing: 6) {
+                Spacer(minLength: Spacing.xs)
+                HStack(spacing: Spacing.xs) {
                     Button { inspectorStyleRaw = CommitInspectorStyle.inline.rawValue } label: {
                         Image(systemName: CommitInspectorStyle.inline.symbol)
-                            .foregroundStyle(.tertiary)
-                            .appFont(.control)
+                            .appFont(.caption, .medium)
+                            .foregroundStyle(isInlineHovered ? .primary : .secondary)
+                            .frame(width: 24, height: 24)
+                            .background(isInlineHovered ? Palette.subtleHoverFill : .clear,
+                                        in: RoundedRectangle(cornerRadius: Radius.chip, style: .continuous))
+                            .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
+                    .onHover { isInlineHovered = $0 }
+                    .pointingHandCursor()
                     .help("Switch to Inline Commit Details")
+
                     Button { store.showCommitInspector = false } label: {
-                        Image(systemName: "xmark.circle.fill").foregroundStyle(.tertiary).appFont(.heading)
+                        Image(systemName: "xmark")
+                            .appFont(.micro, .bold)
+                            .foregroundStyle(isCloseHovered ? .primary : .secondary)
+                            .frame(width: 24, height: 24)
+                            .background(isCloseHovered ? Palette.subtleHoverFill : .clear,
+                                        in: RoundedRectangle(cornerRadius: Radius.chip, style: .continuous))
+                            .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
+                    .onHover { isCloseHovered = $0 }
+                    .pointingHandCursor()
                     .help("Close Inspector (⇧⌘B)")
                 }
             }
 
-            Divider().opacity(0.5)
-
-            VStack(alignment: .leading, spacing: 8) {
+            VStack(alignment: .leading, spacing: Spacing.s) {
                 labeled("Commit") {
-                    HStack(spacing: 6) {
+                    HStack(spacing: Spacing.s) {
                         Text(commit.id)
                             .appFont(.caption, design: .monospaced)
+                            .foregroundStyle(.primary.opacity(0.9))
                             .lineLimit(1).truncationMode(.middle)
                             .textSelection(.enabled)
                         Button { copySHA() } label: {
                             Image(systemName: copied ? "checkmark" : "doc.on.doc")
-                                .appFont(.caption)
-                                .foregroundStyle(copied ? Palette.positive : Color.secondary)
-                                .frame(width: 16)
+                                .appFont(.micro, .medium)
+                                .foregroundStyle(copied ? Palette.positive : (isCopyHovered ? .primary : .secondary))
+                                .frame(width: 20, height: 20)
+                                .background(isCopyHovered ? Palette.subtleHoverFill : .clear,
+                                            in: RoundedRectangle(cornerRadius: Radius.badge, style: .continuous))
+                                .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
+                        .onHover { isCopyHovered = $0 }
+                        .pointingHandCursor()
                         .help("Copy SHA (⇧⌘C)")
                     }
                 }
                 if !commit.parents.isEmpty {
                     labeled(commit.parents.count > 1 ? "Parents" : "Parent") {
-                        HStack(spacing: 6) {
+                        FlowLayout(spacing: Spacing.s) {
                             ForEach(commit.parents, id: \.self) { parent in
+                                let isHovered = hoveredParent == parent
                                 Button { selectParent(parent) } label: {
                                     Text(String(parent.prefix(8)))
-                                        .appFont(.caption, design: .monospaced)
-                                        .padding(.horizontal, 7).padding(.vertical, 2)
-                                        .background(accent.opacity(0.16), in: Capsule())
-                                        .foregroundStyle(accent)
+                                        .appFont(.caption, .medium, design: .monospaced)
+                                        .foregroundStyle(isHovered ? .primary : .secondary)
+                                        .padding(.horizontal, Spacing.m)
+                                        .padding(.vertical, Spacing.xxs)
+                                        .background(isHovered ? Palette.subtleActiveFill : Palette.subtleFill, in: Capsule())
+                                        .overlay(Capsule().strokeBorder(Palette.subtleStroke, lineWidth: 0.5))
                                 }
                                 .buttonStyle(.plain)
-                                .help("Go to parent")
+                                .onHover { hoveredParent = $0 ? parent : (hoveredParent == parent ? nil : hoveredParent) }
+                                .pointingHandCursor()
+                                .help("Go to parent \(parent.prefix(8))")
                             }
                         }
                     }
                 }
             }
+            .padding(.horizontal, Spacing.l)
+            .padding(.vertical, Spacing.m)
+            .background(Palette.subtleFill, in: RoundedRectangle(cornerRadius: Radius.control, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: Radius.control, style: .continuous).strokeBorder(Palette.subtleStroke, lineWidth: 0.5))
         }
-        .padding(12)
-        .glassCard(cornerRadius: Radius.panel)
     }
 
     private func labeled<C: View>(_ title: String, @ViewBuilder _ content: () -> C) -> some View {
-        HStack(alignment: .firstTextBaseline, spacing: 8) {
-            Text(title).appFont(.caption, .medium).foregroundStyle(.secondary)
-                .frame(width: 52, alignment: .leading)
+        HStack(alignment: .firstTextBaseline, spacing: Spacing.m) {
+            Text(title).appFont(.caption, .medium).foregroundStyle(.tertiary)
+                .frame(width: 48, alignment: .leading)
             content()
             Spacer(minLength: 0)
         }
     }
 
     private var refsRow: some View {
-        FlowLayout(spacing: 6) {
+        FlowLayout(spacing: Spacing.s) {
             ForEach(badges) { RefBadgeView(badge: $0, color: accent) }
         }
     }
@@ -128,7 +163,7 @@ struct CommitDetailView: View {
     // MARK: Message
 
     private var message: some View {
-        VStack(alignment: .leading, spacing: 6) {
+        VStack(alignment: .leading, spacing: Spacing.s) {
             Text(commit.subject)
                 .appFont(.subtitle, .semibold)
                 .textSelection(.enabled)
@@ -142,36 +177,42 @@ struct CommitDetailView: View {
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(.horizontal, 2)
     }
 
     // MARK: Files
 
     private var fileSection: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            HStack(spacing: 8) {
+        VStack(alignment: .leading, spacing: Spacing.s) {
+            HStack(spacing: Spacing.m) {
                 Text(files.isEmpty && loadingFiles ? "Changed Files" : "Changed Files (\(files.count))")
                     .appFont(.detail, .semibold).foregroundStyle(.secondary)
                 Spacer()
                 if !files.isEmpty {
-                    HStack(spacing: 6) {
-                        Text("+\(totalAdditions)").foregroundStyle(Palette.addition)
-                        Text("−\(totalDeletions)").foregroundStyle(Palette.deletion)
+                    HStack(spacing: Spacing.s) {
+                        if totalAdditions > 0 { Text("+\(totalAdditions)").foregroundStyle(Palette.addition) }
+                        if totalDeletions > 0 { Text("−\(totalDeletions)").foregroundStyle(Palette.deletion) }
                     }
                     .appFont(.detail, .medium, design: .monospaced)
+                    .monospacedDigit()
                 }
             }
-            .padding(.horizontal, 2)
 
             if loadingFiles && files.isEmpty {
-                HStack { ProgressView().controlSize(.small); Text("Loading files…").foregroundStyle(.secondary) }
-                    .appFont(.control).padding(8)
+                HStack(spacing: Spacing.m) {
+                    ProgressView().controlSize(.small)
+                    Text("Loading files…").foregroundStyle(.secondary)
+                }
+                .appFont(.control)
+                .padding(.vertical, Spacing.m)
             } else if let filesError {
-                Label(filesError, systemImage: "exclamationmark.triangle").appFont(.control).foregroundStyle(.secondary)
+                Label(filesError, systemImage: "exclamationmark.triangle")
+                    .appFont(.control).foregroundStyle(.secondary)
             } else if files.isEmpty {
-                Text("No file changes").appFont(.control).foregroundStyle(.secondary).padding(8)
+                Text("No file changes")
+                    .appFont(.control).foregroundStyle(.tertiary)
+                    .padding(.vertical, Spacing.s)
             } else {
-                LazyVStack(spacing: 1) {
+                LazyVStack(spacing: Spacing.xxs) {
                     ForEach(files) { file in fileRow(file) }
                 }
             }
@@ -184,29 +225,31 @@ struct CommitDetailView: View {
         return Button {
             store.diffRequest = .commit(sha: commit.id, path: file.path)
         } label: {
-            HStack(spacing: 8) {
+            HStack(spacing: Spacing.m) {
                 FileStatusBadge(status: file.status)
                 VStack(alignment: .leading, spacing: 0) {
                     Text(name).appFont(.row, .medium).lineLimit(1).truncationMode(.middle)
                     if !dir.isEmpty {
-                        Text(dir).appFont(.label).foregroundStyle(.secondary).lineLimit(1).truncationMode(.head)
+                        Text(dir).appFont(.label).foregroundStyle(.tertiary).lineLimit(1).truncationMode(.head)
                     }
                 }
-                Spacer(minLength: 4)
+                Spacer(minLength: Spacing.xs)
                 if file.additions > 0 || file.deletions > 0 {
-                    HStack(spacing: 4) {
+                    HStack(spacing: Spacing.xs) {
                         if file.additions > 0 { Text("+\(file.additions)").foregroundStyle(Palette.addition) }
                         if file.deletions > 0 { Text("−\(file.deletions)").foregroundStyle(Palette.deletion) }
                     }
                     .appFont(.caption, .medium, design: .monospaced)
+                    .monospacedDigit()
                 }
             }
-            .padding(.horizontal, 8).padding(.vertical, 5)
-            .background(hoveredFile == file.id ? Color.primary.opacity(0.07) : Color.clear,
+            .padding(.horizontal, Spacing.m).padding(.vertical, Spacing.s)
+            .background(hoveredFile == file.id ? Palette.subtleHoverFill : Color.clear,
                         in: RoundedRectangle(cornerRadius: Radius.chip, style: .continuous))
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .pointingHandCursor()
         .onHover { hoveredFile = $0 ? file.id : (hoveredFile == file.id ? nil : hoveredFile) }
         .help(file.oldPath.map { "\($0) → \(file.path)" } ?? file.path)
         .contextMenu {

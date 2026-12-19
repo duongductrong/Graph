@@ -197,7 +197,6 @@ struct ChangeListView: NSViewRepresentable {
             let wanted = index.rowIndexes(of: new.selection)
             if wanted != table.selectedRowIndexes {
                 table.selectRowIndexes(wanted, byExtendingSelection: false)
-                redrawSeparators()
             }
         }
 
@@ -243,9 +242,7 @@ struct ChangeListView: NSViewRepresentable {
                 }
             case .file(let change):
                 guard let cell = view as? ChangeCellView else { return }
-                cell.configure(change, canToggle: parent.canToggle(change),
-                               separatorAbove: index.change(atRow: row - 1) == nil,
-                               separatorBelow: index.change(atRow: row + 1) != nil)
+                cell.configure(change, canToggle: parent.canToggle(change))
                 cell.onToggle = { [weak self] in
                     guard let self, self.parent.canToggle(change) else { return }
                     if change.staged { self.parent.actions.unstage([change]) }
@@ -261,15 +258,9 @@ struct ChangeListView: NSViewRepresentable {
         }
 
         func tableViewSelectionDidChange(_ notification: Notification) {
-            redrawSeparators()
             guard !isApplying, let table else { return }
             let ids = Set(table.selectedRowIndexes.compactMap { index.change(atRow: $0)?.id })
             if ids != parent.selection { parent.selection = ids }
-        }
-
-        /// Separators hide next to selected rows, so a selection change repaints the (visible) cells.
-        private func redrawSeparators() {
-            table?.enumerateAvailableRowViews { rowView, _ in (rowView.view(atColumn: 0) as? NSView)?.needsDisplay = true }
         }
 
         private var selectedChanges: [FileChange] {
@@ -410,9 +401,6 @@ final class ChangeCellView: NSTableCellView, NSViewToolTipOwner {
     private static let countFont = NSFont.monospacedSystemFont(ofSize: AppFont.label.size, weight: .medium)
 
     private(set) var change: FileChange?
-    /// Under the section header, and between files.
-    private var separatorAbove = false
-    private var separatorBelow = false
     var onToggle: (() -> Void)?
 
     private let checkbox = ChangeStageCheckbox(checkboxWithTitle: "", target: nil, action: nil)
@@ -434,9 +422,9 @@ final class ChangeCellView: NSTableCellView, NSViewToolTipOwner {
     override var isFlipped: Bool { true }
     override var backgroundStyle: NSView.BackgroundStyle { didSet { needsDisplay = true } }
 
-    func configure(_ change: FileChange, canToggle: Bool, separatorAbove: Bool, separatorBelow: Bool) {
+    func configure(_ change: FileChange, canToggle: Bool) {
         if checkbox.isEnabled != canToggle { checkbox.isEnabled = canToggle }
-        guard self.change != change || self.separatorAbove != separatorAbove || self.separatorBelow != separatorBelow else { return }
+        guard self.change != change else { return }
         if self.change?.id != change.id {
             checkbox.state = change.staged ? .on : .off
             let action = change.staged ? "Unstage" : "Stage"
@@ -445,8 +433,6 @@ final class ChangeCellView: NSTableCellView, NSViewToolTipOwner {
             checkbox.setAccessibilityHelp(checkbox.toolTip)
         }
         self.change = change
-        self.separatorAbove = separatorAbove
-        self.separatorBelow = separatorBelow
         updateToolTip()
         needsDisplay = true
     }
@@ -467,7 +453,7 @@ final class ChangeCellView: NSTableCellView, NSViewToolTipOwner {
     }
 
     private var badgeRect: CGRect {
-        CGRect(x: Sizing.rowButton, y: floor((bounds.height - FileStatusBadge.side) / 2),
+        CGRect(x: Sizing.rowButton + Spacing.xs, y: floor((bounds.height - FileStatusBadge.side) / 2),
                width: FileStatusBadge.side, height: FileStatusBadge.side)
     }
 
@@ -524,7 +510,7 @@ final class ChangeCellView: NSTableCellView, NSViewToolTipOwner {
         guard let change, let ctx = NSGraphicsContext.current?.cgContext else { return }
         let emphasized = backgroundStyle == .emphasized
         let h = bounds.height
-        FileStatusBadge.draw(change.status, at: badgeRect.origin, in: ctx)
+        FileStatusBadge.draw(change.status, at: badgeRect.origin, emphasized: emphasized, in: ctx)
 
         let counts = counts()
         var right = bounds.width
@@ -550,24 +536,6 @@ final class ChangeCellView: NSTableCellView, NSViewToolTipOwner {
                                 x: textX, baseline: CanvasText.baseline(Self.pathFont, top: top + nameHeight, height: pathHeight), in: ctx)
             }
         }
-
-        drawSeparators(in: ctx)
-    }
-
-    /// Separators hide where they would touch a selection highlight.
-    private func drawSeparators(in ctx: CGContext) {
-        guard separatorAbove || separatorBelow, let table = enclosingTableView else { return }
-        let row = table.row(for: self)
-        guard row >= 0, !table.isRowSelected(row) else { return }
-        ctx.setFillColor(NSColor.separatorColor.cgColor)
-        if separatorAbove { ctx.fill(CGRect(x: 0, y: 0, width: bounds.width, height: 1)) }
-        if separatorBelow, !table.isRowSelected(row + 1) {
-            ctx.fill(CGRect(x: 0, y: bounds.height - 1, width: bounds.width, height: 1))
-        }
-    }
-
-    private var enclosingTableView: NSTableView? {
-        sequence(first: superview, next: { $0?.superview }).lazy.compactMap { $0 as? NSTableView }.first
     }
 
     // MARK: Accessibility
@@ -662,16 +630,16 @@ final class ChangeHeaderCellView: NSTableCellView, ChangeHostedControl {
         guard let section, let ctx = NSGraphicsContext.current?.cgContext else { return }
         let h = bounds.height
         let title = CanvasText.line(section.title, font: Self.titleFont, color: .secondaryLabelColor)
-        CanvasText.draw(title, x: 0, baseline: CanvasText.baseline(Self.titleFont, top: 0, height: h), in: ctx)
+        CanvasText.draw(title, x: Spacing.xxs, baseline: CanvasText.baseline(Self.titleFont, top: 0, height: h), in: ctx)
 
         let countLine = CanvasText.line("\(count)", font: Self.countFont, color: .secondaryLabelColor)
         let pillHeight = ceil(Self.countFont.ascender - Self.countFont.descender + Self.countFont.leading) + 2
-        let pill = CGRect(x: ceil(CanvasText.width(title)) + 6, y: floor((h - pillHeight) / 2),
-                          width: ceil(CanvasText.width(countLine)) + 12, height: pillHeight)
+        let pill = CGRect(x: Spacing.xxs + ceil(CanvasText.width(title)) + Spacing.s, y: floor((h - pillHeight) / 2),
+                          width: ceil(CanvasText.width(countLine)) + Spacing.xl, height: pillHeight)
         ctx.addPath(CGPath(roundedRect: pill, cornerWidth: pill.height / 2, cornerHeight: pill.height / 2, transform: nil))
-        ctx.setFillColor(NSColor.quaternaryLabelColor.cgColor)
+        ctx.setFillColor(NSColor.labelColor.faded(0.08).cgColor)
         ctx.fillPath()
-        CanvasText.draw(countLine, x: pill.minX + 6, baseline: CanvasText.baseline(Self.countFont, top: pill.minY, height: pill.height),
+        CanvasText.draw(countLine, x: pill.minX + Spacing.s, baseline: CanvasText.baseline(Self.countFont, top: pill.minY, height: pill.height),
                         in: ctx)
     }
 

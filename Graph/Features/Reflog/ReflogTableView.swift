@@ -330,7 +330,7 @@ final class ReflogNSTableView: NSTableView {
     }
 }
 
-/// The accent selection pill, whether or not the list has keyboard focus.
+/// Restrained accent selection wash matching `CommitGraphTableView`, whether or not the list has keyboard focus.
 private final class ReflogRowView: NSTableRowView {
     static let reuseIdentifier = NSUserInterfaceItemIdentifier("ReflogRow")
 
@@ -341,11 +341,17 @@ private final class ReflogRowView: NSTableRowView {
 
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
-    override var isEmphasized: Bool { get { true } set {} }
+    override var isEmphasized: Bool { get { false } set {} }
 
     override func drawSelection(in dirtyRect: NSRect) {
-        NSColor.controlAccentColor.setFill()
-        NSBezierPath(roundedRect: ReflogCellView.pillRect(in: bounds), xRadius: Radius.row, yRadius: Radius.row).fill()
+        let rect = ReflogCellView.pillRect(in: bounds)
+        let path = NSBezierPath(roundedRect: rect, xRadius: Radius.row, yRadius: Radius.row)
+        NSColor.controlAccentColor.withAlphaComponent(0.22).setFill()
+        path.fill()
+        let border = NSBezierPath(roundedRect: rect.insetBy(dx: 0.25, dy: 0.25), xRadius: Radius.row, yRadius: Radius.row)
+        border.lineWidth = 0.5
+        NSColor.controlAccentColor.withAlphaComponent(0.32).setStroke()
+        border.stroke()
     }
 }
 
@@ -430,31 +436,38 @@ final class ReflogCellView: NSTableCellView, NSViewToolTipOwner {
 
     private static func lineHeight(_ font: NSFont) -> CGFloat { ceil(font.ascender - font.descender + font.leading) }
 
-    /// `text` on a rounded fill, vertically centred on `midY`.
+    /// `text` on a rounded fill with optional hairline stroke, vertically centred on `midY`.
     @discardableResult
     private func chip(_ text: CTLine, font: NSFont, x: CGFloat, midY: CGFloat, padding: CGSize, radius: CGFloat?,
-                      fill: NSColor, in ctx: CGContext) -> CGRect {
+                      fill: NSColor, stroke: NSColor? = nil, in ctx: CGContext) -> CGRect {
         let height = Self.lineHeight(font) + padding.height * 2
         let rect = CGRect(x: x, y: floor(midY - height / 2), width: ceil(CanvasText.width(text)) + padding.width * 2, height: height)
         let corner = min(radius ?? height / 2, height / 2)
+        ctx.saveGState()
         ctx.addPath(CGPath(roundedRect: rect, cornerWidth: corner, cornerHeight: corner, transform: nil))
         ctx.setFillColor(fill.cgColor)
         ctx.fillPath()
+        if let stroke {
+            let strokeRect = rect.insetBy(dx: 0.25, dy: 0.25)
+            let strokeCorner = max(1, min(corner, strokeRect.height / 2))
+            ctx.addPath(CGPath(roundedRect: strokeRect, cornerWidth: strokeCorner, cornerHeight: strokeCorner, transform: nil))
+            ctx.setStrokeColor(stroke.cgColor)
+            ctx.setLineWidth(0.5)
+            ctx.strokePath()
+        }
+        ctx.restoreGState()
         CanvasText.draw(text, x: x + padding.width, baseline: CanvasText.baseline(font, top: rect.minY, height: height), in: ctx)
         return rect
     }
 
     override func draw(_ dirtyRect: NSRect) {
         guard let entry, let ctx = NSGraphicsContext.current?.cgContext else { return }
-        let selected = backgroundStyle == .emphasized
+        let selected = (superview as? NSTableRowView)?.isSelected ?? false
         let pill = Self.pillRect(in: bounds)
         if isHovered, !selected {
             ctx.addPath(CGPath(roundedRect: pill, cornerWidth: Radius.row, cornerHeight: Radius.row, transform: nil))
             ctx.setFillColor(NSColor.labelColor.faded(0.06).cgColor)
             ctx.fillPath()
-        }
-        func color(_ normal: NSColor, selectedAlpha: CGFloat = 1) -> NSColor {
-            selected ? NSColor.white.withAlphaComponent(selectedAlpha) : normal
         }
         let midY = bounds.midY
         func centred(_ line: CTLine, _ font: NSFont, x: CGFloat) {
@@ -462,28 +475,27 @@ final class ReflogCellView: NSTableCellView, NSViewToolTipOwner {
         }
 
         var x = pill.minX + Spacing.l
-        centred(CanvasText.truncated(entry.selector, font: Self.selectorFont, color: color(.secondaryLabelColor, selectedAlpha: 0.9),
+        centred(CanvasText.truncated(entry.selector, font: Self.selectorFont,
+                                     color: selected ? .labelColor : .secondaryLabelColor,
                                      width: Self.columnWidth, type: .middle), Self.selectorFont, x: x)
         x += Self.columnWidth + Spacing.m
 
         let kindColor = Self.color(of: entry.kind)
-        chip(CanvasText.line(entry.kind.label, font: Self.kindFont, color: color(kindColor)), font: Self.kindFont,
+        chip(CanvasText.line(entry.kind.label, font: Self.kindFont, color: kindColor), font: Self.kindFont,
              x: x, midY: midY, padding: CGSize(width: Spacing.s, height: Spacing.xxs), radius: nil,
-             fill: selected ? NSColor.white.withAlphaComponent(0.2) : kindColor.faded(0.14), in: ctx)
+             fill: kindColor.faded(0.12), stroke: kindColor.faded(0.32), in: ctx)
         x += Self.columnWidth + Spacing.m
 
-        // Trailing: age, then the SHA chip.
+        // Trailing: age, then clean monospaced SHA (matching CommitGraphTableView).
         var right = pill.maxX - Spacing.l
-        let date = CanvasText.line(entry.date.compactRelativeDate(), font: Self.dateFont,
-                                   color: color(.tertiaryLabelColor, selectedAlpha: 0.85))
+        let date = CanvasText.line(entry.date.compactRelativeDate(), font: Self.dateFont, color: .tertiaryLabelColor)
         centred(date, Self.dateFont, x: right - CanvasText.width(date))
-        right -= Self.dateWidth + Spacing.m
-        let sha = CanvasText.line(entry.shortSHA, font: Self.shaFont, color: color(.secondaryLabelColor, selectedAlpha: 0.9))
-        let shaWidth = ceil(CanvasText.width(sha)) + Spacing.s * 2
+        right -= Self.dateWidth + Spacing.l
+        let sha = CanvasText.line(entry.shortSHA, font: Self.shaFont, color: selected ? .labelColor : .secondaryLabelColor)
+        let shaWidth = ceil(CanvasText.width(sha))
         right -= shaWidth
-        chip(sha, font: Self.shaFont, x: right, midY: midY, padding: CGSize(width: Spacing.s, height: Spacing.xxs),
-             radius: Radius.chip, fill: selected ? NSColor.white.withAlphaComponent(0.15) : NSColor.secondaryLabelColor.faded(0.18), in: ctx)
-        right -= Spacing.m
+        centred(sha, Self.shaFont, x: right)
+        right -= Spacing.xl
 
         let width = right - x
         guard width > 8 else { return }
@@ -491,21 +503,21 @@ final class ReflogCellView: NSTableCellView, NSViewToolTipOwner {
         let subjectHeight = entry.commitSubject.isEmpty ? 0 : Self.lineHeight(Self.subjectFont) + Spacing.xxs
         let top = floor(midY - (actionHeight + subjectHeight) / 2)
 
-        let tag = isDangling ? CanvasText.line("Dangling", font: Self.tagFont, color: color(.systemOrange)) : nil
+        let tag = isDangling ? CanvasText.line("Dangling", font: Self.tagFont, color: .systemOrange) : nil
         let tagWidth = tag.map { ceil(CanvasText.width($0)) + Spacing.xs * 2 + Spacing.s } ?? 0
-        let action = CanvasText.truncated(entry.action, font: Self.actionFont, color: color(.labelColor),
+        let action = CanvasText.truncated(entry.action, font: Self.actionFont, color: .labelColor,
                                           width: max(8, width - tagWidth), type: .end)
         CanvasText.draw(action, x: x, baseline: CanvasText.baseline(Self.actionFont, top: top, height: actionHeight), in: ctx)
         danglingRect = .zero
         if let tag, width > tagWidth {
             danglingRect = chip(tag, font: Self.tagFont, x: x + ceil(CanvasText.width(action)) + Spacing.s,
                                 midY: top + actionHeight / 2, padding: CGSize(width: Spacing.xs, height: 1), radius: Radius.badge,
-                                fill: selected ? NSColor.white.withAlphaComponent(0.2) : NSColor.systemOrange.faded(0.16), in: ctx)
+                                fill: NSColor.systemOrange.faded(0.14), stroke: NSColor.systemOrange.faded(0.34), in: ctx)
         }
         if !entry.commitSubject.isEmpty {
             let height = Self.lineHeight(Self.subjectFont)
             CanvasText.draw(CanvasText.truncated(entry.commitSubject, font: Self.subjectFont,
-                                                 color: color(.secondaryLabelColor, selectedAlpha: 0.8), width: width, type: .end),
+                                                 color: .secondaryLabelColor, width: width, type: .end),
                             x: x, baseline: CanvasText.baseline(Self.subjectFont, top: top + actionHeight + Spacing.xxs, height: height),
                             in: ctx)
         }

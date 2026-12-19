@@ -451,9 +451,9 @@ struct ImageDiffView: View {
         case .checkerboard:
             CheckerboardBackground()
         case .light:
-            Color.white
+            Palette.canvasLight
         case .dark:
-            Color(red: 0.09, green: 0.09, blue: 0.10)
+            Palette.canvasDark
         }
     }
 
@@ -634,13 +634,11 @@ struct ImageDiffView: View {
 
 /// GPU-friendly tiled checkerboard backdrop for transparent images (zero per-frame heap churn).
 private struct CheckerboardBackground: View {
-    @Environment(\.colorScheme) private var colorScheme
-
     var body: some View {
         Canvas { ctx, size in
             let tile: CGFloat = 12
-            let light: Color = colorScheme == .dark ? Color(white: 0.16) : Color(white: 0.94)
-            let dark: Color = colorScheme == .dark ? Color(white: 0.12) : Color(white: 0.86)
+            let light = Palette.checkerLight
+            let dark = Palette.checkerDark
             ctx.fill(Path(CGRect(origin: .zero, size: size)), with: .color(light))
 
             let cols = Int(ceil(size.width / tile))
