@@ -66,7 +66,11 @@ struct SettingsSidebarView: View {
                     }
                 }
                 .onMoveCommand(perform: moveSelection)
-                .onExitCommand { query = "" }
+                .onKeyPress(.escape) {
+                    guard !query.isEmpty else { return .ignored }
+                    query = ""
+                    return .handled
+                }
 
             if isSearching {
                 Button {

@@ -62,6 +62,10 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
         created.setFrameAutosaveName(Self.frameAutosaveName)
 
         let rootView = SettingsRootView()
+            .escapeToClose { [weak created] in
+                guard let created, created.attachedSheet == nil else { return }
+                created.performClose(nil)
+            }
         created.contentView = NSHostingView(rootView: rootView)
         return created
     }

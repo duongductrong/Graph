@@ -82,6 +82,19 @@ struct GraphApp: App {
     }
 }
 
+extension View {
+    /// Registers a window-scoped Escape / cancel shortcut even when no SwiftUI control has focus.
+    func escapeToClose(_ close: @escaping () -> Void) -> some View {
+        background {
+            Button("Close", action: close)
+                .keyboardShortcut(.cancelAction)
+                .frame(width: 0, height: 0)
+                .opacity(0)
+                .accessibilityHidden(true)
+        }
+    }
+}
+
 final class GraphAppDelegate: NSObject, NSApplicationDelegate {
     private let launchedAt = Date()
 

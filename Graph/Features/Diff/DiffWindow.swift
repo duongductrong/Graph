@@ -2,6 +2,7 @@ import SwiftUI
 
 /// Root of the standalone diff window (`openWindow(id: "diff", value: DiffWindowRequest)`).
 struct DiffWindow: View {
+    @Environment(\.dismiss) private var dismiss
     let request: DiffWindowRequest
     @State private var model: DiffViewModel
     @State private var showHistory = true
@@ -77,6 +78,15 @@ struct DiffWindow: View {
                 model.setSource(r.source, repo: GitRepository(url: URL(fileURLWithPath: r.repoPath)))
                 if r.source.isObjectSnapshot { showHistory = false; model.showBlame = false }
                 if r.showBlame { model.showBlame = true }
+            }
+            .escapeToClose {
+                if showInfo {
+                    showInfo = false
+                } else if model.isFindPresented && !model.isShowingVisualOrBinary {
+                    model.closeFind()
+                } else {
+                    dismiss()
+                }
             }
     }
 }

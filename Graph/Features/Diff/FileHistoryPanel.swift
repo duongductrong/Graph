@@ -65,8 +65,8 @@ struct FileHistoryPanel: View {
                     .textFieldStyle(.plain)
                     .focused($filterFocused)
                     .onKeyPress(.escape) {
-                        if !filter.isEmpty { filter = "" }
-                        else { filterFocused = false }
+                        guard !filter.isEmpty else { return .ignored }
+                        filter = ""
                         return .handled
                     }
                 if !filter.isEmpty {
