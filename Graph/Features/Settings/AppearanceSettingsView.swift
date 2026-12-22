@@ -190,6 +190,7 @@ struct AppearanceSettingsView: View {
                             }
                         )
                     }
+                    .dismissesOnEscape($showFontPicker)
                 }
 
                 Divider()

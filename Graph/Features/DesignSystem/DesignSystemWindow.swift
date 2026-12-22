@@ -17,7 +17,9 @@ enum DesignSystemWindow {
 }
 
 struct DesignSystemView: View {
+    var onClose: (() -> Void)? = nil
     @Environment(\.appearance) private var appearance
+    @Environment(\.dismiss) private var dismiss
 
     var body: some View {
         ScrollViewReader { proxy in
@@ -45,6 +47,7 @@ struct DesignSystemView: View {
         }
         .frame(minWidth: 720, minHeight: 560)
         .background(Palette.surface)
+        .escapeToClose { (onClose ?? { dismiss() })() }
     }
 
     // MARK: Tokens
