@@ -219,6 +219,12 @@ struct RepositoryContentView: View {
             .frame(minWidth: Sizing.repositoryMin.width,
                    minHeight: Sizing.repositoryMin.height)
         }
+        // Removing the inspector must not animate: AppKit reports the collapse when the animation ends, and if Right
+        // Panel is chosen again by then, that late report closes the new panel through `inspectorBinding`.
+        .transaction(value: inspectorStyle) {
+            $0.animation = nil
+            $0.disablesAnimations = true
+        }
         .onGeometryChange(for: Bool.self) { $0.size.width < Sizing.compactToolbarBelow } action: { compact in
             // Hop out of the layout pass before touching observable state.
             Task { @MainActor in
