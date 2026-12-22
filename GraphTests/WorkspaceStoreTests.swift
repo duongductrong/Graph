@@ -920,6 +920,43 @@ final class SecondaryWindowEscapeTests: XCTestCase {
         XCTAssertTrue(closed)
     }
 
+    func testEscapeDismissesOpenPopoverBeforeClosing() throws {
+        struct PopoverHarness: View {
+            let onPopoverChange: (Bool) -> Void
+            let onClose: () -> Void
+            @State private var showInfo = false
+
+            var body: some View {
+                Text("Info")
+                    .onAppear { showInfo = true }
+                    .popover(isPresented: $showInfo) { Text("Details").padding() }
+                    .dismissesOnEscape($showInfo)
+                    .onChange(of: showInfo) { _, shown in onPopoverChange(shown) }
+                    .frame(width: 300, height: 200)
+                    .escapeToClose(onClose)
+            }
+        }
+
+        var popoverShown = false
+        var closed = false
+        let (window, _) = host(PopoverHarness(onPopoverChange: { popoverShown = $0 }, onClose: { closed = true }))
+        defer { window.close() }
+
+        pumpRunLoop(0.5)
+        XCTAssertTrue(popoverShown)
+
+        // The parent window can stay key while a popover without focusable content is open.
+        window.makeFirstResponder(window)
+        window.sendEvent(try escapeEvent(in: window))
+        pumpRunLoop(0.5)
+        XCTAssertFalse(popoverShown)
+        XCTAssertFalse(closed)
+
+        window.sendEvent(try escapeEvent(in: window))
+        pumpRunLoop()
+        XCTAssertTrue(closed)
+    }
+
     func testDiffEscapeClearsTextSelectionThenFindBarThenCloses() throws {
         let old = ["let a = 1", "let b = 2"]
         let new = ["let a = 1", "let b = 3"]

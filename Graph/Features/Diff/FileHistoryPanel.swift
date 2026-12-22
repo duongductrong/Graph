@@ -246,6 +246,7 @@ struct FileHistoryRow: View {
                 .popover(isPresented: $showInfo, arrowEdge: .leading) {
                     CommitInfoPopover(commit: commit, model: model, isA: isA, isB: isB)
                 }
+                .dismissesOnEscape($showInfo)
             }
         }
         .padding(8)

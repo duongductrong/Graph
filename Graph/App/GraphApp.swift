@@ -84,14 +84,78 @@ struct GraphApp: App {
 
 extension View {
     /// Registers a window-scoped Escape / cancel shortcut even when no SwiftUI control has focus.
+    /// Popovers marked with `dismissesOnEscape` are dismissed first, one per key press.
     func escapeToClose(_ close: @escaping () -> Void) -> some View {
-        background {
-            Button("Close", action: close)
+        modifier(EscapeToCloseModifier(close: close))
+    }
+
+    /// Lets the enclosing `escapeToClose` dismiss this popover before it closes the window.
+    /// The parent window can stay key while a popover is open, so the popover may never see Escape.
+    func dismissesOnEscape(_ isPresented: Binding<Bool>) -> some View {
+        modifier(DismissesOnEscapeModifier(isPresented: isPresented))
+    }
+}
+
+/// Popovers currently open inside an `escapeToClose` window, oldest first.
+@MainActor
+final class EscapeOverlays {
+    private var entries: [(id: UUID, dismiss: () -> Void)] = []
+
+    func add(_ id: UUID, dismiss: @escaping () -> Void) {
+        remove(id)
+        entries.append((id, dismiss))
+    }
+
+    func remove(_ id: UUID) {
+        entries.removeAll { $0.id == id }
+    }
+
+    /// Returns false when nothing was open.
+    func dismissTopmost() -> Bool {
+        guard let entry = entries.popLast() else { return false }
+        entry.dismiss()
+        return true
+    }
+}
+
+extension EnvironmentValues {
+    @Entry var escapeOverlays: EscapeOverlays?
+}
+
+private struct EscapeToCloseModifier: ViewModifier {
+    let close: () -> Void
+    @State private var overlays = EscapeOverlays()
+
+    func body(content: Content) -> some View {
+        content
+            .environment(\.escapeOverlays, overlays)
+            .background {
+                Button("Close") {
+                    if !overlays.dismissTopmost() { close() }
+                }
                 .keyboardShortcut(.cancelAction)
                 .frame(width: 0, height: 0)
                 .opacity(0)
                 .accessibilityHidden(true)
-        }
+            }
+    }
+}
+
+private struct DismissesOnEscapeModifier: ViewModifier {
+    @Binding var isPresented: Bool
+    @Environment(\.escapeOverlays) private var overlays
+    @State private var id = UUID()
+
+    func body(content: Content) -> some View {
+        content
+            .onChange(of: isPresented, initial: true) { _, presented in
+                if presented {
+                    overlays?.add(id) { isPresented = false }
+                } else {
+                    overlays?.remove(id)
+                }
+            }
+            .onDisappear { overlays?.remove(id) }
     }
 }
 
