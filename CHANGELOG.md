@@ -4,6 +4,11 @@ All notable changes to Graph are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [1.4.1] - 2026-12-30
+
+### Features
+- Close secondary windows with Escape (#17) (da6dcfb)
+
 ## [1.4.0] - 2026-12-22
 
 ### New
