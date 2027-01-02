@@ -138,6 +138,18 @@ struct BinarySideData: Equatable, Sendable {
         let digest = SHA256.hash(data: data)
         return digest.map { String(format: "%02x", $0) }.joined()
     }
+
+    /// Returns a copy with `sha256` populated when raw bytes are present and no hash was computed yet.
+    func ensuringSHA256() -> BinarySideData {
+        guard sha256 == nil, let data else { return self }
+        return BinarySideData(
+            exists: exists,
+            byteSize: byteSize,
+            sha256: Self.sha256Hex(of: data),
+            isTooLargeForPreview: isTooLargeForPreview,
+            data: data
+        )
+    }
 }
 
 /// Binary / visual comparison payload produced by `DiffLoader` in `Core/`.

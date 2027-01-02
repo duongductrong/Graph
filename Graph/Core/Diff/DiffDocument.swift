@@ -158,16 +158,75 @@ struct DiffDocument: Sendable {
             maxLineLength: maxLen, maxLineNumber: max(old.count, new.count))
     }
 
+    /// Returns a copy of this document with syntax highlighting runs attached to each cell,
+    /// reusing the already-computed alignment, intra-line word diffs, blocks, and collapsible ranges.
+    func attachingSyntax(old oldSyntax: [[SyntaxSpan]]?, new newSyntax: [[SyntaxSpan]]?) -> DiffDocument {
+        guard oldSyntax != nil || newSyntax != nil else { return self }
+        func attach(_ rows: [DiffRow]) -> [DiffRow] {
+            rows.map { row in
+                var left = row.left
+                if let l = left, let oldSyntax, l.number > 0, l.number <= oldSyntax.count {
+                    left?.syntax = oldSyntax[l.number - 1]
+                }
+                var right = row.right
+                if let r = right, let newSyntax, r.number > 0, r.number <= newSyntax.count {
+                    right?.syntax = newSyntax[r.number - 1]
+                }
+                return DiffRow(id: row.id, kind: row.kind, left: left, right: right,
+                               block: row.block, indexInBlock: row.indexInBlock)
+            }
+        }
+        return DiffDocument(
+            sideBySide: DiffLayout(rows: attach(sideBySide.rows), collapsible: sideBySide.collapsible),
+            unified: DiffLayout(rows: attach(unified.rows), collapsible: unified.collapsible),
+            blocks: blocks, additions: additions, deletions: deletions, changes: changes,
+            maxLineLength: maxLineLength, maxLineNumber: maxLineNumber
+        )
+    }
+
     /// Splits file content into display lines (tabs expanded, CR stripped, trailing newline ignored).
     static func splitLines(_ content: String, tabWidth: Int = AppearanceSnapshot.defaultTabWidth) -> [String] {
         if content.isEmpty { return [] }
         let spaces = String(repeating: " ", count: max(1, tabWidth))
-        var lines = content.components(separatedBy: "\n").map { sub -> String in
-            var s = sub.hasSuffix("\r") ? String(sub.dropLast()) : String(sub)
-            if s.contains("\t") { s = s.replacingOccurrences(of: "\t", with: spaces) }
-            return s
+        let utf8 = content.utf8
+        var lines: [String] = []
+        lines.reserveCapacity(max(16, utf8.count / 48))
+
+        var start = utf8.startIndex
+        let end = utf8.endIndex
+        var idx = start
+        var hasTab = false
+
+        func appendSlice(_ lo: String.UTF8View.Index, _ hi: String.UTF8View.Index, tabbed: Bool) {
+            var actualHi = hi
+            if actualHi > lo {
+                let prev = utf8.index(before: actualHi)
+                if utf8[prev] == 0x0D { actualHi = prev }
+            }
+            if actualHi == lo {
+                lines.append("")
+            } else if tabbed {
+                lines.append(String(content[lo..<actualHi]).replacingOccurrences(of: "\t", with: spaces))
+            } else {
+                lines.append(String(content[lo..<actualHi]))
+            }
         }
-        if lines.last == "" { lines.removeLast() }
+
+        while idx < end {
+            let b = utf8[idx]
+            if b == 0x0A {
+                appendSlice(start, idx, tabbed: hasTab)
+                utf8.formIndex(after: &idx)
+                start = idx
+                hasTab = false
+            } else {
+                if b == 0x09 { hasTab = true }
+                utf8.formIndex(after: &idx)
+            }
+        }
+        if start < end {
+            appendSlice(start, end, tabbed: hasTab)
+        }
         return lines
     }
 }

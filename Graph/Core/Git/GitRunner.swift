@@ -278,4 +278,110 @@ struct GitRunner: Sendable {
             control.cancel()
         }
     }
+
+    enum CatFileBlobResult: Sendable {
+        case missing
+        case tooLarge(Int64)
+        case blob(Data)
+    }
+
+    /// Reads a single blob via one `git cat-file --batch` invocation, checking the object header
+    /// before reading the payload so oversized blobs are aborted without buffering them in RAM.
+    func readCatFileBlob(spec: String, maxBytes: Int64) async throws -> CatFileBlobResult {
+        let cwd = workingDirectory
+        let childEnvironment = GitRunner.environment(adding: [:])
+        let requestData = Data((spec + "\n").utf8)
+        return try await withCheckedThrowingContinuation { cont in
+            DispatchQueue.global(qos: .userInitiated).async {
+                autoreleasepool {
+                    let process = Process()
+                    process.executableURL = URL(fileURLWithPath: GitRunner.gitPath)
+                    process.arguments = GitRunner.baseArguments + ["cat-file", "--batch"]
+                    process.currentDirectoryURL = cwd
+                    process.environment = childEnvironment
+
+                    let out = Pipe(), err = Pipe(), inPipe = Pipe()
+                    process.standardOutput = out
+                    process.standardError = err
+                    process.standardInput = inPipe
+
+                    do {
+                        try process.run()
+                    } catch {
+                        cont.resume(throwing: GitError(command: "cat-file --batch", status: -1, stderr: error.localizedDescription))
+                        return
+                    }
+
+                    let group = DispatchGroup()
+                    group.spawnThread { _ = err.fileHandleForReading.readDataToEndOfFile() }
+                    group.spawnThread {
+                        try? inPipe.fileHandleForWriting.write(contentsOf: requestData)
+                        try? inPipe.fileHandleForWriting.close()
+                    }
+
+                    let reader = out.fileHandleForReading
+                    var buffer = Data()
+                    var newlineIndex: Int?
+                    while newlineIndex == nil {
+                        let chunk = (try? reader.read(upToCount: 4096)) ?? Data()
+                        if chunk.isEmpty { break }
+                        let start = buffer.count
+                        buffer.append(chunk)
+                        if let rel = chunk.firstIndex(of: 0x0A) {
+                            newlineIndex = start + (rel - chunk.startIndex)
+                        }
+                    }
+
+                    guard let nl = newlineIndex else {
+                        try? reader.close()
+                        process.waitUntilExit()
+                        group.wait()
+                        cont.resume(returning: .missing)
+                        return
+                    }
+
+                    let header = String(decoding: buffer[..<nl], as: UTF8.self)
+                    let parts = header.split(separator: " ")
+                    guard parts.count == 3, parts[1] == "blob", let size = Int64(parts[2]), size >= 0 else {
+                        if process.isRunning { process.terminate() }
+                        try? reader.close()
+                        process.waitUntilExit()
+                        group.wait()
+                        cont.resume(returning: .missing)
+                        return
+                    }
+
+                    if size > maxBytes {
+                        if process.isRunning { process.terminate() }
+                        try? reader.close()
+                        process.waitUntilExit()
+                        group.wait()
+                        cont.resume(returning: .tooLarge(size))
+                        return
+                    }
+
+                    let expected = Int(size)
+                    var payload = Data()
+                    payload.reserveCapacity(expected)
+                    let afterHeader = nl + 1
+                    if afterHeader < buffer.count {
+                        let available = min(expected, buffer.count - afterHeader)
+                        payload.append(buffer[afterHeader..<(afterHeader + available)])
+                    }
+                    if payload.count < expected {
+                        let rest = reader.readDataToEndOfFile()
+                        let needed = min(expected - payload.count, rest.count)
+                        if needed > 0 {
+                            payload.append(rest[rest.startIndex..<(rest.startIndex + needed)])
+                        }
+                    } else {
+                        _ = reader.readDataToEndOfFile()
+                    }
+                    process.waitUntilExit()
+                    group.wait()
+                    cont.resume(returning: .blob(payload))
+                }
+            }
+        }
+    }
 }

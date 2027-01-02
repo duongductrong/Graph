@@ -385,4 +385,211 @@ final class DiffEngineTests: XCTestCase {
         (a, b) = await DiffLoader.sides(for: .workingTree(path: "bin.dat"), repo: repo)
         guard case .binary = await DiffLoader.load(repo: repo, a: a, b: b, ignoreWhitespace: false) else { return XCTFail("expected binary") }
     }
+
+    func testAttachingSyntaxMatchesFullBuild() {
+        let old = ["let alpha = 1", "let beta = compute(a, b)", "let removed = true", "return alpha"]
+        let new = ["let alpha = 1", "let beta = compute(a, c)", "let added = false", "return alpha"]
+        let ops = LineDiff.diff(old, new)
+        let oldSyntax = TreeSitterHighlighter.shared.highlight(lines: old, language: .swift)
+        let newSyntax = TreeSitterHighlighter.shared.highlight(lines: new, language: .swift)
+        XCTAssertNotNil(oldSyntax)
+        XCTAssertNotNil(newSyntax)
+
+        let direct = DiffDocument.build(old: old, new: new, ops: ops, wordDiff: true, oldSyntax: oldSyntax, newSyntax: newSyntax)
+        let attached = DiffDocument.build(old: old, new: new, ops: ops, wordDiff: true)
+            .attachingSyntax(old: oldSyntax, new: newSyntax)
+
+        XCTAssertEqual(attached.sideBySide.rows, direct.sideBySide.rows)
+        XCTAssertEqual(attached.unified.rows, direct.unified.rows)
+        XCTAssertEqual(attached.sideBySide.collapsible, direct.sideBySide.collapsible)
+        XCTAssertEqual(attached.unified.collapsible, direct.unified.collapsible)
+        XCTAssertEqual(attached.blocks, direct.blocks)
+        XCTAssertEqual(attached.additions, direct.additions)
+        XCTAssertEqual(attached.deletions, direct.deletions)
+        XCTAssertEqual(attached.changes, direct.changes)
+    }
+
+    func testHunkPatchEditScriptMatchesLineDiff() throws {
+        let old = (1...30).map { "line \($0)" }
+        var new = old
+        new[4] = "line 5 edited"
+        new.insert("inserted after 12", at: 12)
+        new.remove(at: 25)
+
+        let patchText = """
+        diff --git a/f.txt b/f.txt
+        --- a/f.txt
+        +++ b/f.txt
+        @@ -2,7 +2,7 @@
+         line 2
+         line 3
+         line 4
+        -line 5
+        +line 5 edited
+         line 6
+         line 7
+         line 8
+        @@ -10,6 +10,7 @@
+         line 10
+         line 11
+         line 12
+        +inserted after 12
+         line 13
+         line 14
+         line 15
+        @@ -22,7 +23,6 @@
+         line 22
+         line 23
+         line 24
+        -line 25
+         line 26
+         line 27
+         line 28
+        """
+        let patch = HunkPatch.split(patchText)
+        let fastOps = HunkPatch.editScript(from: patch, old: old, new: new, tabWidth: 4)
+        XCTAssertNotNil(fastOps)
+        XCTAssertEqual(fastOps, LineDiff.diffLines(old, new))
+        // Mismatched line counts safely return nil so callers fall back to LineDiff.
+        XCTAssertNil(HunkPatch.editScript(from: patch, old: old + ["extra"], new: new, tabWidth: 4))
+    }
+
+    func testHunkPatchEditScriptRejectsMismatchedContentWithSameLineCount() {
+        let patchText = """
+        diff --git a/f.txt b/f.txt
+        --- a/f.txt
+        +++ b/f.txt
+        @@ -1,3 +1,3 @@
+         one
+        -two
+        +TWO
+         three
+        """
+        let patch = HunkPatch.split(patchText)
+        // Line 1 changed from "one" to "ONE" after the patch was fetched, with identical line counts.
+        XCTAssertNil(HunkPatch.editScript(from: patch, old: ["one", "two", "three"], new: ["ONE", "TWO", "three"], tabWidth: 4))
+
+        // Gap line outside the hunk window also changed while line counts still match.
+        let farPatchText = """
+        diff --git a/f.txt b/f.txt
+        --- a/f.txt
+        +++ b/f.txt
+        @@ -8,5 +8,5 @@
+         line 8
+         line 9
+        -line 10
+        +LINE 10
+         line 11
+         line 12
+        """
+        let farOld = (1...12).map { "line \($0)" }
+        var farNew = farOld
+        farNew[0] = "LINE 1"
+        farNew[9] = "LINE 10"
+        XCTAssertNil(HunkPatch.editScript(from: HunkPatch.split(farPatchText), old: farOld, new: farNew, tabWidth: 4))
+    }
+
+    @MainActor
+    func testBlameFollowIntoHistoryIgnoresWorkingCopyPreloadedPatch() async throws {
+        let (dir, repo) = try await makeTempGitRepo()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let file = dir.appendingPathComponent("note.txt")
+        try "one\ntwo\nthree\n".write(to: file, atomically: true, encoding: .utf8)
+        try runGit(["add", "note.txt"], in: dir)
+        try runGit(["commit", "-m", "initial"], in: dir)
+
+        try "ONE\ntwo\nthree\n".write(to: file, atomically: true, encoding: .utf8)
+        try runGit(["add", "note.txt"], in: dir)
+        try runGit(["commit", "-m", "edit line 1"], in: dir)
+        let commitSHA = try runGitOutput(["rev-parse", "HEAD"], in: dir)
+
+        // Leave an uncommitted edit on line 3 with identical line counts.
+        try "ONE\ntwo\nTHREE\n".write(to: file, atomically: true, encoding: .utf8)
+
+        let prefs = DiffPreferences(mode: .sideBySide, wrapLines: false, ignoreWhitespace: false)
+        let vm = DiffViewModel(repo: repo, source: .workingTree(path: "note.txt"), hunkEditing: true, showBlame: true, preferences: prefs)
+        vm.reload()
+        try await waitUntil { !vm.isLoading && vm.document != nil }
+
+        vm.compareWithPrevious(sha: commitSHA, path: "note.txt")
+        try await waitUntil {
+            !vm.isLoading && vm.sideB.revision == .commit(commitSHA) && vm.document != nil
+        }
+
+        let rows = try XCTUnwrap(vm.document?.sideBySide.rows)
+        XCTAssertEqual(rows.count, 3)
+        XCTAssertEqual(rows[0].kind, .modified)
+        XCTAssertEqual(rows[2].kind, .unchanged)
+        XCTAssertTrue(vm.hunkEntries.isEmpty)
+        XCTAssertNil(DiffViewModel.stagingMode(for: .workingTree(path: "note.txt"), sideA: vm.sideA, sideB: vm.sideB, headSHA: commitSHA))
+    }
+
+    @MainActor
+    func testUnchangedReloadStillRefreshesBlameAfterCommit() async throws {
+        let (dir, repo) = try await makeTempGitRepo()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let file = dir.appendingPathComponent("note.txt")
+        try "one\ntwo\nthree\n".write(to: file, atomically: true, encoding: .utf8)
+        try runGit(["add", "note.txt"], in: dir)
+        try runGit(["commit", "-m", "initial"], in: dir)
+
+        // Stage an edit leaving index and working-copy bytes identical.
+        try "one\nTWO\nthree\n".write(to: file, atomically: true, encoding: .utf8)
+        try runGit(["add", "note.txt"], in: dir)
+
+        let prefs = DiffPreferences(mode: .sideBySide, wrapLines: false, ignoreWhitespace: false)
+        let vm = DiffViewModel(repo: repo, source: .workingTree(path: "note.txt"), hunkEditing: true, showBlame: true, preferences: prefs)
+        vm.reload()
+        try await waitUntil { !vm.isLoading && vm.document != nil && vm.blameDocument != nil }
+        XCTAssertTrue(try XCTUnwrap(vm.blameDocument?.commit(forLine: 2)).isUncommitted)
+
+        try runGit(["commit", "-m", "commit line 2"], in: dir)
+        let newSHA = try runGitOutput(["rev-parse", "HEAD"], in: dir)
+        let oldBlameVersion = vm.blameVersion
+
+        vm.reload(keepPosition: true)
+        try await waitUntil { !vm.isLoading && vm.blameVersion > oldBlameVersion }
+        XCTAssertEqual(vm.blameDocument?.line(at: 2)?.commitSHA, newSHA)
+    }
+
+    // MARK: Regression helpers
+
+    private func makeTempGitRepo() async throws -> (URL, GitRepository) {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("graph-diff-reg-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        try runGit(["init", "-b", "main"], in: dir)
+        try runGit(["config", "user.name", "Test"], in: dir)
+        try runGit(["config", "user.email", "test@example.com"], in: dir)
+        return (dir, GitRepository(url: dir))
+    }
+
+    private func runGit(_ args: [String], in dir: URL) throws {
+        _ = try runGitOutput(args, in: dir)
+    }
+
+    private func runGitOutput(_ args: [String], in dir: URL) throws -> String {
+        let proc = Process()
+        proc.executableURL = URL(fileURLWithPath: "/usr/bin/git")
+        proc.arguments = args
+        proc.currentDirectoryURL = dir
+        let out = Pipe()
+        proc.standardOutput = out
+        proc.standardError = Pipe()
+        try proc.run()
+        let data = out.fileHandleForReading.readDataToEndOfFile()
+        proc.waitUntilExit()
+        XCTAssertEqual(proc.terminationStatus, 0, "git \(args.joined(separator: " ")) failed")
+        return String(decoding: data, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    @MainActor
+    private func waitUntil(_ condition: () -> Bool) async throws {
+        let deadline = Date().addingTimeInterval(10)
+        while !condition(), Date() < deadline {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        XCTAssertTrue(condition(), "Timed out waiting for DiffViewModel condition")
+    }
 }
