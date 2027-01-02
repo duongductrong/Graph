@@ -343,11 +343,13 @@ final class AskpassTests: XCTestCase {
         try await keygen("host", "")
         try await keygen("client", "open sesame")
         try FileManager.default.copyItem(atPath: "\(d)/client.pub", toPath: "\(d)/authorized")
-        try "HostKey \(d)/host\nAuthorizedKeysFile \(d)/authorized\nStrictModes no\nUsePAM no\nPasswordAuthentication no\nMaxSessions 0\n"
+        try "HostKey \(d)/host\nAuthorizedKeysFile \(d)/authorized\nStrictModes no\nUsePAM no\nPasswordAuthentication no\nMaxSessions 0\nLoginGraceTime 10\n"
             .write(toFile: "\(d)/sshd_config", atomically: true, encoding: .utf8)
         let (port, serverTask) = try sshServer(in: directory)
+        defer { serverTask.cancel() }
         let ssh = "ssh -F /dev/null -o IdentityAgent=none -o IdentitiesOnly=yes -i \(d)/client "
             + "-o UserKnownHostsFile=\(d)/known -o GlobalKnownHostsFile=/dev/null "
+            + "-o ConnectTimeout=10 -o ServerAliveInterval=5 -o ServerAliveCountMax=1 "
             + "-o HostKeyAlias=bridge.invalid -p \(port)"
 
         var asked: [AskpassPrompt.Kind] = []
@@ -367,13 +369,27 @@ final class AskpassTests: XCTestCase {
         } catch {
             clientError = error
         }
-        let server = try await serverTask.value
-        defer {
-            if server.isRunning { server.terminate() }
-            server.waitUntilExit()
+        serverTask.cancel()
+        let server: Process?
+        var serverError: Error?
+        do {
+            server = try await serverTask.value
+        } catch {
+            server = nil
+            serverError = error
         }
-        if let clientError, !(clientError is GitError) { throw clientError }
-        let log = try String(contentsOfFile: "\(d)/sshd.log", encoding: .utf8)
+        if let server {
+            await stopSSHServer(server)
+        }
+        let log = (try? String(contentsOfFile: "\(d)/sshd.log", encoding: .utf8)) ?? ""
+        if let clientError, !(clientError is GitError) {
+            XCTFail("client error: \(clientError)\nserver error: \(String(describing: serverError))\nasked: \(asked)\nsshd.log:\n\(log)")
+            return
+        }
+        if let serverError {
+            XCTFail("server error: \(serverError)\nclient error: \(String(describing: clientError))\nasked: \(asked)\nsshd.log:\n\(log)")
+            return
+        }
         XCTAssertEqual(asked.count, 2, "\(asked)\n\(String(describing: clientError))\n\(log)")
         guard case .hostKey(let host, let type, _)? = asked.first else { return XCTFail("\(asked)") }
         XCTAssertEqual(host, "bridge.invalid")
@@ -381,6 +397,44 @@ final class AskpassTests: XCTestCase {
         guard case .passphrase? = asked.last else { return XCTFail("\(asked)") }
         XCTAssertTrue(log.contains("Accepted publickey"), log)
         XCTAssertTrue(FileManager.default.fileExists(atPath: "\(d)/known"))
+    }
+
+    private func stopSSHServer(_ server: Process, grace: TimeInterval = 2) async {
+        // Bound shutdown and escalate to SIGKILL on sshd and descendants (OpenSSH 10 sshd-session/sshd-auth)
+        // so teardown can never hang until XCTest's execution-time allowance expires.
+        let rootPID = server.processIdentifier
+        guard rootPID > 0, server.isRunning else { return }
+        func startTime(of pid: pid_t) -> (UInt64, UInt64)? {
+            var info = proc_bsdinfo()
+            let size = Int32(MemoryLayout<proc_bsdinfo>.size)
+            guard proc_pidinfo(pid, PROC_PIDTBSDINFO, 0, &info, size) == size else { return nil }
+            return (info.pbi_start_tvsec, info.pbi_start_tvusec)
+        }
+        let trackedChildren = ProcessControl.descendants(of: rootPID)
+            .filter { $0 > 0 }
+            .map { (pid: $0, start: startTime(of: $0)) }
+        server.terminate()
+        for entry in trackedChildren { kill(entry.pid, SIGTERM) }
+        let termDeadline = Date().addingTimeInterval(grace)
+        while server.isRunning && Date() < termDeadline {
+            try? await Task.sleep(for: .milliseconds(25))
+        }
+        if server.isRunning {
+            let liveChildren = ProcessControl.descendants(of: rootPID).filter { $0 > 0 }
+            kill(rootPID, SIGKILL)
+            for entry in trackedChildren {
+                if let expected = entry.start,
+                   let current = startTime(of: entry.pid),
+                   current == expected {
+                    kill(entry.pid, SIGKILL)
+                }
+            }
+            for pid in liveChildren { kill(pid, SIGKILL) }
+            let killDeadline = Date().addingTimeInterval(grace)
+            while server.isRunning && Date() < killDeadline {
+                try? await Task.sleep(for: .milliseconds(25))
+            }
+        }
     }
 
     private func sshServer(in directory: URL) throws -> (UInt16, Task<Process, Error>) {
@@ -408,7 +462,17 @@ final class AskpassTests: XCTestCase {
             let server = Task.detached(priority: .userInitiated) { () throws -> Process in
                 defer { close(listener) }
                 var ready = pollfd(fd: listener, events: Int16(POLLIN), revents: 0)
-                guard poll(&ready, 1, 10_000) > 0 else { throw POSIXError(.ETIMEDOUT) }
+                let deadline = Date().addingTimeInterval(10)
+                while true {
+                    try Task.checkCancellation()
+                    if Date() >= deadline { throw POSIXError(.ETIMEDOUT) }
+                    ready.revents = 0
+                    let rc = poll(&ready, 1, 100)
+                    if rc > 0 { break }
+                    if rc < 0 && errno != EINTR {
+                        throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
+                    }
+                }
                 let connection = accept(listener, nil, nil)
                 guard connection >= 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
                 let stream = FileHandle(fileDescriptor: connection, closeOnDealloc: true)
