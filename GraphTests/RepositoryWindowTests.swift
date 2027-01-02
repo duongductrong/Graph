@@ -67,6 +67,22 @@ final class RepositoryWindowTests: XCTestCase {
             XCTAssertEqual(store.selectedCommitID, selectedCommitID)
             XCTAssertTrue(store.showCommitInspector, "Switching styles must preserve the expanded commit")
         }
+
+        defaults.set(CommitInspectorStyle.rightPanel.rawValue, forKey: CommitInspectorStyle.storageKey)
+        await settle(window)
+        store.sidebarSelection = .changes
+        await settle(window)
+        XCTAssertTrue(store.showCommitInspector, "Leaving History must preserve showCommitInspector")
+        store.sidebarSelection = .history
+        await settle(window)
+        let returnedInspector = try XCTUnwrap(inspectorItems(in: host).first)
+        XCTAssertFalse(returnedInspector.isCollapsed, "Returning to History must reopen the right panel")
+        XCTAssertTrue(store.showCommitInspector, "Returning to History must preserve showCommitInspector")
+
+        store.showCommitInspector = false
+        await settle(window)
+        let closedInspector = try XCTUnwrap(inspectorItems(in: host).first)
+        XCTAssertTrue(closedInspector.isCollapsed, "Closing the commit inspector must collapse the right panel")
     }
 
     private func splitControllers(in view: NSView) -> [NSSplitViewController] {
