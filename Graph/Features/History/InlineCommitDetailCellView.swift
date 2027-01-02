@@ -85,12 +85,12 @@ final class InlineCommitDetailCellView: NSView {
     override init(frame frameRect: NSRect) {
         // Same glyphs, sizes and tertiary colour as the inspector header's buttons.
         let iconFont = NSFont.systemFont(ofSize: AppFont.control.size, weight: .regular)
-        let closeFont = NSFont.systemFont(ofSize: AppFont.heading.size, weight: .regular)
+        let closeFont = NSFont.systemFont(ofSize: AppFont.caption.size, weight: .semibold)
         copyButton = RowControlButton(title: "", symbol: "doc.on.doc", font: iconFont, symbolWeight: .regular, color: .tertiaryLabelColor)
         reviewMergeButton = RowControlButton(title: "", symbol: "arrow.triangle.merge", font: iconFont, symbolWeight: .regular, color: .tertiaryLabelColor)
         viewModeButton = RowControlButton(title: "", symbol: CommitFilesViewMode.tree.symbol, font: iconFont, symbolWeight: .regular, color: .tertiaryLabelColor)
         rightPanelButton = RowControlButton(title: "", symbol: "sidebar.right", font: iconFont, symbolWeight: .regular, color: .tertiaryLabelColor)
-        closeButton = RowControlButton(title: "", symbol: "xmark.circle.fill", font: closeFont, symbolWeight: .regular, color: .tertiaryLabelColor)
+        closeButton = RowControlButton(title: "", symbol: "xmark", font: closeFont, symbolWeight: .semibold, color: .tertiaryLabelColor)
 
         super.init(frame: frameRect)
         wantsLayer = true
@@ -941,6 +941,11 @@ private final class InlineAvatarView: NSView {
         needsDisplay = true
     }
 
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        needsDisplay = true
+    }
+
     override func draw(_ dirtyRect: NSRect) {
         guard let ctx = NSGraphicsContext.current?.cgContext else { return }
         let rect = bounds
@@ -952,11 +957,14 @@ private final class InlineAvatarView: NSView {
             ctx.interpolationQuality = .high
             ctx.draw(picture, in: rect)
             ctx.restoreGState()
+            ctx.setStrokeColor(NSColor.labelColor.withAlphaComponent(0.12).cgColor)
+            ctx.setLineWidth(0.5)
+            ctx.strokeEllipse(in: rect.insetBy(dx: 0.25, dy: 0.25))
             return
         }
 
         let lane = Palette.laneNSColor(colorIndex)
-        let colors = [lane.withAlphaComponent(0.9).cgColor, lane.withAlphaComponent(0.6).cgColor] as CFArray
+        let colors = [lane.withAlphaComponent(0.24).cgColor, lane.withAlphaComponent(0.14).cgColor] as CFArray
         if let grad = CGGradient(colorsSpace: Self.colorSpace, colors: colors, locations: [0, 1]) {
             ctx.drawLinearGradient(
                 grad,
@@ -967,9 +975,13 @@ private final class InlineAvatarView: NSView {
         }
         ctx.restoreGState()
 
+        ctx.setStrokeColor(lane.withAlphaComponent(0.42).cgColor)
+        ctx.setLineWidth(0.75)
+        ctx.strokeEllipse(in: rect.insetBy(dx: 0.375, dy: 0.375))
+
         let font = NSFont.systemFont(ofSize: rect.height * 0.4, weight: .semibold)
         let str = initials as NSString
-        let attrs: [NSAttributedString.Key: Any] = [.font: font, .foregroundColor: NSColor.white]
+        let attrs: [NSAttributedString.Key: Any] = [.font: font, .foregroundColor: NSColor.labelColor.withAlphaComponent(0.9)]
         let sz = str.size(withAttributes: attrs)
         str.draw(at: CGPoint(x: (rect.width - sz.width) * 0.5, y: (rect.height - sz.height) * 0.5), withAttributes: attrs)
     }
@@ -1083,16 +1095,23 @@ private final class InlineParentCapsuleButton: NSButton {
         layer?.cornerRadius = bounds.height * 0.5
     }
 
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        updateAppearance()
+    }
+
     private func updateAppearance() {
         let str = String(sha.prefix(8))
         attributedTitle = NSAttributedString(
             string: str,
             attributes: [
-                .font: NSFont.monospacedSystemFont(ofSize: AppFont.caption.size, weight: .regular),
-                .foregroundColor: accent,
+                .font: NSFont.monospacedSystemFont(ofSize: AppFont.caption.size, weight: .medium),
+                .foregroundColor: hovering ? NSColor.labelColor : NSColor.secondaryLabelColor,
             ]
         )
-        layer?.backgroundColor = accent.withAlphaComponent(hovering ? 0.26 : 0.16).cgColor
+        layer?.backgroundColor = NSColor.labelColor.withAlphaComponent(hovering ? 0.11 : 0.06).cgColor
+        layer?.borderWidth = 0.5
+        layer?.borderColor = NSColor.labelColor.withAlphaComponent(hovering ? 0.22 : 0.12).cgColor
     }
 
     override func resetCursorRects() {

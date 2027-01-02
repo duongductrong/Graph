@@ -155,14 +155,10 @@ struct MenuBarCompanionView: View {
             Button {
                 openQuickCommit(url: nil)
             } label: {
-                HStack(spacing: Spacing.xs) {
-                    Image(systemName: "bolt.fill")
-                        .appFont(.micro)
-                    Text("Quick Commit")
-                        .appFont(.caption, .medium)
-                }
+                Text("Quick Commit")
+                    .appFont(.caption, .medium)
             }
-            .glassButtonStyle(prominent: true)
+            .glassButtonStyle()
             .controlSize(.small)
             .pointingHandCursor()
         }
@@ -215,35 +211,35 @@ struct MenuBarCompanionView: View {
                                 }
                             }
                             Spacer()
-                            HStack(spacing: Spacing.xs) {
+                            HStack(spacing: Spacing.s) {
                                 if item.hasConflicts {
                                     Image(systemName: "exclamationmark.triangle.fill")
                                         .appFont(.micro)
                                         .foregroundStyle(Palette.conflict)
                                 }
-                                if item.behind > 0 {
-                                    Text("↓\(item.behind)")
-                                        .appFont(.micro, .semibold, design: .monospaced)
-                                        .foregroundStyle(Palette.info)
-                                        .padding(.horizontal, 5)
-                                        .padding(.vertical, 2)
-                                        .background(Palette.info.opacity(0.14), in: Capsule())
-                                }
-                                if item.ahead > 0 {
-                                    Text("↑\(item.ahead)")
-                                        .appFont(.micro, .semibold, design: .monospaced)
-                                        .foregroundStyle(.secondary)
-                                        .padding(.horizontal, 5)
-                                        .padding(.vertical, 2)
-                                        .background(Color.secondary.opacity(0.12), in: Capsule())
+                                if item.behind > 0 || item.ahead > 0 {
+                                    HStack(spacing: Spacing.xs) {
+                                        if item.behind > 0 {
+                                            Text("↓\(item.behind)")
+                                                .foregroundStyle(Palette.info)
+                                        }
+                                        if item.ahead > 0 {
+                                            Text("↑\(item.ahead)")
+                                                .foregroundStyle(.secondary)
+                                        }
+                                    }
+                                    .appFont(.micro, .semibold, design: .monospaced)
+                                    .monospacedDigit()
                                 }
                                 if item.changedFileCount > 0 {
                                     Text("\(item.changedFileCount)")
                                         .appFont(.micro, .semibold, design: .monospaced)
-                                        .foregroundStyle(Palette.accent)
-                                        .padding(.horizontal, 6)
-                                        .padding(.vertical, 2)
-                                        .background(Palette.accent.opacity(0.14), in: Capsule())
+                                        .monospacedDigit()
+                                        .foregroundStyle(.primary)
+                                        .padding(.horizontal, Spacing.s)
+                                        .padding(.vertical, Spacing.xxs)
+                                        .background(Palette.subtleFill, in: Capsule())
+                                        .overlay(Capsule().strokeBorder(Palette.subtleStroke, lineWidth: 0.5))
                                 }
                             }
                         }

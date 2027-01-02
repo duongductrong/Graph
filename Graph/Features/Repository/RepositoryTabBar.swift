@@ -291,8 +291,8 @@ struct RepositoryTabBar: View {
             if tab.isDirty && !tab.isBusy {
                 Circle()
                     .fill(Palette.warning)
-                    .frame(width: 7, height: 7)
-                    .offset(x: Spacing.xs, y: -Spacing.xs)
+                    .frame(width: 5.5, height: 5.5)
+                    .offset(x: 2.5, y: -1.5)
                     .help("Uncommitted changes")
             }
         }

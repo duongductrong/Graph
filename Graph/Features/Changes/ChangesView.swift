@@ -149,7 +149,6 @@ struct ChangesView: View {
             .frame(maxHeight: .infinity)
 
             CommitComposer(store: store)
-                .padding(10)
         }
     }
 
@@ -185,28 +184,11 @@ struct ChangesView: View {
     private var diffPane: some View {
         if let c = activeChange {
             VStack(spacing: 0) {
-                HStack(spacing: 8) {
-                    FileStatusBadge(status: c.status)
-                    Text(c.path).appFont(.control, .medium).lineLimit(1).truncationMode(.middle)
-                    Text(c.staged ? "Staged" : "Unstaged")
-                        .appFont(.micro, .medium).foregroundStyle(.secondary)
-                        .padding(.horizontal, 6).padding(.vertical, 1)
-                        .background(.quaternary, in: Capsule())
-                    Spacer()
-                    Button {
-                        store.openDiff(source(for: c), showBlame: true)
-                    } label: { Image(systemName: "person.text.rectangle") }
-                    .buttonStyle(.borderless)
-                    .pointingHandCursor()
-                    .help("Open Blame in Separate Window")
-                    Button {
-                        store.openDiff(source(for: c), showBlame: false)
-                    } label: { Image(systemName: "arrow.up.forward.app") }
-                    .buttonStyle(.borderless)
-                    .pointingHandCursor()
-                    .help("Open in Separate Window")
-                }
-                .padding(.horizontal, 12).padding(.vertical, 8)
+                DiffPaneHeader(change: c, onBlame: {
+                    store.openDiff(source(for: c), showBlame: true)
+                }, onPopOut: {
+                    store.openDiff(source(for: c), showBlame: false)
+                })
                 Divider()
                 // Reuses the DiffViewModel & DiffTableView across file and repo switches, restoring cached diffs
                 // and scroll/fold state immediately from `store.sessionState.changes`.
@@ -296,6 +278,85 @@ struct ChangesView: View {
     }
 }
 
+// MARK: - Diff pane header
+
+private struct DiffPaneHeader: View {
+    let change: FileChange
+    let onBlame: () -> Void
+    let onPopOut: () -> Void
+
+    @State private var blameHovered = false
+    @State private var popOutHovered = false
+
+    var body: some View {
+        HStack(spacing: Spacing.m) {
+            FileStatusBadge(status: change.status)
+
+            HStack(spacing: Spacing.xs) {
+                if !change.directory.isEmpty {
+                    Text(change.directory + "/")
+                        .appFont(.control)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                        .truncationMode(.head)
+                }
+                Text(change.fileName)
+                    .appFont(.control, .semibold)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+            }
+            .help(change.path)
+
+            HStack(spacing: Spacing.xs) {
+                Circle()
+                    .fill(change.staged ? Palette.addition : Palette.warning)
+                    .frame(width: 5, height: 5)
+                Text(change.staged ? "Staged" : "Unstaged")
+                    .appFont(.micro, .medium)
+                    .foregroundStyle(.secondary)
+            }
+            .padding(.horizontal, Spacing.s)
+            .padding(.vertical, Spacing.xxs)
+            .background(Palette.subtleFill, in: Capsule())
+            .overlay(Capsule().strokeBorder(Palette.subtleStroke, lineWidth: 0.5))
+
+            Spacer(minLength: Spacing.s)
+
+            HStack(spacing: Spacing.xs) {
+                Button(action: onBlame) {
+                    Image(systemName: "person.text.rectangle")
+                        .appFont(.caption, .medium)
+                        .foregroundStyle(blameHovered ? .primary : .secondary)
+                        .frame(width: 24, height: 24)
+                        .background(blameHovered ? Palette.subtleHoverFill : .clear,
+                                    in: RoundedRectangle(cornerRadius: Radius.chip, style: .continuous))
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .onHover { blameHovered = $0 }
+                .pointingHandCursor()
+                .help("Open Blame in Separate Window")
+
+                Button(action: onPopOut) {
+                    Image(systemName: "arrow.up.forward.app")
+                        .appFont(.caption, .medium)
+                        .foregroundStyle(popOutHovered ? .primary : .secondary)
+                        .frame(width: 24, height: 24)
+                        .background(popOutHovered ? Palette.subtleHoverFill : .clear,
+                                    in: RoundedRectangle(cornerRadius: Radius.chip, style: .continuous))
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .onHover { popOutHovered = $0 }
+                .pointingHandCursor()
+                .help("Open in Separate Window")
+            }
+        }
+        .padding(.horizontal, Spacing.xl)
+        .frame(height: 36)
+    }
+}
+
 // MARK: - Commit composer
 
 private struct CommitComposer: View {
@@ -303,6 +364,7 @@ private struct CommitComposer: View {
     @State private var committing = false
     @State private var compactActions = true
     @State private var generationTask: Task<Void, Never>?
+    @State private var generateHovered = false
     @FocusState private var summaryFocused: Bool
 
     private var draft: CommitComposerSessionState { store.sessionState.changes.composer }
@@ -317,52 +379,66 @@ private struct CommitComposer: View {
 
     var body: some View {
         @Bindable var draft = draft
-        VStack(alignment: .leading, spacing: 8) {
-            HStack {
-                TextField("Summary", text: $draft.summary)
-                    .textFieldStyle(.plain)
-                    .appFont(.body, .medium)
-                    .focused($summaryFocused)
-                subjectCounter
-                generateButton
-            }
-            Divider()
-            ZStack(alignment: .topLeading) {
-                TextEditor(text: $draft.details)
-                    .appFont(.control)
-                    .scrollContentBackground(.hidden)
-                    .frame(height: 64)
-                    .padding(.horizontal, -5)
-                if draft.details.isEmpty {
-                    Text("Description").appFont(.control).foregroundStyle(.tertiary).allowsHitTesting(false)
-                }
-            }
-            if draft.generationNote != nil || draft.previousMessage != nil {
-                generationFootnote
-            }
-            if compactActions { identityButton }
-            HStack(spacing: 6) {
-                Toggle("Amend", isOn: $draft.amend).toggleStyle(.checkbox).controlSize(.small)
-                    .help("Amend the previous commit (⌥⌘A)")
-                Spacer()
-                if !compactActions { identityButton }
-                GlassGroup(spacing: Spacing.s) {
+        VStack(alignment: .leading, spacing: 0) {
+            Divider().opacity(0.6)
+
+            VStack(alignment: .leading, spacing: Spacing.l) {
+                VStack(alignment: .leading, spacing: Spacing.s) {
                     HStack(spacing: Spacing.s) {
-                        Button {
-                            commit()
-                        } label: {
-                            Text(draft.amend ? "Amend Commit" : (store.status.mergeInProgress ? "Commit Merge" : "Commit"))
-                                .frame(minWidth: 70)
+                        TextField("Summary", text: $draft.summary)
+                            .textFieldStyle(.plain)
+                            .appFont(.body, .medium)
+                            .focused($summaryFocused)
+                        subjectCounter
+                        generateButton
+                    }
+                    Divider().opacity(0.45)
+                    ZStack(alignment: .topLeading) {
+                        TextEditor(text: $draft.details)
+                            .appFont(.control)
+                            .scrollContentBackground(.hidden)
+                            .frame(height: 60)
+                            .padding(.horizontal, -5)
+                        if draft.details.isEmpty {
+                            Text("Description").appFont(.control).foregroundStyle(.tertiary).allowsHitTesting(false)
                         }
-                        .glassButtonStyle(prominent: true)
-                        .keyboardShortcut(.return, modifiers: .command)
-                        .disabled(!canCommit)
-                        .pointingHandCursor(canCommit)
-                        .help("Commit staged changes (⌘↩)")
-                        commitMenu
+                    }
+                }
+                .padding(.horizontal, Spacing.l)
+                .padding(.vertical, Spacing.m)
+                .background(Palette.subtleFill, in: RoundedRectangle(cornerRadius: Radius.card, style: .continuous))
+                .overlay(RoundedRectangle(cornerRadius: Radius.card, style: .continuous).strokeBorder(Palette.subtleStroke, lineWidth: 0.5))
+
+                if draft.generationNote != nil || draft.previousMessage != nil {
+                    generationFootnote
+                }
+
+                if compactActions { identityButton }
+
+                HStack(spacing: Spacing.s) {
+                    Toggle("Amend", isOn: $draft.amend).toggleStyle(.checkbox).controlSize(.small)
+                        .help("Amend the previous commit (⌥⌘A)")
+                    Spacer()
+                    if !compactActions { identityButton }
+                    GlassGroup(spacing: Spacing.s) {
+                        HStack(spacing: Spacing.s) {
+                            Button {
+                                commit()
+                            } label: {
+                                Text(draft.amend ? "Amend Commit" : (store.status.mergeInProgress ? "Commit Merge" : "Commit"))
+                                    .frame(minWidth: 68)
+                            }
+                            .glassButtonStyle(prominent: true)
+                            .keyboardShortcut(.return, modifiers: .command)
+                            .disabled(!canCommit)
+                            .pointingHandCursor(canCommit)
+                            .help("Commit staged changes (⌘↩)")
+                            commitMenu
+                        }
                     }
                 }
             }
+            .padding(Spacing.xl)
         }
         .background {
             // ⇧⌘↩ commits and pushes (menu items alone are not reliable key equivalents).
@@ -371,9 +447,7 @@ private struct CommitComposer: View {
                 .disabled(!canCommit)
                 .opacity(0).frame(width: 0, height: 0).accessibilityHidden(true)
         }
-        .padding(12)
         .onGeometryChange(for: Bool.self) { $0.size.width < Sizing.commitIdentityInlineWidth } action: { compactActions = $0 }
-        .glassCard(cornerRadius: Radius.panel)
         .onAppear { prefillMerge(); consumeRestoredMessage() }
         .onChange(of: store.id) { _, _ in
             generationTask?.cancel()
@@ -469,12 +543,18 @@ private struct CommitComposer: View {
                 if isGenerating {
                     ProgressView().controlSize(.small).scaleEffect(0.65)
                 } else {
-                    Image(systemName: "sparkles").foregroundStyle(hasChanges ? Palette.accent : Color.secondary)
+                    Image(systemName: "sparkles")
+                        .appFont(.caption, .medium)
+                        .foregroundStyle(hasChanges ? (generateHovered ? AnyShapeStyle(Palette.accent) : AnyShapeStyle(.secondary)) : AnyShapeStyle(.tertiary))
                 }
             }
-            .frame(width: 18, height: 18)
+            .frame(width: 22, height: 22)
+            .background(generateHovered && hasChanges ? Palette.subtleHoverFill : .clear,
+                        in: RoundedRectangle(cornerRadius: Radius.chip, style: .continuous))
+            .contentShape(Rectangle())
         }
-        .buttonStyle(.borderless)
+        .buttonStyle(.plain)
+        .onHover { generateHovered = $0 }
         .keyboardShortcut("g", modifiers: [.command, .shift])
         .disabled(!isGenerating && !hasChanges)
         .pointingHandCursor(isGenerating || hasChanges)
@@ -651,9 +731,10 @@ private struct OperationBanner: View {
             }
         }
         .controlSize(.small)
-        .padding(.horizontal, 12).padding(.vertical, 8)
-        .glassCard(cornerRadius: Radius.card)
-        .padding(.horizontal, 10).padding(.top, 8).padding(.bottom, 2)
+        .padding(.horizontal, Spacing.xl).padding(.vertical, Spacing.m)
+        .background(Palette.conflictBG, in: RoundedRectangle(cornerRadius: Radius.card, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: Radius.card, style: .continuous).strokeBorder(Palette.conflict.opacity(0.32), lineWidth: 0.5))
+        .padding(.horizontal, Spacing.l).padding(.top, Spacing.m).padding(.bottom, Spacing.xxs)
         .confirmationDialog("Abort \(operation.noun)?", isPresented: $confirmAbort, titleVisibility: .visible) {
             Button("Abort \(operation.title)", role: .destructive) { Task { await store.advanceOperation(.abort) } }
             Button("Cancel", role: .cancel) {}
@@ -758,15 +839,15 @@ struct StashDetailView: View {
     }
 
     private var header: some View {
-        HStack(spacing: 12) {
+        HStack(spacing: Spacing.xl) {
             Image(systemName: "tray.full.fill").appFont(.title).foregroundStyle(Palette.accent)
-            VStack(alignment: .leading, spacing: 2) {
+            VStack(alignment: .leading, spacing: Spacing.xxs) {
                 Text(stash.message).appFont(.body, .bold).lineLimit(2)
                 Text("\(stash.ref) · \(stash.date.graphDateTime)").appFont(.micro).foregroundStyle(.secondary)
             }
             Spacer()
-            GlassGroup(spacing: 8) {
-                HStack(spacing: 8) {
+            GlassGroup(spacing: Spacing.m) {
+                HStack(spacing: Spacing.m) {
                     Button("Apply") {
                         let ref = stash.ref
                         Task { await store.perform("Applying stash…", success: "Stash applied") { try await $0.stashApply(ref) } }
@@ -786,7 +867,7 @@ struct StashDetailView: View {
                 }
             }
         }
-        .padding(.horizontal, 16).padding(.vertical, 12)
+        .padding(.horizontal, Spacing.huge).padding(.vertical, Spacing.xl)
     }
 }
 

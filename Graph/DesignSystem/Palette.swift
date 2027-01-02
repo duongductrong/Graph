@@ -120,6 +120,28 @@ enum Palette {
     /// Foreground on a solid colour fill (badges, selected chips).
     static let onFill = Color.white
 
+    // MARK: Visual diff canvas
+
+    /// Opaque backdrops for inspecting transparent images and SVGs in `ImageDiffView`.
+    static let canvasDark = Color(red: 0.09, green: 0.09, blue: 0.10)
+    static let canvasLight = Color.white
+    static let checkerLight = Color(nsColor: NSColor(name: nil) { appearance in
+        let isDark = appearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
+        return NSColor(white: isDark ? 0.16 : 0.94, alpha: 1)
+    })
+    static let checkerDark = Color(nsColor: NSColor(name: nil) { appearance in
+        let isDark = appearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
+        return NSColor(white: isDark ? 0.12 : 0.86, alpha: 1)
+    })
+
+    // MARK: Subtle surfaces
+
+    /// Recessed hairline surfaces that sit on the continuous window sheet without introducing glass-on-glass.
+    static let subtleFill = Color.primary.opacity(0.04)
+    static let subtleHoverFill = Color.primary.opacity(0.07)
+    static let subtleActiveFill = Color.primary.opacity(0.13)
+    static let subtleStroke = Color.primary.opacity(0.10)
+
     // MARK: Helpers
 
     static func adaptive(_ color: Color, light: CGFloat, dark: CGFloat) -> Color {

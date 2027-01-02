@@ -22,11 +22,20 @@ struct AvatarView: View {
         let color = Palette.lane(Self.colorIndex(for: name))
         Group {
             if let picture = AvatarStore.shared.image(for: email) {
-                Image(decorative: picture, scale: 1).resizable().interpolation(.high).scaledToFill()
+                Image(decorative: picture, scale: 1)
+                    .resizable()
+                    .interpolation(.high)
+                    .scaledToFill()
+                    .overlay(Circle().strokeBorder(Color.primary.opacity(0.12), lineWidth: 0.5))
             } else {
                 Circle()
-                    .fill(LinearGradient(colors: [color.opacity(0.9), color.opacity(0.6)], startPoint: .top, endPoint: .bottom))
-                    .overlay(Text(initials).font(.appScaled(size * 0.4, .semibold)).foregroundStyle(Palette.onFill))
+                    .fill(LinearGradient(colors: [color.opacity(0.24), color.opacity(0.14)], startPoint: .top, endPoint: .bottom))
+                    .overlay(Circle().strokeBorder(color.opacity(0.42), lineWidth: 0.75))
+                    .overlay(
+                        Text(initials)
+                            .font(.appScaled(size * 0.4, .semibold))
+                            .foregroundStyle(.primary.opacity(0.9))
+                    )
             }
         }
         .frame(width: size, height: size)

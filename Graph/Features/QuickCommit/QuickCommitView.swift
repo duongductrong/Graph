@@ -12,6 +12,7 @@ struct QuickCommitView: View {
     @State private var hoveredFileID: String?
     @State private var isCloseHovered = false
     @State private var identityEditor: IdentityTarget?
+    @State private var isGenerateHovered = false
     @State private var pendingDiscardFiles: [FileChange] = []
     @State private var pendingHunkDiscard: PendingHunkDiscard?
     @State private var pendingLinesDiscard: PendingLinesDiscard?
@@ -158,32 +159,31 @@ struct QuickCommitView: View {
         HStack(spacing: Spacing.m) {
             closeButton
 
-            GlassGroup(spacing: Spacing.s) {
-                HStack(spacing: Spacing.s) {
-                    repoPicker
+            repoPicker
 
-                    if let branch = model.status.branch {
-                        HStack(spacing: Spacing.xs) {
-                            Image(systemName: "arrow.triangle.branch")
-                                .appFont(.micro)
-                                .foregroundStyle(.secondary)
-                            Text(branch)
-                                .appFont(.caption, .medium, design: .monospaced)
-                                .lineLimit(1)
-                        }
-                        .padding(.horizontal, Spacing.m)
-                        .padding(.vertical, Spacing.xs)
-                        .frame(minHeight: 24)
-                        .glassCapsule()
-                    }
+            if let branch = model.status.branch {
+                HStack(spacing: Spacing.xs) {
+                    Image(systemName: "arrow.triangle.branch")
+                        .appFont(.micro)
+                        .foregroundStyle(.tertiary)
+                    Text(branch)
+                        .appFont(.caption, .medium, design: .monospaced)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
                 }
+                .fixedSize()
+                .padding(.horizontal, Spacing.m)
+                .frame(height: 24)
+                .background(Palette.subtleFill, in: Capsule())
+                .overlay(Capsule().strokeBorder(Palette.subtleStroke, lineWidth: 0.5))
             }
 
             if model.hasAnyChanges {
                 Text("\(model.displayFiles.count) file\(model.displayFiles.count == 1 ? "" : "s")")
                     .appFont(.micro, .medium)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(.tertiary)
                     .monospacedDigit()
+                    .fixedSize()
             }
 
             Spacer(minLength: Spacing.m)
@@ -252,10 +252,12 @@ struct QuickCommitView: View {
             Image(systemName: "xmark")
                 .appFont(.nano, .bold)
                 .foregroundStyle(isCloseHovered ? .primary : .secondary)
-                .frame(width: 22, height: 22)
+                .frame(width: 24, height: 24)
                 .glassCapsule(interactive: true)
+                .contentShape(Circle())
         }
         .buttonStyle(.plain)
+        .focusEffectDisabled()
         .onHover { isCloseHovered = $0 }
         .pointingHandCursor()
         .help("Close Quick Commit (Esc)")
@@ -388,16 +390,17 @@ struct QuickCommitView: View {
                     .lineLimit(1)
                 Text("\(count)")
                     .appFont(.micro, .semibold, design: .monospaced)
-                    .foregroundStyle(isActive ? Palette.onFill.opacity(0.9) : .secondary)
+                    .monospacedDigit()
+                    .foregroundStyle(isActive ? .primary : .tertiary)
             }
-            .foregroundStyle(isActive ? Palette.onFill : .primary)
+            .foregroundStyle(isActive ? .primary : .secondary)
             .padding(.horizontal, Spacing.m)
-            .padding(.vertical, 3)
+            .padding(.vertical, Spacing.xs)
             .background(
-                Capsule().fill(isActive ? Palette.accent : Color.primary.opacity(0.08))
+                Capsule().fill(isActive ? Palette.subtleActiveFill : Palette.subtleFill)
             )
             .overlay(
-                Capsule().strokeBorder(isActive ? Color.clear : Color.primary.opacity(0.1), lineWidth: 0.5)
+                Capsule().strokeBorder(isActive ? Palette.accent.opacity(0.45) : Palette.subtleStroke, lineWidth: isActive ? 0.75 : 0.5)
             )
         }
         .buttonStyle(.plain)
@@ -424,7 +427,8 @@ struct QuickCommitView: View {
         }
         .padding(.horizontal, Spacing.l)
         .padding(.vertical, Spacing.m)
-        .glassCard(cornerRadius: Radius.card)
+        .background(Palette.conflictBG, in: RoundedRectangle(cornerRadius: Radius.control, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: Radius.control, style: .continuous).strokeBorder(Palette.conflict.opacity(0.32), lineWidth: 0.5))
         .padding(.horizontal, Spacing.m)
         .padding(.top, Spacing.s)
     }
@@ -447,7 +451,8 @@ struct QuickCommitView: View {
         }
         .padding(.horizontal, Spacing.l)
         .padding(.vertical, Spacing.m)
-        .glassCard(cornerRadius: Radius.card)
+        .background(Palette.conflictBG, in: RoundedRectangle(cornerRadius: Radius.control, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: Radius.control, style: .continuous).strokeBorder(Palette.conflict.opacity(0.32), lineWidth: 0.5))
         .padding(.horizontal, Spacing.m)
         .padding(.top, Spacing.s)
     }
@@ -479,11 +484,13 @@ struct QuickCommitView: View {
                     .foregroundStyle(.secondary)
             }
             .buttonStyle(.borderless)
+            .pointingHandCursor()
             .accessibilityLabel("Dismiss banner")
         }
         .padding(.horizontal, Spacing.l)
         .padding(.vertical, Spacing.s)
-        .glassCard(cornerRadius: Radius.card)
+        .background(color.opacity(0.09), in: RoundedRectangle(cornerRadius: Radius.control, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: Radius.control, style: .continuous).strokeBorder(color.opacity(0.28), lineWidth: 0.5))
         .padding(.horizontal, Spacing.m)
         .padding(.top, Spacing.s)
     }
@@ -904,10 +911,11 @@ struct QuickCommitView: View {
     private var composerBar: some View {
         VStack(alignment: .leading, spacing: Spacing.s) {
             HStack(spacing: Spacing.m) {
-                TextField("Commit summary (⌘L)", text: $model.summary)
+                TextField("Commit summary", text: $model.summary)
                     .textFieldStyle(.plain)
                     .appFont(.body, .medium)
                     .focused($focusedField, equals: .summary)
+                    .help("Commit summary (⌘L)")
 
                 subjectCounter
                 generateButton
@@ -1083,13 +1091,17 @@ struct QuickCommitView: View {
                     ProgressView().controlSize(.small).scaleEffect(0.65)
                 } else {
                     Image(systemName: "sparkles")
-                        .foregroundStyle(model.canGenerateMessage ? Palette.accent : Color.secondary)
+                        .appFont(.caption, .medium)
+                        .foregroundStyle(model.canGenerateMessage ? (isGenerateHovered ? AnyShapeStyle(Palette.accent) : AnyShapeStyle(.secondary)) : AnyShapeStyle(.tertiary))
                 }
             }
-            .frame(width: 20, height: 20)
+            .frame(width: 22, height: 22)
+            .background(isGenerateHovered && model.canGenerateMessage ? Palette.subtleHoverFill : .clear,
+                        in: RoundedRectangle(cornerRadius: Radius.chip, style: .continuous))
             .contentShape(Rectangle())
         }
-        .buttonStyle(.borderless)
+        .buttonStyle(.plain)
+        .onHover { isGenerateHovered = $0 }
         .keyboardShortcut("g", modifiers: [.command, .shift])
         .disabled(!model.isGenerating && !model.canGenerateMessage)
         .help(model.isGenerating ? "Cancel AI generation (⌘⇧G)" : "Generate commit message with AI (⌘⇧G)")

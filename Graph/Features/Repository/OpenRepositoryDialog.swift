@@ -376,8 +376,10 @@ struct EmptyWorkspaceView: View {
             Text("Open a repository to start browsing its history.")
         } actions: {
             Button("Open Repository…") { workspace.presentOpenRepository() }
+                .glassButtonStyle(prominent: true)
                 .keyboardShortcut(.defaultAction)
                 .controlSize(.large)
+                .pointingHandCursor()
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }

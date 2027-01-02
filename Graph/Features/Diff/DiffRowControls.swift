@@ -24,7 +24,8 @@ final class HunkActionBarView: NSView {
         let symbol: String
         let action: HunkAction
         let help: String
-        var color: NSColor = .controlAccentColor
+        var color: NSColor = .labelColor
+        var hoverColor: NSColor? = .controlAccentColor
     }
 
     private static func specs(_ kind: Kind) -> [Spec] {
@@ -38,7 +39,7 @@ final class HunkActionBarView: NSView {
                     Spec(title: "Unstage \(selected) \(unit)", symbol: "minus.circle", action: .unstage,
                          help: "Remove the selected \(unit.lowercased()) from the index"),
                     Spec(title: "Clear", symbol: "xmark.circle", action: .clearSelection,
-                         help: "Clear selected lines (Esc)", color: .secondaryLabelColor),
+                         help: "Clear selected lines (Esc)", color: .secondaryLabelColor, hoverColor: .labelColor),
                 ]
             }
             return [Spec(title: "Unstage Hunk", symbol: "minus.circle", action: .unstage,
@@ -50,22 +51,22 @@ final class HunkActionBarView: NSView {
                     Spec(title: "Stage \(selected) \(unit)", symbol: "plus.circle", action: .stage,
                          help: "Add the selected \(unit.lowercased()) to the index"),
                     Spec(title: "Discard \(selected) \(unit)", symbol: "arrow.uturn.backward", action: .discard,
-                         help: "Revert the selected \(unit.lowercased())", color: Palette.deletionNS),
+                         help: "Revert the selected \(unit.lowercased())", color: Palette.deletionNS, hoverColor: Palette.deletionNS),
                     Spec(title: "Clear", symbol: "xmark.circle", action: .clearSelection,
-                         help: "Clear selected lines (Esc)", color: .secondaryLabelColor),
+                         help: "Clear selected lines (Esc)", color: .secondaryLabelColor, hoverColor: .labelColor),
                 ]
             }
             return [
                 Spec(title: "Stage Hunk", symbol: "plus.circle", action: .stage, help: "Add this hunk to the index"),
                 Spec(title: "Discard Hunk", symbol: "arrow.uturn.backward", action: .discard,
-                     help: "Throw away this hunk's changes", color: Palette.deletionNS),
+                     help: "Throw away this hunk's changes", color: Palette.deletionNS, hoverColor: Palette.deletionNS),
             ]
         }
     }
 
-    static let height: CGFloat = 16
+    static let height: CGFloat = 18
     private static let font = NSFont.systemFont(ofSize: AppFont.label.size, weight: .medium)
-    private static let buttonPadding: CGFloat = 4
+    private static let buttonPadding: CGFloat = 5
     private static let spacing: CGFloat = 2
 
     private(set) var kind: Kind?
@@ -89,6 +90,7 @@ final class HunkActionBarView: NSView {
         buttons.forEach { $0.0.removeFromSuperview() }
         buttons = Self.specs(kind).map { spec in
             let button = RowControlButton(title: spec.title, symbol: spec.symbol, font: Self.font, color: spec.color)
+            button.hoverColor = spec.hoverColor
             button.toolTip = spec.help
             button.target = self
             button.action = #selector(tapped(_:))
