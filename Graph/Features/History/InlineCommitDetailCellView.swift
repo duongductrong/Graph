@@ -38,6 +38,7 @@ final class InlineCommitDetailCellView: NSView {
     private var columns = ColumnLayout(showGraph: true, graphWidth: 56, showDate: true, showAuthor: true)
     private var filesState: InlineCommitFilesState = .loading
     private var filesViewMode: CommitFilesViewMode = .tree
+    private var uiScale: CGFloat = 1.0
     private var callbacks: InlineCommitDetailCallbacks?
     private var copyFeedbackTask: Task<Void, Never>?
 
@@ -163,15 +164,19 @@ final class InlineCommitDetailCellView: NSView {
         reviewMergeButton.action = #selector(handleReviewMerge)
         reviewMergeButton.toolTip = "Review Merge Resolution…"
         copyButton.toolTip = "Copy Commit SHA (⇧⌘C)"
+        copyButton.setAccessibilityLabel("Copy Commit SHA")
 
         viewModeButton.action = #selector(handleToggleViewMode)
         viewModeButton.toolTip = "Toggle Tree / List View"
+        viewModeButton.setAccessibilityLabel("Toggle Tree or List View")
 
         rightPanelButton.action = #selector(handleSwitchToRightPanel)
         rightPanelButton.toolTip = "Switch to Right Panel Inspector"
+        rightPanelButton.setAccessibilityLabel("Switch to Right Panel Inspector")
 
         closeButton.action = #selector(handleClose)
         closeButton.toolTip = "Collapse Commit Details (Esc)"
+        closeButton.setAccessibilityLabel("Collapse Commit Details")
 
         // Subtle inset well for the virtualized changed files table
         rightContainer.addSubview(filesWell)
@@ -237,11 +242,13 @@ final class InlineCommitDetailCellView: NSView {
         columns: ColumnLayout,
         filesState: InlineCommitFilesState,
         filesViewMode: CommitFilesViewMode,
+        uiScale: CGFloat = 1.0,
         callbacks: InlineCommitDetailCallbacks
     ) {
         self.callbacks = callbacks
         let commitChanged = currentCommitID != row.id || currentRow != row
         let columnsChanged = self.columns != columns
+        let scaleChanged = self.uiScale != uiScale
         let filesChanged = self.filesState != filesState || self.filesViewMode != filesViewMode
 
         currentCommitID = row.id
@@ -250,17 +257,23 @@ final class InlineCommitDetailCellView: NSView {
         self.columns = columns
         self.filesState = filesState
         self.filesViewMode = filesViewMode
+        self.uiScale = uiScale
 
-        if commitChanged || columnsChanged {
-            headerStrip.configure(row: row, columns: columns, cardInsetX: Self.cardInsetX)
-            graphOverlay.configure(row: row, visible: columns.showGraph)
+        if scaleChanged {
+            applyScale(uiScale)
         }
 
-        if commitChanged {
+        if commitChanged || columnsChanged || scaleChanged {
+            headerStrip.configure(row: row, columns: columns, cardInsetX: Self.cardInsetX, uiScale: uiScale)
+            graphOverlay.configure(row: row, visible: columns.showGraph, uiScale: uiScale)
+        }
+
+        if commitChanged || scaleChanged {
             copyFeedbackTask?.cancel()
             resetCopyButtonIcon()
             leftContentView.configure(
                 row: row,
+                uiScale: uiScale,
                 onSelectParent: { [weak self] sha in
                     self?.callbacks?.onSelectParent(sha)
                 },
@@ -268,19 +281,31 @@ final class InlineCommitDetailCellView: NSView {
                     self?.handleCopySHA()
                 }
             )
-            leftScrollView.contentView.scroll(to: .zero)
-            leftScrollView.reflectScrolledClipView(leftScrollView.contentView)
+            if commitChanged {
+                leftScrollView.contentView.scroll(to: .zero)
+                leftScrollView.reflectScrolledClipView(leftScrollView.contentView)
+            }
             needsLayout = true
         }
 
-        if filesChanged || commitChanged {
+        if filesChanged || commitChanged || scaleChanged {
             updateViewModeButton()
             updateFilesPane()
         }
 
-        if columnsChanged {
+        if columnsChanged || scaleChanged {
             needsLayout = true
         }
+    }
+
+    private func applyScale(_ scale: CGFloat) {
+        func sz(_ base: CGFloat) -> CGFloat { scale == 1 ? base : (base * scale).rounded() }
+        filesHeaderTitle.font = .systemFont(ofSize: sz(AppFont.detail.size), weight: .semibold)
+        let statFont = NSFont.monospacedSystemFont(ofSize: sz(AppFont.detail.size), weight: .medium)
+        filesAdditionsLabel.font = statFont
+        filesDeletionsLabel.font = statFont
+        statusMessageLabel.font = .systemFont(ofSize: sz(AppFont.control.size), weight: .regular)
+        filesTableView.rowHeight = scale == 1 ? Self.fileRowHeight : round(Self.fileRowHeight * scale)
     }
 
     private func updateViewModeButton() {
@@ -364,7 +389,7 @@ final class InlineCommitDetailCellView: NSView {
         guard cardW > 60, cardH > 40 else { return }
 
         // 3. Commit row header inside the top of the Liquid Glass card.
-        let headerH = GraphMetrics.expandedHeaderHeight - Self.cardTopInset
+        let headerH = GraphMetrics.expandedHeaderHeight(scale: uiScale) - Self.cardTopInset
         headerStrip.frame = CGRect(x: 0, y: 0, width: cardW, height: headerH)
         headerStrip.fullRowWidth = w
 
@@ -541,8 +566,8 @@ extension InlineCommitDetailCellView: NSTableViewDataSource, NSTableViewDelegate
             cell = InlineCommitFileCellView()
             cell.identifier = InlineCommitFileCellView.reuseIdentifier
         }
-        let isHovered = filesTableView.hoveredRowIndex == row
-        cell.configure(displayRows[row], showDirectory: filesViewMode == .list, isHovered: isHovered)
+        let isHovered = filesTableView.isRowActive(row)
+        cell.configure(displayRows[row], showDirectory: filesViewMode == .list, uiScale: uiScale, isHovered: isHovered)
         return cell
     }
 
@@ -571,6 +596,7 @@ private final class InlineExpandedHeaderView: NSView {
     private var row: CommitRowModel?
     private var columns = ColumnLayout(showGraph: true, graphWidth: 56, showDate: true, showAuthor: true)
     private var cardInsetX: CGFloat = 6
+    private var uiScale: CGFloat = 1.0
     var fullRowWidth: CGFloat = 0 {
         didSet { if oldValue != fullRowWidth { needsDisplay = true } }
     }
@@ -604,10 +630,11 @@ private final class InlineExpandedHeaderView: NSView {
         needsDisplay = true
     }
 
-    func configure(row: CommitRowModel, columns: ColumnLayout, cardInsetX: CGFloat) {
+    func configure(row: CommitRowModel, columns: ColumnLayout, cardInsetX: CGFloat, uiScale: CGFloat = 1.0) {
         self.row = row
         self.columns = columns
         self.cardInsetX = cardInsetX
+        self.uiScale = uiScale
         needsDisplay = true
     }
 
@@ -625,6 +652,7 @@ private final class InlineExpandedHeaderView: NSView {
             isSelected: false,
             isHovered: false,
             scale: scale,
+            uiScale: uiScale,
             in: ctx,
             bounds: CGRect(x: 0, y: 0, width: rowWidth, height: bounds.height),
             drawBackground: false,
@@ -642,6 +670,7 @@ private final class InlineExpandedHeaderView: NSView {
 final class InlineGraphOverlayView: NSView {
     private var row: CommitRowModel?
     private var continuationLanes: [(lane: Int, colorIndex: Int)] = []
+    private var uiScale: CGFloat = 1.0
 
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
@@ -666,10 +695,11 @@ final class InlineGraphOverlayView: NSView {
         nil
     }
 
-    func configure(row: CommitRowModel, visible: Bool) {
+    func configure(row: CommitRowModel, visible: Bool, uiScale: CGFloat = 1.0) {
         let lanes = Self.continuationLanes(from: row.layout)
         self.row = row
         self.continuationLanes = lanes
+        self.uiScale = uiScale
         isHidden = !visible
         needsDisplay = true
     }
@@ -697,7 +727,7 @@ final class InlineGraphOverlayView: NSView {
 
     override func draw(_ dirtyRect: NSRect) {
         guard let row, let ctx = NSGraphicsContext.current?.cgContext else { return }
-        let headerH = GraphMetrics.expandedHeaderHeight
+        let headerH = GraphMetrics.expandedHeaderHeight(scale: uiScale)
 
         // 1. Vertical continuation lanes below the header down to the bottom edge.
         if !continuationLanes.isEmpty && bounds.height > headerH {
@@ -771,6 +801,7 @@ final class InlineCommitMetadataView: NSView {
     )
 
     private var hasBody = false
+    private var currentScale: CGFloat = 1.0
 
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
@@ -788,9 +819,18 @@ final class InlineCommitMetadataView: NSView {
 
     func configure(
         row: CommitRowModel,
+        uiScale: CGFloat = 1.0,
         onSelectParent: @escaping (String) -> Void,
         onCopySHA: @escaping () -> Void
     ) {
+        currentScale = uiScale
+        func sz(_ base: CGFloat) -> CGFloat { uiScale == 1 ? base : (base * uiScale).rounded() }
+        authorNameLabel.font = .systemFont(ofSize: sz(AppFont.subtitle.size), weight: .semibold)
+        dateLabel.font = .systemFont(ofSize: sz(AppFont.detail.size), weight: .regular)
+        commitCaptionLabel.font = .systemFont(ofSize: sz(AppFont.caption.size), weight: .medium)
+        parentCaptionLabel.font = .systemFont(ofSize: sz(AppFont.caption.size), weight: .medium)
+        subjectLabel.font = .systemFont(ofSize: sz(AppFont.subtitle.size), weight: .semibold)
+        bodyLabel.font = .systemFont(ofSize: sz(AppFont.row.size), weight: .regular)
         let commit = row.commit
 
         avatarView.configure(email: commit.authorEmail, initials: row.authorInitials, colorIndex: row.authorColorIndex)
@@ -827,28 +867,36 @@ final class InlineCommitMetadataView: NSView {
         let innerW = max(100, width - 6)
         var y = Self.paddingTop
 
+        let s = max(1.0, currentScale)
+        let avatarSide = round(Self.avatarSize * s)
+        let nameH = round(19 * s)
+        let dateH = round(15 * s)
+
         // 1. Author block, as in CommitDetailView: name, then email and date in secondary.
-        avatarView.frame = CGRect(x: 0, y: y, width: Self.avatarSize, height: Self.avatarSize)
-        let textX = Self.avatarSize + 10
+        avatarView.frame = CGRect(x: 0, y: y, width: avatarSide, height: avatarSide)
+        let textX = avatarSide + 10
         let textW = max(60, innerW - textX)
-        authorNameLabel.frame = CGRect(x: textX, y: y - 1, width: textW, height: 19)
-        dateLabel.frame = CGRect(x: textX, y: y + 19, width: textW, height: 15)
-        y += Self.avatarSize + 10
+        authorNameLabel.frame = CGRect(x: textX, y: y - 1, width: textW, height: nameH)
+        dateLabel.frame = CGRect(x: textX, y: y + nameH, width: textW, height: dateH)
+        y += max(avatarSide, nameH + dateH) + 10
 
         divider.frame = CGRect(x: 0, y: y, width: innerW, height: 1)
         y += 1 + 9
 
         // 2. Labeled rows, as in CommitDetailView: "Commit" + SHA with copy, "Parent(s)" + accent capsules.
-        let rowH: CGFloat = 18
-        let valueX = Self.labelColumnWidth + 8
+        let captionH = round(14 * s)
+        let rowH = max(round(18 * s), captionH + 4)
+        let measuredLabelW = ceil(max(commitCaptionLabel.intrinsicContentSize.width, parentCaptionLabel.intrinsicContentSize.width)) + 4
+        let labelColW = max(round(Self.labelColumnWidth * s), measuredLabelW)
+        let valueX = labelColW + 8
         let valueW = max(40, innerW - valueX)
-        commitCaptionLabel.frame = CGRect(x: 0, y: y + 2, width: Self.labelColumnWidth, height: 14)
+        commitCaptionLabel.frame = CGRect(x: 0, y: y + floor((rowH - captionH) * 0.5), width: labelColW, height: captionH)
         shaChip.frame = CGRect(x: valueX, y: y, width: shaChip.idealWidth(maxWidth: valueW), height: rowH)
         y += rowH
 
         if !parentButtons.isEmpty {
             y += 8
-            parentCaptionLabel.frame = CGRect(x: 0, y: y + 2, width: Self.labelColumnWidth, height: 14)
+            parentCaptionLabel.frame = CGRect(x: 0, y: y + floor((rowH - captionH) * 0.5), width: labelColW, height: captionH)
             var chipX = valueX
             for btn in parentButtons {
                 let sz = btn.intrinsicContentSize
@@ -998,6 +1046,7 @@ private final class InlineSHAChipView: NSView {
 
         copyButton.hoverColor = .labelColor
         copyButton.toolTip = "Copy full SHA"
+        copyButton.setAccessibilityLabel("Copy full SHA")
         copyButton.target = self
         copyButton.action = #selector(clickedCopy)
         addSubview(copyButton)
@@ -1129,10 +1178,21 @@ final class InlineCommitFilesTableView: NSTableView, NSViewToolTipOwner {
     var onToolTipRow: ((Int) -> String)?
 
     private(set) var hoveredRowIndex: Int = -1
+    private(set) var focusedRowIndex: Int = -1
     private var hoverArea: NSTrackingArea?
     private var registeredToolTipBounds: CGRect = .zero
 
+    override var acceptsFirstResponder: Bool { true }
     override var isOpaque: Bool { false }
+
+    func isRowActive(_ row: Int) -> Bool {
+        row >= 0 && (row == hoveredRowIndex || row == focusedRowIndex)
+    }
+
+    override func reloadData() {
+        focusedRowIndex = -1
+        super.reloadData()
+    }
 
     override func updateTrackingAreas() {
         super.updateTrackingAreas()
@@ -1165,11 +1225,45 @@ final class InlineCommitFilesTableView: NSTableView, NSViewToolTipOwner {
     }
 
     override func mouseDown(with event: NSEvent) {
+        window?.makeFirstResponder(self)
         let pt = convert(event.locationInWindow, from: nil)
         let r = row(at: pt)
         if r >= 0 {
+            setFocusedRow(r)
             onClickRow?(r)
         }
+    }
+
+    override func keyDown(with event: NSEvent) {
+        let mods = event.modifierFlags.intersection([.command, .control, .option])
+        guard mods.isEmpty, numberOfRows > 0 else {
+            super.keyDown(with: event)
+            return
+        }
+        switch event.keyCode {
+        case 125: // Down arrow
+            let next = focusedRowIndex < 0 ? 0 : min(numberOfRows - 1, focusedRowIndex + 1)
+            setFocusedRow(next)
+            scrollRowToVisible(next)
+        case 126: // Up arrow
+            let next = focusedRowIndex < 0 ? 0 : max(0, focusedRowIndex - 1)
+            setFocusedRow(next)
+            scrollRowToVisible(next)
+        case 36, 76, 49: // Return, Enter, Space
+            if focusedRowIndex >= 0 && focusedRowIndex < numberOfRows {
+                onClickRow?(focusedRowIndex)
+            }
+        default:
+            super.keyDown(with: event)
+        }
+    }
+
+    private func setFocusedRow(_ next: Int) {
+        guard next != focusedRowIndex else { return }
+        let old = focusedRowIndex
+        focusedRowIndex = next
+        updateHoverCell(at: old)
+        updateHoverCell(at: next)
     }
 
     private func setHoveredRow(_ next: Int) {
@@ -1183,7 +1277,7 @@ final class InlineCommitFilesTableView: NSTableView, NSViewToolTipOwner {
     private func updateHoverCell(at row: Int) {
         guard row >= 0, row < numberOfRows else { return }
         guard let cell = view(atColumn: 0, row: row, makeIfNecessary: false) as? InlineCommitFileCellView else { return }
-        cell.setHovered(row == hoveredRowIndex)
+        cell.setHovered(isRowActive(row))
     }
 
     func view(_ view: NSView, stringForToolTip tag: NSView.ToolTipTag, point: NSPoint, userData data: UnsafeMutableRawPointer?) -> String {
@@ -1216,7 +1310,9 @@ final class InlineCommitFileCellView: NSView {
 
     private var item: CommitFileDisplayRow?
     private var showDirectory = false
+    private var uiScale: CGFloat = 1.0
     private var isHovered = false
+    private var explicitAccessibilityLabel: String?
 
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
@@ -1248,14 +1344,15 @@ final class InlineCommitFileCellView: NSView {
         }
     }
 
-    func configure(_ item: CommitFileDisplayRow, showDirectory: Bool, isHovered: Bool) {
-        if self.item == item && self.showDirectory == showDirectory && self.isHovered == isHovered {
+    func configure(_ item: CommitFileDisplayRow, showDirectory: Bool, uiScale: CGFloat = 1.0, isHovered: Bool) {
+        if self.item == item && self.showDirectory == showDirectory && self.uiScale == uiScale && self.isHovered == isHovered {
             return
         }
         let wasFile: Bool = { if case .file = self.item { return true }; return false }()
         let isFile: Bool = { if case .file = item { return true }; return false }()
         self.item = item
         self.showDirectory = showDirectory
+        self.uiScale = uiScale
         self.isHovered = isHovered
         if wasFile != isFile {
             window?.invalidateCursorRects(for: self)
@@ -1274,6 +1371,14 @@ final class InlineCommitFileCellView: NSView {
         let h = bounds.height
         let w = bounds.width
 
+        func scaled(_ base: NSFont) -> NSFont {
+            uiScale == 1 ? base : (NSFont(descriptor: base.fontDescriptor, size: (base.pointSize * uiScale).rounded()) ?? base)
+        }
+        let folderFont = scaled(Self.folderFont)
+        let fileNameFont = scaled(Self.fileNameFont)
+        let dirFont = scaled(Self.dirFont)
+        let statFont = scaled(Self.statFont)
+
         switch item {
         case .folder(let name, _, let depth):
             let x = 10 + CGFloat(depth) * 14
@@ -1286,7 +1391,7 @@ final class InlineCommitFileCellView: NSView {
                 cursorX += sz.width + 6
             }
             let availW = max(0, w - cursorX - 10)
-            drawLine(name, font: Self.folderFont, color: .secondaryLabelColor, x: cursorX, width: availW, rowHeight: h, in: ctx)
+            drawLine(name, font: folderFont, color: .secondaryLabelColor, x: cursorX, width: availW, rowHeight: h, in: ctx)
 
         case .file(let file, let name, let directory, let depth):
             if isHovered {
@@ -1309,16 +1414,16 @@ final class InlineCommitFileCellView: NSView {
             var rightEdge = w - 10
             if file.deletions > 0 {
                 let delStr = "−\(file.deletions)"
-                let delW = measureWidth(delStr, font: Self.statFont)
+                let delW = measureWidth(delStr, font: statFont)
                 rightEdge -= delW
-                drawLine(delStr, font: Self.statFont, color: Palette.deletionNS, x: rightEdge, width: delW + 1, rowHeight: h, in: ctx)
+                drawLine(delStr, font: statFont, color: Palette.deletionNS, x: rightEdge, width: delW + 1, rowHeight: h, in: ctx)
                 rightEdge -= 5
             }
             if file.additions > 0 {
                 let addStr = "+\(file.additions)"
-                let addW = measureWidth(addStr, font: Self.statFont)
+                let addW = measureWidth(addStr, font: statFont)
                 rightEdge -= addW
-                drawLine(addStr, font: Self.statFont, color: Palette.additionNS, x: rightEdge, width: addW + 1, rowHeight: h, in: ctx)
+                drawLine(addStr, font: statFont, color: Palette.additionNS, x: rightEdge, width: addW + 1, rowHeight: h, in: ctx)
                 rightEdge -= 8
             }
 
@@ -1327,15 +1432,15 @@ final class InlineCommitFileCellView: NSView {
             let availW = max(0, rightEdge - nameX)
             if availW > 2 {
                 if showDirectory && !directory.isEmpty {
-                    let nameW = min(availW, ceil(measureWidth(name, font: Self.fileNameFont)))
-                    drawLine(name, font: Self.fileNameFont, color: .labelColor, x: nameX, width: nameW, rowHeight: h, in: ctx)
+                    let nameW = min(availW, ceil(measureWidth(name, font: fileNameFont)))
+                    drawLine(name, font: fileNameFont, color: .labelColor, x: nameX, width: nameW, rowHeight: h, in: ctx)
                     let dirX = nameX + nameW + 6
                     let dirW = max(0, rightEdge - dirX)
                     if dirW > 12 {
-                        drawLine(directory, font: Self.dirFont, color: .secondaryLabelColor, x: dirX, width: dirW, rowHeight: h, truncation: .start, in: ctx)
+                        drawLine(directory, font: dirFont, color: .secondaryLabelColor, x: dirX, width: dirW, rowHeight: h, truncation: .start, in: ctx)
                     }
                 } else {
-                    drawLine(name, font: Self.fileNameFont, color: .labelColor, x: nameX, width: availW, rowHeight: h, truncation: .middle, in: ctx)
+                    drawLine(name, font: fileNameFont, color: .labelColor, x: nameX, width: availW, rowHeight: h, truncation: .middle, in: ctx)
                 }
             }
         }
@@ -1373,6 +1478,28 @@ final class InlineCommitFileCellView: NSView {
         ctx.textPosition = CGPoint(x: x, y: baselineY)
         CTLineDraw(line, ctx)
         ctx.restoreGState()
+    }
+
+    override func setAccessibilityLabel(_ accessibilityLabel: String?) {
+        explicitAccessibilityLabel = accessibilityLabel
+        super.setAccessibilityLabel(accessibilityLabel)
+    }
+
+    override func isAccessibilityElement() -> Bool { true }
+    override func accessibilityRole() -> NSAccessibility.Role? { .cell }
+
+    override func accessibilityLabel() -> String? {
+        if let explicitAccessibilityLabel, !explicitAccessibilityLabel.isEmpty {
+            return explicitAccessibilityLabel
+        }
+        guard let item else { return nil }
+        switch item {
+        case .folder(let name, _, _):
+            return "Folder \(name)"
+        case .file(let file, let name, let directory, _):
+            let location = showDirectory && !directory.isEmpty ? " in \(directory)" : ""
+            return "\(name)\(location), \(file.status.label), +\(file.additions), −\(file.deletions)"
+        }
     }
 }
 

@@ -155,7 +155,7 @@ extension RepositoryStore {
         let ok = await perform("Rebasing…") { try await $0.rebase(onto: newBase, upstream: upstream) }
         guard ok else { return false }
         if let previousSHA, previousSHA != headSHA {
-            let action = UndoableAction.rebase(previousSHA: previousSHA, branch: branch, summary: summary)
+            let action = UndoableAction.rebase(previousSHA: previousSHA, branch: branch, summary: summary, targetSHA: headSHA)
             recordUndo(action)
             toast = Toast(kind: .success, message: "Rebased onto \(newBase)", actions: [.undoAction(action.id)])
         } else {

@@ -6,6 +6,7 @@ import SwiftUI
 struct ReflogView: View {
     @Bindable var store: RepositoryStore
 
+    @Environment(\.appearance) private var appearance
     @State private var loadGeneration = 0
     /// Only for loads someone is waiting on: background refreshes stay quiet.
     @State private var showsProgress = false
@@ -14,6 +15,8 @@ struct ReflogView: View {
     @State private var branchPromptTarget: ReflogEntry?
     @State private var newBranchName = ""
     @State private var hardResetTarget: ReflogEntry?
+    @State private var detachTarget: ReflogEntry?
+    @State private var publishedResetTarget: (entry: ReflogEntry, mode: String)?
 
     static let pageSize = 500
     private static let quickFilterKinds: [ReflogActionKind] = [.reset, .rebase, .checkout, .commit, .merge]
@@ -99,6 +102,35 @@ struct ReflogView: View {
         } message: {
             Text("Moves the current branch to \(hardResetTarget?.shortSHA ?? "") (\(hardResetTarget?.selector ?? "")) and discards all uncommitted changes.")
         }
+        .alert("Reset Published Branch?", isPresented: Binding(
+            get: { publishedResetTarget != nil },
+            set: { if !$0 { publishedResetTarget = nil } }
+        )) {
+            Button("Reset Branch", role: .destructive) {
+                if let target = publishedResetTarget {
+                    Task { await store.reset(to: target.entry.sha, mode: target.mode) }
+                }
+                publishedResetTarget = nil
+            }
+            Button("Cancel", role: .cancel) { publishedResetTarget = nil }
+        } message: {
+            let modeLabel = publishedResetTarget?.mode == "--soft" ? "Soft" : "Mixed"
+            Text("\(modeLabel) reset moves the published branch to \(publishedResetTarget?.entry.shortSHA ?? ""), rewriting pushed history. Pushing afterward will require a force push.")
+        }
+        .alert("Check Out Commit?", isPresented: Binding(
+            get: { detachTarget != nil },
+            set: { if !$0 { detachTarget = nil } }
+        )) {
+            Button("Check Out") {
+                if let entry = detachTarget {
+                    Task { await store.checkout(.detached(entry.sha)) }
+                }
+                detachTarget = nil
+            }
+            Button("Cancel", role: .cancel) { detachTarget = nil }
+        } message: {
+            Text("This detaches HEAD at \(detachTarget?.shortSHA ?? ""). Commits you make there belong to no branch until you create one.")
+        }
     }
 
     // MARK: - Header
@@ -113,13 +145,16 @@ struct ReflogView: View {
                             .foregroundStyle(.secondary)
                         Text(session.selectedRef)
                             .appFont(.control, .medium, design: .monospaced)
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                            .frame(maxWidth: 220)
                     }
                 }
             }
             .buttonStyle(.plain)
-            .fixedSize()
+            .fixedSize(horizontal: false, vertical: true)
             .pointingHandCursor()
-            .help("Choose which ref's reflog to inspect")
+            .help("Inspecting reflog for \(session.selectedRef)")
 
             filterChips
 
@@ -142,6 +177,7 @@ struct ReflogView: View {
             .buttonStyle(.borderless)
             .pointingHandCursor()
             .help("Refresh Reflog")
+            .accessibilityLabel("Refresh Reflog")
         }
         .padding(.leading, Spacing.xl)
         .padding(.trailing, Spacing.xxl)
@@ -195,6 +231,7 @@ struct ReflogView: View {
                 }
                 .buttonStyle(.plain)
                 .pointingHandCursor()
+                .accessibilityLabel("Clear reflog filter")
             }
         }
         .padding(.horizontal, Spacing.l)
@@ -260,9 +297,12 @@ struct ReflogView: View {
                 ReflogDetailPane(
                     entry: selectedEntry,
                     isOrphaned: isOrphaned(selectedEntry),
+                    uiScale: CGFloat(appearance.uiScale),
                     store: store,
                     onCreateBranch: { beginCreateBranch(from: selectedEntry) },
-                    onHardReset: { hardResetTarget = selectedEntry }
+                    onReset: { mode in requestNonHardReset(entry: selectedEntry, mode: mode) },
+                    onHardReset: { hardResetTarget = selectedEntry },
+                    onCheckoutDetached: { detachTarget = selectedEntry }
                 )
             }
         } else {
@@ -281,6 +321,7 @@ struct ReflogView: View {
             unreachable: reflogSession.unreachable,
             selection: $reflogSession.selectedEntryID,
             canReset: store.status.branch != nil,
+            uiScale: CGFloat(appearance.uiScale),
             actions: listActions,
             onNearEnd: loadOlder
         )
@@ -309,9 +350,9 @@ struct ReflogView: View {
             createBranch: { beginCreateBranch(from: $0) },
             reset: { entry, mode in
                 if mode == "--hard" { hardResetTarget = entry }
-                else { Task { await store.reset(to: entry.sha, mode: mode) } }
+                else { requestNonHardReset(entry: entry, mode: mode) }
             },
-            checkout: { entry in Task { await store.checkout(.detached(entry.sha)) } },
+            checkout: { entry in detachTarget = entry },
             cherryPick: { entry in
                 Task {
                     await store.perform("Cherry-picking…", success: "Cherry-picked \(entry.shortSHA)") {
@@ -337,6 +378,16 @@ struct ReflogView: View {
     private func beginCreateBranch(from entry: ReflogEntry) {
         newBranchName = "recover-\(entry.shortSHA)"
         branchPromptTarget = entry
+    }
+
+    private func requestNonHardReset(entry: ReflogEntry, mode: String) {
+        Task {
+            if (try? await store.repo.isHeadPublished()) == true {
+                publishedResetTarget = (entry, mode)
+            } else {
+                await store.reset(to: entry.sha, mode: mode)
+            }
+        }
     }
 
     private func select(ref: String) {
@@ -407,12 +458,17 @@ struct ReflogView: View {
 private struct ReflogDetailPane: View {
     let entry: ReflogEntry
     let isOrphaned: Bool
+    let uiScale: CGFloat
     @Bindable var store: RepositoryStore
     let onCreateBranch: () -> Void
+    let onReset: (_ mode: String) -> Void
     let onHardReset: () -> Void
+    let onCheckoutDetached: () -> Void
 
     @State private var files: [CommitFile] = []
     @State private var loadingFiles = false
+    @State private var filesError: String?
+    @State private var reloadFilesToken = 0
 
     /// The summary and actions stay put; the file list takes the rest and scrolls on its own, so it can recycle rows.
     var body: some View {
@@ -425,26 +481,34 @@ private struct ReflogDetailPane: View {
             .padding([.horizontal, .top], Spacing.xl)
             .padding(.bottom, Spacing.s)
 
-            ReflogFileList(files: files) { path in
+            ReflogFileList(files: files, uiScale: uiScale) { path in
                 store.openDiff(.commit(sha: entry.sha, path: path))
             }
             .padding(.horizontal, Spacing.s)
             .padding(.bottom, Spacing.s)
         }
         .frame(minWidth: 0, maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-        .task(id: entry.sha) {
+        .task(id: "\(entry.sha)|\(reloadFilesToken)") {
             // A cached commit swaps in place: no spinner while arrowing through entries already seen.
-            if let cached = store.cachedCommitFiles(for: entry.sha) {
+            if reloadFilesToken == 0, let cached = store.cachedCommitFiles(for: entry.sha) {
                 files = cached
+                filesError = nil
                 loadingFiles = false
                 return
             }
             loadingFiles = true
+            filesError = nil
             files = []
-            let loaded = (try? await store.loadCommitFiles(for: entry.sha)) ?? []
-            guard !Task.isCancelled else { return }
-            files = loaded
-            loadingFiles = false
+            do {
+                let loaded = try await store.loadCommitFiles(for: entry.sha)
+                guard !Task.isCancelled else { return }
+                files = loaded
+                loadingFiles = false
+            } catch {
+                guard !Task.isCancelled else { return }
+                filesError = error.localizedDescription
+                loadingFiles = false
+            }
         }
     }
 
@@ -531,10 +595,10 @@ private struct ReflogDetailPane: View {
 
                     Menu {
                         Button("Soft Reset (Keep Staged)") {
-                            Task { await store.reset(to: entry.sha, mode: "--soft") }
+                            onReset("--soft")
                         }
                         Button("Mixed Reset (Keep Working Tree)") {
-                            Task { await store.reset(to: entry.sha, mode: "--mixed") }
+                            onReset("--mixed")
                         }
                         Divider()
                         Button("Hard Reset (Discard Changes)…", role: .destructive, action: onHardReset)
@@ -551,13 +615,11 @@ private struct ReflogDetailPane: View {
                     .disabled(store.status.branch == nil)
                     .pointingHandCursor(store.status.branch != nil)
 
-                    Button("Check Out Detached") {
-                        Task { await store.checkout(.detached(entry.sha)) }
-                    }
-                    .glassButtonStyle()
-                    .controlSize(.small)
-                    .fixedSize()
-                    .pointingHandCursor()
+                    Button("Check Out Detached…", action: onCheckoutDetached)
+                        .glassButtonStyle()
+                        .controlSize(.small)
+                        .fixedSize()
+                        .pointingHandCursor()
                 }
             }
         }
@@ -565,12 +627,23 @@ private struct ReflogDetailPane: View {
 
     private var filesHeader: some View {
         VStack(alignment: .leading, spacing: Spacing.s) {
-            Text(loadingFiles ? "Changed Files" : "Changed Files (\(files.count))")
+            Text(loadingFiles || filesError != nil ? "Changed Files" : "Changed Files (\(files.count))")
                 .appFont(.caption, .semibold)
                 .foregroundStyle(.secondary)
 
             if loadingFiles {
                 ProgressView().controlSize(.small)
+            } else if let filesError {
+                HStack(spacing: Spacing.s) {
+                    Text(filesError)
+                        .appFont(.caption)
+                        .foregroundStyle(Palette.critical)
+                        .lineLimit(2)
+                    Button("Retry") { reloadFilesToken &+= 1 }
+                        .glassButtonStyle()
+                        .controlSize(.small)
+                        .pointingHandCursor()
+                }
             } else if files.isEmpty {
                 Text("No file changes in this commit.")
                     .appFont(.caption)

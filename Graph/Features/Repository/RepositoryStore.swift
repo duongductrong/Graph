@@ -611,7 +611,7 @@ final class RepositoryStore {
             try await repo.runInteractiveRebase(plan)
             await reload()
             if let previousSHA, previousSHA != headSHA {
-                let action = UndoableAction.rebase(previousSHA: previousSHA, branch: branch, summary: plan.summaryText)
+                let action = UndoableAction.rebase(previousSHA: previousSHA, branch: branch, summary: plan.summaryText, targetSHA: headSHA)
                 undoStack.push(action)
                 toast = Toast(kind: .success,
                               message: "Interactive rebase complete (\(plan.summaryText))",
@@ -1522,8 +1522,9 @@ final class RepositoryStore {
         let branch = status.branch
         let ok = await perform("Resetting…") { try await $0.reset(to: sha, mode: mode) }
         if ok {
-            if let previousSHA, previousSHA != sha {
-                let action = UndoableAction.reset(previousSHA: previousSHA, targetSHA: sha, branch: branch)
+            let effectiveTarget = headSHA ?? sha
+            if let previousSHA, previousSHA != effectiveTarget {
+                let action = UndoableAction.reset(previousSHA: previousSHA, targetSHA: effectiveTarget, branch: branch, mode: mode)
                 undoStack.push(action)
                 toast = Toast(kind: .success, message: "Reset to \(sha.prefix(8))", actions: [.undoAction(action.id)])
             } else {
@@ -1538,11 +1539,26 @@ final class RepositoryStore {
         let ok = await perform("Rebasing…") { try await $0.rebase(onto: target) }
         if ok {
             if let previousSHA, previousSHA != headSHA {
-                let action = UndoableAction.rebase(previousSHA: previousSHA, branch: branch, summary: "onto \(target)")
+                let action = UndoableAction.rebase(previousSHA: previousSHA, branch: branch, summary: "onto \(target)", targetSHA: headSHA)
                 undoStack.push(action)
                 toast = Toast(kind: .success, message: "Rebased onto \(target)", actions: [.undoAction(action.id)])
             } else {
                 toast = Toast(kind: .success, message: "Rebased onto \(target)")
+            }
+        }
+    }
+
+    func deleteTag(_ ref: GitRef, alsoRemote: Bool) async {
+        let name = ref.name
+        let sha = ref.target
+        let ok = await perform("Deleting tag…") { try await $0.deleteTag(name, alsoRemote: alsoRemote) }
+        if ok {
+            if alsoRemote {
+                toast = Toast(kind: .success, message: "Deleted tag \(name) locally and on the remote")
+            } else {
+                let action = UndoableAction.deleteTag(name: name, sha: sha)
+                undoStack.push(action)
+                toast = Toast(kind: .success, message: "Deleted tag \(name)", actions: [.undoAction(action.id)])
             }
         }
     }
@@ -1583,9 +1599,62 @@ final class RepositoryStore {
     func undo(_ action: UndoableAction) async {
         let ok = await perform("Undoing…", success: action.restoredToastMessage) { repo in
             switch action {
-            case .reset(_, let previousSHA, _, _, _),
-                 .rebase(_, let previousSHA, _, _, _):
-                try await repo.reset(to: previousSHA, mode: "--mixed")
+            case .reset(_, let previousSHA, let expectedTargetSHA, let branch, let mode, _):
+                let liveBranch = try await repo.currentBranch()
+                guard liveBranch == branch else {
+                    throw GitError(
+                        command: "undo reset",
+                        status: 1,
+                        stderr: "Cannot undo reset because HEAD switched from \(branch ?? "detached HEAD") to \(liveBranch ?? "detached HEAD")."
+                    )
+                }
+                let liveHead = try await repo.headSHA()
+                guard liveHead == expectedTargetSHA else {
+                    throw GitError(
+                        command: "undo reset",
+                        status: 1,
+                        stderr: "Cannot undo reset because HEAD moved after \(expectedTargetSHA.prefix(7)). Recover \(previousSHA.prefix(7)) from Reflog instead."
+                    )
+                }
+                if mode == "--hard" {
+                    guard !(try await repo.hasUncommittedChanges()) else {
+                        throw GitError(
+                            command: "undo reset",
+                            status: 1,
+                            stderr: "Stash or commit your local changes before undoing a hard reset."
+                        )
+                    }
+                    try await repo.reset(to: previousSHA, mode: "--hard")
+                } else {
+                    try await repo.reset(to: previousSHA, mode: "--mixed")
+                }
+            case .rebase(_, let previousSHA, let branch, _, let expectedTargetSHA, _):
+                let liveBranch = try await repo.currentBranch()
+                guard liveBranch == branch else {
+                    throw GitError(
+                        command: "undo rebase",
+                        status: 1,
+                        stderr: "Cannot undo rebase because HEAD switched from \(branch ?? "detached HEAD") to \(liveBranch ?? "detached HEAD")."
+                    )
+                }
+                if let expectedTargetSHA {
+                    let liveHead = try await repo.headSHA()
+                    guard liveHead == expectedTargetSHA else {
+                        throw GitError(
+                            command: "undo rebase",
+                            status: 1,
+                            stderr: "Cannot undo rebase because HEAD moved after \(expectedTargetSHA.prefix(7)). Recover \(previousSHA.prefix(7)) from Reflog instead."
+                        )
+                    }
+                }
+                guard !(try await repo.hasUncommittedChanges()) else {
+                    throw GitError(
+                        command: "undo rebase",
+                        status: 1,
+                        stderr: "Stash or commit your local changes before undoing a rebase."
+                    )
+                }
+                try await repo.reset(to: previousSHA, mode: "--hard")
             case .deleteBranch(_, let name, let sha, _):
                 try await repo.restoreBranch(name: name, at: sha)
             case .dropStash(_, let sha, let message, _):
@@ -1598,6 +1667,10 @@ final class RepositoryStore {
                 // `git stash store` pushes onto the top, as the single-stash undo does: they come back as the
                 // newest stashes, oldest of them first.
                 for stash in stashes { try await repo.restoreDroppedStash(sha: stash.sha, message: stash.message) }
+            case .deleteTag(_, let name, let sha, _):
+                try await repo.createTag(name, at: sha)
+            case .deleteTags(_, let tags, _):
+                for tag in tags { try await repo.createTag(tag.name, at: tag.sha) }
             }
         }
         if ok {

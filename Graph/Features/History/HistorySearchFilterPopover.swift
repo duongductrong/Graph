@@ -94,9 +94,8 @@ struct HistorySearchFilterPopover: View {
                     Button("Reset") {
                         store.clearHistorySearch()
                     }
-                    .buttonStyle(.plain)
-                    .appFont(.caption, .medium)
-                    .foregroundStyle(Palette.accent)
+                    .glassButtonStyle()
+                    .controlSize(.small)
                     .pointingHandCursor()
                 }
             }
@@ -224,7 +223,7 @@ struct HistorySearchFilterPopover: View {
             HStack(spacing: Spacing.s) {
                 TextField(placeholder, text: text)
                     .textFieldStyle(.roundedBorder)
-                    .font(monospaced ? Font.app(.control, design: .monospaced) : Font.app(.control))
+                    .appFont(.control, design: monospaced ? .monospaced : .default)
                     .onSubmit {
                         store.triggerFullHistorySearch()
                         onDismiss()
@@ -238,6 +237,7 @@ struct HistorySearchFilterPopover: View {
                             .foregroundStyle(.secondary)
                     }
                     .buttonStyle(.plain)
+                    .accessibilityLabel("Clear \(title)")
                     .pointingHandCursor()
                 }
             }

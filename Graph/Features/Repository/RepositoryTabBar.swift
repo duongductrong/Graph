@@ -57,6 +57,7 @@ struct RepositoryTabBar: View {
     @Bindable var workspace: WorkspaceStore
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.appearance) private var appearance
     @Namespace private var tabGlassNamespace
     @State private var drag: TabDrag?
     /// Falls back to false even when the gesture is cancelled, which skips `onEnded`.
@@ -69,6 +70,14 @@ struct RepositoryTabBar: View {
     private static let stripAnimation = Animation.snappy(duration: 0.2)
     private static let liftScale: CGFloat = 1.04
     private static let stripSpace = "repositoryTabStrip"
+
+    private var scaledTabHeight: CGFloat {
+        max(Sizing.tabHeight, round(Sizing.tabHeight * CGFloat(appearance.uiScale)))
+    }
+
+    private var scaledTabBarHeight: CGFloat {
+        max(Sizing.tabBarHeight, scaledTabHeight + (Sizing.tabBarHeight - Sizing.tabHeight))
+    }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -116,7 +125,7 @@ struct RepositoryTabBar: View {
                 newTabButton
             }
             .padding(.horizontal, Spacing.l)
-            .frame(height: Sizing.tabBarHeight)
+            .frame(height: scaledTabBarHeight)
 
             Rectangle()
                 .fill(Color.primary.opacity(0.08))
@@ -245,7 +254,7 @@ struct RepositoryTabBar: View {
             TabCloseButton(visible: showsClose) { workspace.closeTab(tab.id) }
         }
         .padding(.horizontal, Spacing.xl)
-        .frame(height: Sizing.tabHeight)
+        .frame(height: scaledTabHeight)
         .containerRelativeFrame(.horizontal) { length, _ in tabWidth(in: length) }
         .background {
             if isDragged && !isActive {
@@ -268,6 +277,9 @@ struct RepositoryTabBar: View {
         .accessibilityElement(children: .contain)
         .accessibilityLabel(workspace.disambiguatedTitle(for: tab))
         .accessibilityAddTraits(isActive ? [.isButton, .isSelected] : .isButton)
+        .modifier(TabCloseAccessibilityAction(enabled: !tab.isPinned) {
+            workspace.closeTab(tab.id)
+        })
         .contextMenu {
             tabContextMenu(for: tab)
         }
@@ -392,5 +404,19 @@ private struct TabCloseButton: View {
         .accessibilityHidden(!visible)
         .animation(.easeOut(duration: 0.12), value: visible)
         .help("Close Tab (⌘W)")
+        .accessibilityLabel("Close Tab")
+    }
+}
+
+private struct TabCloseAccessibilityAction: ViewModifier {
+    let enabled: Bool
+    let action: () -> Void
+
+    func body(content: Content) -> some View {
+        if enabled {
+            content.accessibilityAction(named: "Close Tab", action)
+        } else {
+            content
+        }
     }
 }

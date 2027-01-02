@@ -1,3 +1,4 @@
+import AppKit
 import SwiftUI
 
 /// Glass toast overlay bound to `RepositoryStore.toast`. A toast with actions is a card that stays until
@@ -11,12 +12,32 @@ struct ToastView: View {
         if toast.actions.isEmpty {
             HStack(spacing: Spacing.m) {
                 Image(systemName: icon).foregroundStyle(color)
-                Text(toast.message).appFont(.control).lineLimit(3)
+                Text(toast.message)
+                    .appFont(.control)
+                    .lineLimit(3)
+                    .textSelection(.enabled)
+                if toast.kind == .error {
+                    Button {
+                        NSPasteboard.general.clearContents()
+                        NSPasteboard.general.setString(toast.details ?? toast.message, forType: .string)
+                    } label: {
+                        Image(systemName: "doc.on.doc")
+                            .appFont(.caption, .medium)
+                    }
+                    .buttonStyle(.plain)
+                    .foregroundStyle(.secondary)
+                    .help("Copy Error")
+                    .accessibilityLabel("Copy Error")
+                    .pointingHandCursor()
+                    dismissButton
+                }
             }
-            .padding(.horizontal, 14).padding(.vertical, 9)
+            .padding(.horizontal, Spacing.xxl).padding(.vertical, Spacing.m + 1)
             .glassCapsule()
             .frame(maxWidth: Sizing.toastMaxWidth)
-            .onTapGesture(perform: onDismiss)
+            .onTapGesture {
+                if toast.kind != .error { onDismiss() }
+            }
         } else if let action = singleCompactAction {
             HStack(spacing: Spacing.m) {
                 Image(systemName: icon).foregroundStyle(color)
